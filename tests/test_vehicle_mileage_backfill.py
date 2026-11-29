@@ -317,6 +317,26 @@ class MileageBackfillTests(unittest.TestCase):
         self.assertEqual([], writes)
         self.assertEqual(0, saves)
 
+    def test_save_readback_retries_timeout_without_resubmitting(self):
+        previous = record(1, "0800", "0900", 9980, 10000)
+        for second_result in (None, TimeoutException("列表未更新")):
+            with self.subTest(second_result=second_result), \
+                 patch.object(runtime, "_vehicle_mileage_history", return_value=[previous]), \
+                 patch.object(runtime, "_load_vehicle_mileage_month", return_value=[previous]), \
+                 patch.object(runtime, "_write_vehicle_mileage_backfill"), \
+                 patch.object(runtime, "_save_vehicle_mileage_enabled", return_value=True), \
+                 patch.object(runtime, "_save_vehicle_mileage_form", return_value="saved") as save, \
+                 patch.object(runtime, "_verify_vehicle_mileage_backfill",
+                              side_effect=[TimeoutException(), second_result]) as verify:
+                if second_result:
+                    with self.assertRaisesRegex(runtime.WebDriverException, "里程回查失敗.*列表未更新"):
+                        runtime._add_vehicle_mileage_record(object(), self.request())
+                else:
+                    detail = runtime._add_vehicle_mileage_record(object(), self.request())
+                    self.assertIn("核對儲存內容", detail)
+                self.assertEqual(2, verify.call_count)
+                save.assert_called_once()
+
     def test_unconfirmed_readback_does_not_advance_to_next_month(self):
         after = record(2, "1200", "1300", 10000, 10050, "2026/10")
         after.update(StartDay="20261001", EndDay="20261001")
@@ -326,10 +346,10 @@ class MileageBackfillTests(unittest.TestCase):
              patch.object(runtime, "_verify_vehicle_mileage_backfill", side_effect=runtime.WebDriverException("not saved")) as verify, \
              patch.object(runtime, "_save_vehicle_mileage_enabled", return_value=True), \
              patch.object(runtime, "_save_vehicle_mileage_form", return_value=runtime.WAITING_CONFIRMATION_MARKER):
-            detail = runtime._add_vehicle_mileage_record(object(), self.request())
+            with self.assertRaisesRegex(runtime.WebDriverException, "里程回查失敗"):
+                runtime._add_vehicle_mileage_record(object(), self.request())
             self.assertEqual(1, write.call_count)
             verify.assert_called_once()
-            self.assertIn(runtime.WAITING_CONFIRMATION_MARKER, detail)
 
     def test_cross_day_and_roc_dates_use_previous_month_end(self):
         before = record(1, "2300", "0030", 9980, 10000, "2026/08")
@@ -400,13 +420,13 @@ class MileageEditTests(unittest.TestCase):
         with self.assertRaises(runtime.ManualUpdateRequiredError):
             runtime._vehicle_mileage_entry_plan(current, self.records(), previous)
 
-    def test_retry_wrong_own_distance_remains_waiting(self):
+    def test_retry_wrong_own_distance_fails_without_writing(self):
         rows = self.records()
         rows[1].update(EndMileage=10030, Mileage=999)
         rows[2].update(StartMileage=10030, Mileage=20)
-        _, detail, saves = self.run_edit(rows)
-        self.assertIn(runtime.WAITING_CONFIRMATION_MARKER, detail)
-        self.assertEqual(0, saves)
+        with self.assertRaisesRegex(runtime.WebDriverException, "里程回查失敗"):
+            self.run_edit(rows)
+        self.assertEqual(999, rows[1]["Mileage"])
 
     def test_edit_does_not_accept_another_record_at_the_new_time(self):
         previous = MileageBackfillTests().request()

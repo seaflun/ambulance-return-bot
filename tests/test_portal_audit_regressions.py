@@ -25,7 +25,7 @@ class PortalAuditRecordTests(unittest.TestCase):
     def record(self, status):
         return {"record_id": "123", "status": status, "unit": "新坡分隊"}
 
-    def test_partial_two_vehicle_record_waits_for_confirmation_without_writes(self):
+    def test_partial_two_vehicle_record_fails_without_writes(self):
         record = self.record("新坡92司機:測試甲")
         driver = Mock()
         with patch.object(runtime, "_ensure_duty_login", return_value=True), \
@@ -35,7 +35,7 @@ class PortalAuditRecordTests(unittest.TestCase):
             result = runtime._prepare_duty_work_log_form(
                 driver, self.request(), Path("."), Path("summary.txt"),
             )
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("新坡93", result.detail)
         self.assertIn("123", result.detail)
         click.assert_not_called()

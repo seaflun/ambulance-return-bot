@@ -259,8 +259,8 @@ def run_local_selenium_task(
     if manual_reason:
         return SeleniumRunResult(
             False,
-            "duty_work_log_waiting_confirmation",
-            f"需人工更新：{manual_reason}",
+            "duty_work_log_failed",
+            f"勤務紀錄更新失敗：{manual_reason}",
             summary_path,
         )
 
@@ -368,8 +368,8 @@ def run_vehicle_mileage_task(
     if manual_reason:
         return SeleniumRunResult(
             False,
-            "vehicle_mileage_waiting_confirmation",
-            f"需人工更新：{manual_reason}",
+            "vehicle_mileage_failed",
+            f"里程更新失敗：{manual_reason}",
             summary_path,
         )
 
@@ -411,21 +411,17 @@ def run_vehicle_mileage_task(
             **({"progress": progress} if progress is not None else {}),
             **({"login_request": login_request} if login_request is not None else {}),
         )
-        if isinstance(detail, _ExistingMileageDetail):
-            status = "vehicle_mileage_saved" if detail.verified else "vehicle_mileage_waiting_confirmation"
-        else:
-            status = _confirmation_aware_status(
-                "vehicle_mileage",
-                detail,
-                save_enabled=_save_vehicle_mileage_enabled(),
-                prefilled_status="vehicle_mileage_prefilled",
-            )
+        if WAITING_CONFIRMATION_MARKER in detail:
+            return SeleniumRunResult(False, "vehicle_mileage_failed",
+                                     detail.replace(WAITING_CONFIRMATION_MARKER, "", 1).strip(), summary_path)
+        status = ("vehicle_mileage_saved" if isinstance(detail, _ExistingMileageDetail)
+                  or _save_vehicle_mileage_enabled() else "vehicle_mileage_prefilled")
         return SeleniumRunResult(True, status, detail, summary_path)
     except TaskCancellationError:
         close_driver_on_exit = True
         raise
     except ManualUpdateRequiredError as exc:
-        return SeleniumRunResult(False, "vehicle_mileage_waiting_confirmation", f"需人工更新：{exc}", summary_path)
+        return SeleniumRunResult(False, "vehicle_mileage_failed", f"里程更新失敗：{exc}", summary_path)
     except Exception as exc:
         close_driver_on_exit = True
         detail = f"車輛里程操作失敗：{exc}"
@@ -1569,18 +1565,16 @@ def _prepare_duty_work_log_form(
         raise
     except (WebDriverException, RuntimeError, ValueError) as exc:
         reason = (exc.msg or "工作紀錄查詢逾時（已重查一次）") if isinstance(exc, TimeoutException) else str(exc)
-        driver_failed = isinstance(exc, WebDriverException) and not isinstance(exc, TimeoutException)
         if isinstance(exc, WebDriverException):
             reason = _detail_with_failure_evidence(
                 reason, driver, output_dir, request, "duty_work_log", exc,
                 _ap_url(DUTY_WORK_LOG_AP), query_started_at,
             )
-            driver_failed = driver_failed or is_browser_session_recovery_error(reason)
             if isinstance(exc, TimeoutException) and exc.msg and exc.msg not in reason:
                 reason = f"{compact_failure_text(exc.msg)}；{reason}"
         return SeleniumRunResult(
-            ok=not driver_failed,
-            status="duty_work_log_failed" if driver_failed else "duty_work_log_waiting_confirmation",
+            ok=False,
+            status="duty_work_log_failed",
             detail=f"查詢既有工作紀錄失敗；勤務紀錄新增前無法確認是否已有相同案件與車輛：{reason}；暫停新增，避免重複。",
             summary_path=summary_path,
         )
@@ -1588,22 +1582,22 @@ def _prepare_duty_work_log_form(
         _report_progress(progress, "核對既有工作紀錄")
         record_ids = "、".join(str(record.get("record_id") or "未知") for record in existing)
         try:
-            _verify_saved_duty_work_log(driver, request, cancel_check=cancel_check)
+            _verify_entry_readback(
+                "勤務紀錄", lambda: _verify_saved_duty_work_log(driver, request, cancel_check=cancel_check), progress,
+            )
         except TaskCancellationError:
             raise
         except (WebDriverException, RuntimeError, ValueError) as exc:
             reason = str(exc)
-            driver_failed = isinstance(exc, WebDriverException) and not isinstance(exc, TimeoutException)
             if isinstance(exc, WebDriverException):
                 reason = _detail_with_failure_evidence(
                     reason, driver, output_dir, request, "duty_work_log", exc,
                     _ap_url(DUTY_WORK_LOG_AP), query_started_at,
                 )
-                driver_failed = driver_failed or is_browser_session_recovery_error(reason)
             return SeleniumRunResult(
-                ok=not driver_failed,
-                status="duty_work_log_failed" if driver_failed else "duty_work_log_waiting_confirmation",
-                detail=f"{WAITING_CONFIRMATION_MARKER} 勤務紀錄已存在（正式編號：{record_ids}），核對既有工作紀錄失敗：{reason}；尚未新增或儲存，不會重複登打。",
+                ok=False,
+                status="duty_work_log_failed",
+                detail=f"勤務紀錄已存在（正式編號：{record_ids}），核對既有工作紀錄失敗：{reason}；尚未新增或儲存，不會重複登打。",
                 summary_path=summary_path,
             )
         return SeleniumRunResult(
@@ -1652,7 +1646,7 @@ def _prepare_duty_work_log_form(
     _save_artifacts(driver, output_dir, request.task_id, "duty_work_log_prefilled")
     if fill_result:
         detail = f"消防勤務工作紀錄已預填但有欄位未確認：{', '.join(fill_result)}。已保存截圖，不會自動儲存。"
-        status = "duty_work_log_prefill_partial"
+        status = "duty_work_log_failed" if _save_duty_work_log_enabled() else "duty_work_log_prefill_partial"
     elif _save_duty_work_log_enabled():
         expected = _duty_work_log_snapshot(driver)
         _report_progress(progress, "儲存")
@@ -1667,11 +1661,18 @@ def _prepare_duty_work_log_form(
         confirmation = _save_confirmation_state(*confirmation_messages)
         _report_progress(progress, "確認勤務紀錄")
         if save_result.get("ok") and confirmation != "failure":
-            detail = _verified_save_detail(
-                "勤務紀錄", " / ".join(confirmation_messages),
-                lambda: _verify_saved_duty_work_log(driver, request, expected, cancel_check=cancel_check),
-            )
-            status = "duty_work_log_waiting_confirmation" if WAITING_CONFIRMATION_MARKER in detail else "duty_work_log_saved"
+            try:
+                detail = _verify_entry_readback(
+                    "勤務紀錄",
+                    lambda: _verify_saved_duty_work_log(driver, request, expected, cancel_check=cancel_check),
+                    progress,
+                )
+                status = "duty_work_log_saved"
+            except TaskCancellationError:
+                raise
+            except (WebDriverException, RuntimeError, ValueError) as exc:
+                detail = str(exc)
+                status = "duty_work_log_failed"
         else:
             reason = save_result.get("reason") or save_result.get("alert") or "unknown"
             detail = f"消防勤務工作紀錄已預填，但儲存未成功：{reason}。"
@@ -1679,7 +1680,7 @@ def _prepare_duty_work_log_form(
     else:
         detail = "消防勤務工作紀錄已預填勤務項目、事由、處理情形，未按儲存。"
         status = "duty_work_log_prefilled"
-    return SeleniumRunResult(ok=True, status=status, detail=detail, summary_path=summary_path)
+    return SeleniumRunResult(ok=not status.endswith("_failed"), status=status, detail=detail, summary_path=summary_path)
 
 
 def _work_log_text(value: object) -> str:
@@ -1687,18 +1688,23 @@ def _work_log_text(value: object) -> str:
 
 
 def _work_log_vehicle_labels(status: str, known_vehicles: set[str], unit: str = "") -> set[str]:
-    lines = status.split("\n")
+    lines = status.splitlines() or [""]
+    # Some disaster action notes repeat the numbered vehicle assignments verbatim.
+    if len(lines) > 1 and lines[0].startswith("1.") and lines[1].startswith("2."):
+        repeated = lines[1][2:].strip()
+        if repeated == lines[0].strip():
+            lines = [lines[0], *lines[2:]]
     first_line = re.sub(r"^\s*\d+\.\s*", "", lines[0]).strip()
     short_vehicle = re.fullmatch(r"(\d{1,3})車\s*[*＊:：]\s*([^\s*＊:：/、，,]+)", first_line)
     if short_vehicle:
         if any(re.search(r"(?:^|\s)(?:\d+\.\s*)?(?:[\u4e00-\u9fffA-Za-z]+\d{1,3}(?:車)?(?:司機)?\s*[*＊:：/]|\d{1,3}車\s*[*＊:：])", line)
                for line in lines[1:]):
-            raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認；請人工核對")
+            raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認")
         labels = {label for label in known_vehicles
                   if re.fullmatch(r"[\u4e00-\u9fffA-Za-z]+" + re.escape(short_vehicle.group(1)), label)}
         if (not short_vehicle.group(2).strip() or len(labels) != 1
                 or unit != re.sub(r"\d+$", "", next(iter(labels))) + "分隊"):
-            raise RuntimeError("同案件已有工作紀錄，但縮寫車輛或單位無法確認；請人工核對")
+            raise RuntimeError("同案件已有工作紀錄，但縮寫車輛或單位無法確認")
         return labels
     if any(re.match(r"^[^\s/]+\s*/", line.strip()) for line in lines):
         vehicles = set()
@@ -1710,39 +1716,39 @@ def _work_log_vehicle_labels(status: str, known_vehicles: set[str], unit: str = 
             label = match.group(1)
             if not match.group(2).strip() or (label not in known_vehicles
                     and not re.fullmatch(r"[\u4e00-\u9fffA-Za-z]+\d{1,3}", label)):
-                raise RuntimeError("同案件已有工作紀錄，但無法確認車輛；請人工核對")
+                raise RuntimeError("同案件已有工作紀錄，但無法確認車輛")
             vehicles.add(label)
             prefix_end = index
         for line in lines[:prefix_end]:
             if re.match(r"^[^\s/]+\s*/", line.strip()):
-                raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認；請人工核對")
+                raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認")
             for extra in re.finditer(r"(?:^|[\s、])(?:\d+\.)?([^\s:：]+?)(?:司機)?\s*[:：]", line):
                 label = extra.group(1)
                 if label in known_vehicles or re.fullmatch(r"[\u4e00-\u9fffA-Za-z]+\d{1,3}", label):
-                    raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認；請人工核對")
+                    raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認")
         if not vehicles:
-            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛；請人工核對")
+            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛")
         return vehicles
     first_line = re.sub(r"^\s*\d+\.\s*", "", lines[0]).strip()
     for line in lines[1:]:
         for extra in re.finditer(r"(?:^|[\s、])(?:\d+\.)?([^\s:：]+?)(?:司機)?\s*[:：]", line):
             label = extra.group(1)
             if label in known_vehicles or re.fullmatch(r"[\u4e00-\u9fffA-Za-z]+\d{1,3}", label):
-                raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認；請人工核對")
+                raise RuntimeError("同案件已有工作紀錄，但車輛分列格式無法確認")
     assignments = re.split(r"、|\s+(?=[^\s:：]+\s*[:：])", first_line)
     vehicles = set()
     for assignment in assignments:
         match = re.fullmatch(r"([^\s:：、]+?)(?:司機)?\s*[:：]\s*([^:：、]+)", assignment.strip())
         if not match or not match.group(2).strip():
-            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛；請人工核對")
+            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛")
         label = match.group(1)
         if label == "指揮官":
             continue
         if label not in known_vehicles and not re.fullmatch(r"[\u4e00-\u9fffA-Za-z]+\d{1,3}", label):
-            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛；請人工核對")
+            raise RuntimeError("同案件已有工作紀錄，但無法確認車輛")
         vehicles.add(label)
     if not vehicles:
-        raise RuntimeError("同案件已有工作紀錄，但無法確認車輛；請人工核對")
+        raise RuntimeError("同案件已有工作紀錄，但無法確認車輛")
     return vehicles
 
 
@@ -3396,9 +3402,9 @@ def _add_vehicle_mileage_record(
         or int(following.get("Mileage", -1)) != int(following["EndMileage"]) - int(plan["end_mileage"])
     )
     if plan["existing"] is not None and not plan.get("edit_existing") and not needs_following:
-        detail = _verified_save_detail("里程", "", lambda: _verify_vehicle_mileage_backfill(
+        detail = _verify_entry_readback("里程", lambda: _verify_vehicle_mileage_backfill(
             driver, request, plan, month, artifacts_dir, same_month,
-        ))
+        ), progress)
         return f"{request.vehicle} 車輛里程紀錄已存在；{detail}"
     if not _save_vehicle_mileage_enabled() and needs_following and not same_month:
         return f"{WAITING_CONFIRMATION_MARKER} 補登需跨月修正後一筆開始里程，未啟用儲存，尚未修改。"
@@ -3420,12 +3426,11 @@ def _add_vehicle_mileage_record(
     _write_vehicle_mileage_backfill(driver, request, plan, include_following=same_month)
     if not _save_vehicle_mileage_enabled():
         return "已填寫本案及後一筆里程，未按儲存。"
-    detail = _save_vehicle_mileage_form(driver, cancel_check=cancel_check)
-    detail = _verified_save_detail("里程", detail, lambda: _verify_vehicle_mileage_backfill(
+    _save_vehicle_mileage_form(driver, cancel_check=cancel_check)
+    _report_progress(progress, "確認里程紀錄")
+    detail = _verify_entry_readback("里程", lambda: _verify_vehicle_mileage_backfill(
         driver, request, plan, month, artifacts_dir, same_month,
-    ))
-    if WAITING_CONFIRMATION_MARKER in detail:
-        return detail
+    ), progress)
     if needs_following and not same_month:
         if cancel_check:
             cancel_check()
@@ -3439,14 +3444,12 @@ def _add_vehicle_mileage_record(
             if cancel_check:
                 cancel_check()
             _write_vehicle_mileage_backfill(driver, request, plan, include_following=True, following_only=True)
-            detail = _save_vehicle_mileage_form(driver, cancel_check=cancel_check)
+            _save_vehicle_mileage_form(driver, cancel_check=cancel_check)
         except (WebDriverException, ManualUpdateRequiredError, ValueError) as exc:
-            return f"{WAITING_CONFIRMATION_MARKER} 本案里程已回查成功，跨月後一筆尚未確認：{exc}；重試將先查已保存紀錄。"
-        detail = _verified_save_detail("後一筆里程", detail, lambda: _verify_vehicle_mileage_backfill(
+            return f"{WAITING_CONFIRMATION_MARKER} 本案里程已回查成功，跨月後一筆更新失敗：{exc}。"
+        detail = _verify_entry_readback("後一筆里程", lambda: _verify_vehicle_mileage_backfill(
             driver, request, plan, following["month"], artifacts_dir, True,
-        ))
-        if WAITING_CONFIRMATION_MARKER in detail:
-            return detail
+        ), progress)
     _report_progress(progress, "本案與後一筆里程已核對")
     if plan["previous"] is None and (plan["existing"] is None or plan.get("edit_existing")):
         return f"{detail} 查無前案，開始里程採本次結束里程減 50 公里（{plan['start_mileage']} 公里）。"
@@ -3646,11 +3649,12 @@ def _load_vehicle_mileage_month(
         click_query_when_ready, "車輛里程查詢按鈕仍被載入畫面遮擋或尚未就緒，請稍後重試。"
     )
     if previous_rows:
-        WebDriverWait(driver, 12).until(EC.staleness_of(previous_rows[0]))
+        WebDriverWait(driver, 12).until(EC.staleness_of(previous_rows[0]), "里程查詢後原列表未更新。")
     WebDriverWait(driver, 12).until(
         lambda current: current.execute_script(
             "return Boolean(window.$ && $('#grid').data('kendoGrid'));"
-        )
+        ),
+        "里程查詢後車輛列表尚未載入。",
     )
     _select_vehicle_record(driver, vehicle_mileage_record_label(request, artifacts_dir))
     rows = _wait_for_vehicle_mileage_detail(driver, month)
@@ -3665,7 +3669,8 @@ def _load_vehicle_mileage_month(
 
 def _wait_for_vehicle_mileage_detail(driver: webdriver.Chrome, month: str) -> list[dict]:
     WebDriverWait(driver, 12).until(
-        lambda current: "/CarRecord/Edit" in current.current_url
+        lambda current: "/CarRecord/Edit" in current.current_url,
+        "車輛里程明細頁未開啟。",
     )
     if parse_qs(urlsplit(driver.current_url).query).get("period") != [month]:
         raise WebDriverException("登打頁月份與案件查詢月份不一致。")
@@ -4666,6 +4671,23 @@ def _confirmation_aware_status(site_key: str, detail: str, *, save_enabled: bool
     if WAITING_CONFIRMATION_MARKER in str(detail or ""):
         return f"{site_key}_waiting_confirmation"
     return f"{site_key}_saved"
+
+
+def _verify_entry_readback(
+    site_label: str, verify: Callable[[], None], progress: Callable[[str], None] | None,
+) -> str:
+    try:
+        try:
+            verify()
+        except TimeoutException:
+            _report_progress(progress, f"{site_label}回查逾時，重新查詢一次")
+            verify()
+    except TaskCancellationError:
+        raise
+    except (WebDriverException, RuntimeError, ValueError) as exc:
+        reason = (exc.msg or "重新查詢後仍逾時") if isinstance(exc, TimeoutException) else str(exc)
+        raise WebDriverException(f"{site_label}回查失敗：{reason}") from exc
+    return f"{site_label}已重新查詢並核對儲存內容。"
 
 
 def _verified_save_detail(site_label: str, detail: str, verify: Callable[[], None]) -> str:

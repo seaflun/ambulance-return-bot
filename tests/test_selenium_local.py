@@ -100,7 +100,7 @@ class SeleniumLocalTests(unittest.TestCase):
                 update_context=context,
             )
 
-        self.assertEqual(result.status, "duty_work_log_waiting_confirmation")
+        self.assertEqual(result.status, "duty_work_log_failed")
         self.assertIn("人工", result.detail)
         create_driver.assert_not_called()
 
@@ -870,9 +870,10 @@ class SeleniumLocalTests(unittest.TestCase):
                         existing_driver=FakeDriver(),
                         use_session_lock=False,
                     )
-                self.assertEqual(result.status, f"{site_key}_waiting_confirmation")
+                expected = "vehicle_mileage_failed" if site_key == "vehicle_mileage" else f"{site_key}_waiting_confirmation"
+                self.assertEqual(result.status, expected)
 
-    def test_duty_work_log_silent_submit_waits_without_persisted_readback(self):
+    def test_duty_work_log_silent_submit_fails_without_persisted_readback(self):
         request = AmbulanceReturnRequest(
             task_id="duty-waiting",
             created_at=datetime.now(),
@@ -912,7 +913,7 @@ class SeleniumLocalTests(unittest.TestCase):
                 FakeDriver(), request, Path("artifacts"), Path("summary.txt")
             )
 
-        self.assertEqual(result.status, "duty_work_log_waiting_confirmation")
+        self.assertEqual(result.status, "duty_work_log_failed")
         self.assertEqual(query_calls[0]["start_at"], datetime(2026, 7, 13, 8, 4))
 
     def test_case_query_date_range_accepts_a_specific_start_time(self):
@@ -929,7 +930,7 @@ class SeleniumLocalTests(unittest.TestCase):
         self.assertEqual(driver.args[2:4], ("08", "04"))
         self.assertEqual(len(driver.args), 6)
 
-    def test_duty_work_log_unknown_nonempty_confirmation_remains_waiting(self):
+    def test_duty_work_log_unknown_confirmation_fails_without_persisted_readback(self):
         request = AmbulanceReturnRequest(
             task_id="duty-unknown-confirm",
             created_at=datetime.now(),
@@ -967,7 +968,7 @@ class SeleniumLocalTests(unittest.TestCase):
                 FakeDriver(), request, Path("artifacts"), Path("summary.txt")
             )
 
-        self.assertEqual(result.status, "duty_work_log_waiting_confirmation")
+        self.assertEqual(result.status, "duty_work_log_failed")
 
     def test_duty_work_log_save_waits_for_delayed_alert(self):
         class FakeDriver:
@@ -1794,7 +1795,7 @@ class SeleniumLocalTests(unittest.TestCase):
         save.assert_not_called()
         verify.assert_called_once()
 
-    def test_vehicle_mileage_manual_identity_problem_returns_waiting(self):
+    def test_vehicle_mileage_manual_identity_problem_returns_failed(self):
         request = AmbulanceReturnRequest(task_id="manual-mileage", created_at=datetime.now(), raw_text="")
         driver = Mock()
         with tempfile.TemporaryDirectory() as tmp, patch.object(selenium_local_module, "apply_tile"), \
@@ -1805,8 +1806,8 @@ class SeleniumLocalTests(unittest.TestCase):
             result = selenium_local_module.run_vehicle_mileage_task(
                 request, Path(tmp), existing_driver=driver, use_session_lock=False,
             )
-        self.assertEqual("vehicle_mileage_waiting_confirmation", result.status)
-        self.assertIn("需人工更新", result.detail)
+        self.assertEqual("vehicle_mileage_failed", result.status)
+        self.assertIn("月份搬移", result.detail)
 
     def test_vehicle_mileage_ambiguous_current_rows_fail_before_mutation(self):
         from tests.test_vehicle_mileage_backfill import MileageBackfillTests, record

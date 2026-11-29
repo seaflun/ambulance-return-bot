@@ -170,7 +170,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_detail_with_failure_evidence", return_value="網頁載入或等待元件逾時"), \
              patch.object(runtime, "_click_by_text_or_id") as click:
             result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertEqual(2, query.call_count)
         self.assertIn("等待 _btnQuery 更新逾時", result.detail)
         click.assert_not_called()
@@ -180,7 +180,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=RuntimeError("無法確認車輛")) as query, \
              patch.object(runtime, "_click_by_text_or_id") as click:
             result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         query.assert_called_once()
         click.assert_not_called()
 
@@ -207,8 +207,8 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_detail_with_failure_evidence", return_value="[browser_failure:web_page_timeout]") as evidence, \
              patch.object(runtime, "_click_by_text_or_id") as click:
             result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
-        self.assertTrue(result.ok)
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertFalse(result.ok)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("查詢既有工作紀錄", result.detail)
         self.assertIn("[browser_failure:web_page_timeout]", result.detail)
         self.assertEqual(2, query.call_count)
@@ -495,6 +495,18 @@ class SavedRecordReadbackTests(unittest.TestCase):
                       status=request.action_note + "。\n新坡11 / 甲\n新坡15 / 乙")
         return request, record
 
+    def test_disaster_readback_accepts_repeated_assignment_in_action_note(self):
+        request, record = self.disaster_existing_request_and_record()
+        assignment = request.duty_status_text.splitlines()[0]
+        request.action_note = assignment + "\n2.處理完成"
+        record["status"] = request.duty_status_text
+        self.assertEqual([record], self.query_duty([record], request=request))
+        with patch.object(runtime, "_query_duty_work_logs", return_value=[record]):
+            runtime._verify_saved_duty_work_log(Mock(), request)
+        conflicting = dict(record, status=record["status"].replace("2.1.新坡11司機:甲", "2.1.新坡11司機:丙"))
+        with self.assertRaisesRegex(RuntimeError, "分列格式"):
+            self.query_duty([conflicting], request=request)
+
     def test_disaster_existing_official_format_is_confirmed_without_insert_or_save(self):
         request, record = self.disaster_existing_request_and_record()
         with patch.object(runtime, "_ensure_duty_login", return_value=True), \
@@ -529,7 +541,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
                      patch.object(runtime, "_click_duty_work_log_save") as save:
                     result = runtime._prepare_duty_work_log_form(Mock(), request, Path("."), Path("summary.txt"))
                     partial = field == "缺少任務車輛" and service_type == "disaster"
-                    self.assertEqual("duty_work_log_waiting_confirmation" if partial else "duty_work_log_saved", result.status)
+                    self.assertEqual("duty_work_log_failed" if partial else "duty_work_log_saved", result.status)
                     if partial:
                         self.assertIn("新坡15", result.detail)
                     self.assertIn("已存在", result.detail)
@@ -587,9 +599,9 @@ class SavedRecordReadbackTests(unittest.TestCase):
             result = runtime._prepare_duty_work_log_form(driver, self.request(), Path("."), Path("summary.txt"))
             return result, save.call_count, verify.call_count
 
-    def test_duty_success_message_without_saved_row_remains_waiting(self):
+    def test_duty_success_message_without_saved_row_fails(self):
         result, saves, reads = self.duty_entry([], RuntimeError("回查沒有紀錄"))
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertEqual((1, 1), (saves, reads))
 
     def test_duty_reload_exact_record_is_complete(self):
@@ -599,7 +611,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
 
     def test_duty_retry_existing_candidate_never_adds_another_record(self):
         result, saves, reads = self.duty_entry([{"record_id": "1"}], RuntimeError("內容尚未吻合"))
-        self.assertEqual("duty_work_log_waiting_confirmation", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertEqual((0, 1), (saves, reads))
 
     def test_duty_retry_existing_verified_record_is_complete_without_save(self):

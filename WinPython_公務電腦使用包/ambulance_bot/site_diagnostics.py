@@ -271,6 +271,10 @@ def diagnostic_payload(site_key: str, status: str, detail: str, exception: BaseE
         return {field: "" for field in DIAGNOSTIC_FIELDS}
     stage = _stage_for(site_key, status_text, detail_text, category)
     next_action = _next_action_for(site_key, category)
+    if site_key == "duty_work_log" and status_text == "duty_work_log_failed" and category in {
+        "duty_existing_verify", "duty_prequery",
+    }:
+        next_action = "重跑勤務站時將先自動查詢既有紀錄，避免重複新增。"
     if stage == "查詢既有工作紀錄" and category != "duty_prequery":
         next_action += " 恢復後先重新查詢同案件、同勤務項目及車輛，確認既有紀錄；未確認前不要新增或重複儲存。"
     return {

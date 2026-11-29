@@ -133,7 +133,7 @@ class DisasterExistingMileageTests(unittest.TestCase):
                 self.request(), Path(tmp), existing_driver=Mock(), use_session_lock=False)
         self.assertEqual("vehicle_mileage_saved", result.status)
 
-    def test_failed_existing_readback_remains_waiting_when_new_writes_are_disabled(self):
+    def test_failed_existing_readback_reports_failure_when_new_writes_are_disabled(self):
         before, existing = self.rows()
         detail, _ = self.enter(self.request(), [before, existing], [before])
         with tempfile.TemporaryDirectory() as tmp, \
@@ -144,7 +144,7 @@ class DisasterExistingMileageTests(unittest.TestCase):
              patch.object(runtime, "mark_driver_operation_active"):
             result = runtime.run_vehicle_mileage_task(
                 self.request(), Path(tmp), existing_driver=Mock(), use_session_lock=False)
-        self.assertEqual("vehicle_mileage_waiting_confirmation", result.status)
+        self.assertEqual("vehicle_mileage_failed", result.status)
 
     def test_unverified_text_containing_already_recorded_is_not_a_success_signal(self):
         detail = f"{runtime.WAITING_CONFIRMATION_MARKER} 查到已登打候選，但回查尚未確認。"
@@ -156,7 +156,7 @@ class DisasterExistingMileageTests(unittest.TestCase):
              patch.object(runtime, "mark_driver_operation_active"):
             result = runtime.run_vehicle_mileage_task(
                 self.request(), Path(tmp), existing_driver=Mock(), use_session_lock=False)
-        self.assertEqual("vehicle_mileage_waiting_confirmation", result.status)
+        self.assertEqual("vehicle_mileage_failed", result.status)
 
     def test_real_worker_flow_skips_existing_first_car_and_saves_only_missing_second_car(self):
         request = self.request(vehicle_entries=[

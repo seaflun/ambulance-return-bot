@@ -130,7 +130,7 @@ class DutyWorkLogReturnTimeTests(unittest.TestCase):
                 driver, self.request, Path("artifacts"), Path("summary.txt"),
             )
         save.assert_not_called()
-        self.assertEqual("duty_work_log_prefill_partial", result.status)
+        self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("工作概述返隊時間", result.detail)
 
 
