@@ -26,6 +26,60 @@ from ambulance_bot.duty_credentials import (
 
 
 class DutyCredentialTests(unittest.TestCase):
+    def test_sync_and_task_login_can_use_current_account_without_default_sync_accounts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "DUTY_SAVED_LOGIN_PATH": str(Path(tmp) / "saved_login.json"),
+            "DUTY_SAVED_LOGIN_PATH_OVERRIDE": "1",
+        }):
+            result = save_credential_sync_payload(
+                {"actor_no": "18", "user_id": "fixture18", "password": "fixture-password"}
+            )
+            self.assertIsNotNone(result)
+            for policy in ("standard", "consumables", "civilpower"):
+                with self.subTest(policy=policy):
+                    attempts = task_login_credential_attempts(None, login_policy=policy)
+                    self.assertEqual([credential.actor_no for credential, _ in attempts], ["18"])
+
+    def test_recent_duty_account_remains_available_after_a_windows_account_change(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "DUTY_SAVED_LOGIN_PATH": str(Path(tmp) / "saved_login.json"),
+            "DUTY_SAVED_LOGIN_PATH_OVERRIDE": "1",
+        }):
+            save_credential_sync_payload({"accounts": [
+                {"actor_no": "8", "user_id": "fixture8", "password": "fixture-primary"},
+                {"actor_no": "19", "user_id": "fixture19", "password": "fixture-backup"},
+            ]})
+            save_credential_sync_payload(
+                {"actor_no": "18", "user_id": "fixture18", "password": "fixture-current"}
+            )
+            attempts = task_login_credential_attempts(None, login_policy="consumables", duty_password=False)
+            self.assertEqual([credential.actor_no for credential, _ in attempts], ["8", "19"])
+
+            decrypt = duty_credentials_module.decrypt_dpapi
+
+            def decrypt_as_new_user(encrypted):
+                password = decrypt(encrypted)
+                return "" if password in {"fixture-primary", "fixture-backup"} else password
+
+            with patch.object(duty_credentials_module, "decrypt_dpapi", side_effect=decrypt_as_new_user):
+                attempts = task_login_credential_attempts(None, login_policy="standard")
+                self.assertEqual([(credential.actor_no, source) for credential, source in attempts],
+                                 [("18", "值班人員")])
+
+    def test_saved_worker_credential_uses_machine_scope_for_both_passwords(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        protect = Mock(return_value=b"fixture")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+            "sys.modules", {"win32crypt": SimpleNamespace(CryptProtectData=protect)}
+        ):
+            path = Path(tmp) / "saved_login.json"
+            save_duty_automation_credentials([
+                {"user_id": "fixture18", "password": "fixture-password", "duty_password": "fixture-duty-password"},
+            ], path=path)
+        self.assertEqual([call.args[-1] for call in protect.call_args_list], [0x4, 0x4])
+
     def test_single_personnel_sync_preserves_both_sync_passwords(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             path = Path(tmp) / "saved_login.json"
@@ -410,14 +464,14 @@ class DutyCredentialTests(unittest.TestCase):
         self.assertEqual(credential.user_id, "user8")
         self.assertEqual({item.user_id for item in saved_accounts}, {"user8", "user9"})
 
-    def test_single_incoming_non_actor_8_without_existing_account_is_ignored(self):
+    def test_single_incoming_account_without_password_is_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "saved_login.json"
             previous_account = os.environ.get("DUTY_ACCOUNT")
             previous_password = os.environ.get("DUTY_PASSWORD")
             try:
                 result = save_credential_sync_payload(
-                    {"actor_no": "9", "user_id": "user9", "password": "pass9"},
+                    {"actor_no": "9", "user_id": "user9", "password": ""},
                     path=path,
                 )
                 credential = load_synced_worker_credential(path)

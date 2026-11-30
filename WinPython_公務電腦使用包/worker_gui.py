@@ -27,6 +27,7 @@ from ambulance_bot.duty_credentials import (
     DutyCredential,
     legacy_configured_saved_login_path,
     list_saved_duty_automation_credentials,
+    load_recent_synced_duty_credential,
     load_saved_duty_automation_credential,
     load_synced_worker_credential,
     save_duty_automation_credentials,
@@ -1226,13 +1227,17 @@ class WorkerGui(ctk.CTk):
 
     def _refresh_credential_choices(self, apply_first_if_empty: bool = False) -> None:
         credentials = locked_sync_credentials(list_saved_duty_automation_credentials())
+        recent = load_recent_synced_duty_credential(duty_password=False, allow_fallback=False)
+        self._recent_synced_actor_no = recent.actor_no if recent else ""
+        if not credentials and recent is not None:
+            credentials = [recent]
         self.saved_credentials = {credential_choice_label(credential): credential for credential in credentials}
         labels = list(self.saved_credentials)
         if self.credential_combo is not None:
             self.credential_combo.configure(values=labels)
         if not labels:
             self.credential_choice.set("")
-            self.credential_sync_status.set("目前沒有 8 或 19 番同步帳號，請先由值班台登入同步帳號。")
+            self.credential_sync_status.set("目前沒有可用的同步帳號，請先由值班台登入同步。")
             return
 
         selected = selected_saved_credential_label(self.saved_credentials)
@@ -1253,7 +1258,9 @@ class WorkerGui(ctk.CTk):
         os.environ["DUTY_ACCOUNT"] = credential.user_id
         os.environ["DUTY_PASSWORD"] = credential.password
         try:
-            path = persist_selected_saved_credential(credential)
+            path = saved_login_path()
+            if is_locked_sync_credential(credential):
+                path = persist_selected_saved_credential(credential)
             self.duty_saved_login_path.set(str(path))
         except Exception as exc:
             if log:
@@ -1299,8 +1306,8 @@ class WorkerGui(ctk.CTk):
             messagebox.showerror("匯入同步失敗", f"同步資料儲存失敗：{exc}")
             return
         if result is None:
-            self.credential_sync_status.set("匯入同步失敗：同步資料缺少 8 或 19 番同步帳號或密碼。")
-            messagebox.showerror("匯入同步失敗", "同步資料缺少 8 或 19 番同步帳號或密碼。")
+            self.credential_sync_status.set("匯入同步失敗：同步資料缺少可用的帳號或密碼。")
+            messagebox.showerror("匯入同步失敗", "同步資料缺少可用的帳號或密碼。")
             return
         user_id, password, path, count = result
         self._apply_credential_sync_result(user_id, password, path, count)
@@ -1879,13 +1886,15 @@ class WorkerGui(ctk.CTk):
         choice = control.choice if control else None
         selected = self.saved_credentials.get(self.credential_choice.get())
         actor = selected.actor_no if selected else ""
+        recent = self._recent_synced_actor_no
         route = choice.route_name if choice and choice.route_name in {"lan", "tailscale"} else ""
         payload = {
             "pid": os.getpid(),
             "package_path": str(Path(__file__).resolve().parent),
             "route": route,
             "verified": bool(choice and choice.identity_status == "verified"),
-            "actor_no": actor if actor in {"8", "19"} else "",
+            "actor_no": actor.lstrip("0") if re.fullmatch(r"[0-9]{1,3}", actor) else "",
+            "synced_actor_no": recent.lstrip("0") if re.fullmatch(r"[0-9]{1,3}", recent) else "",
             "events": list(self._embedded_events),
         }
         if payload != self._embedded_dashboard:
@@ -2079,10 +2088,8 @@ def save_credential_sync_payload(payload: dict[str, object]) -> tuple[str, str, 
     selected = select_credential_sync_account(accounts, payload)
     if selected is None:
         return None
-    last_selected = stable_synced_account_selection(accounts)
-    if not last_selected:
-        return None
     last_synced = str(selected.get("user_id") or selected.get("actor_no") or "").strip()
+    last_selected = stable_synced_account_selection(accounts) or last_synced
     path = save_duty_automation_credentials(accounts, last_selected=last_selected, last_synced=last_synced)
     synced = load_saved_duty_automation_credential(path)
     if synced is not None:

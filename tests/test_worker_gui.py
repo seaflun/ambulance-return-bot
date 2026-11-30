@@ -36,6 +36,7 @@ class WorkerGuiEnvTests(unittest.TestCase):
             expected = Path(directory) / "worker_dashboard.json"
             gui = SimpleNamespace(
                 _embedded=True, _embedded_events=["12:00:00 帳密同步完成"], _embedded_dashboard=None,
+                _recent_synced_actor_no="18",
                 credential_choice=SimpleNamespace(get=lambda: "fixture-choice"),
                 saved_credentials={"fixture-choice": credential},
             )
@@ -45,8 +46,9 @@ class WorkerGuiEnvTests(unittest.TestCase):
             ):
                 worker_gui.WorkerGui._write_embedded_dashboard(gui)
             data = json.loads(expected.read_text(encoding="utf-8"))
-            self.assertEqual(set(data), {"pid", "package_path", "route", "verified", "actor_no", "events"})
+            self.assertEqual(set(data), {"pid", "package_path", "route", "verified", "actor_no", "synced_actor_no", "events"})
             self.assertEqual((data["route"], data["verified"], data["actor_no"]), ("lan", True, "8"))
+            self.assertEqual(data["synced_actor_no"], "18")
             self.assertEqual(data["events"], ["12:00:00 帳密同步完成"])
             self.assertNotIn("fixture-private", expected.read_text(encoding="utf-8"))
 
@@ -2056,7 +2058,7 @@ class WorkerGuiEnvTests(unittest.TestCase):
         assert selected is not None
         self.assertEqual(selected.user_id, "user8")
 
-    def test_save_credential_sync_payload_ignores_non_actor_8_without_existing_account(self):
+    def test_save_credential_sync_payload_uses_recent_account_without_preferred_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             previous_path = os.environ.get("DUTY_SAVED_LOGIN_PATH")
             previous_override = os.environ.get("DUTY_SAVED_LOGIN_PATH_OVERRIDE")
@@ -2067,7 +2069,7 @@ class WorkerGuiEnvTests(unittest.TestCase):
                 os.environ["DUTY_SAVED_LOGIN_PATH_OVERRIDE"] = "1"
 
                 result = worker_gui.save_credential_sync_payload(
-                    {"actor_no": "9", "user_id": "user9", "password": "pass9"}
+                    {"actor_no": "18", "user_id": "fixture18", "password": "fixture-pass"}
                 )
                 selected = load_synced_worker_credential()
                 synced_env_account = os.environ.get("DUTY_ACCOUNT")
@@ -2089,9 +2091,9 @@ class WorkerGuiEnvTests(unittest.TestCase):
                 else:
                     os.environ["DUTY_PASSWORD"] = previous_password
 
-        self.assertIsNone(result)
-        self.assertIsNone(selected)
-        self.assertNotEqual(synced_env_account, "user9")
+        self.assertIsNotNone(result)
+        self.assertEqual(selected.actor_no, "18")
+        self.assertEqual(synced_env_account, "fixture18")
 
     def test_selected_saved_credential_label_ignores_current_duty_account(self):
         label8 = worker_gui.credential_choice_label(DutyCredential(user_id="user8", password="pass8", actor_no="8"))

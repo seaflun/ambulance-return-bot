@@ -164,7 +164,7 @@ def load_recent_synced_duty_credential(
         return None
 
     recent = str(payload.get("last_synced_user_id") or payload.get("last_synced_actor_no") or "").strip()
-    selected = _select_account(accounts, recent) if recent else None
+    selected = _select_account(accounts, recent, allow_default=False) if recent else None
     if selected is None and allow_fallback:
         selected = next((account for account in accounts if isinstance(account, dict) and not _is_locked_sync_account(account)), None)
     if selected is None:
@@ -210,6 +210,10 @@ def task_login_credential_attempts(
 
     if login_policy != LOGIN_POLICY_CONSUMABLES:
         _append_synced_task_login_credential(attempts, duty_password=duty_password)
+    if not attempts and login_policy != LOGIN_POLICY_CIVILPOWER:
+        on_duty = load_recent_synced_duty_credential(duty_password=duty_password, allow_fallback=False)
+        if on_duty is not None and not _is_locked_sync_credential(on_duty):
+            attempts.append((on_duty, "值班人員"))
     return _dedupe_task_login_credentials(attempts)
 
 
@@ -498,7 +502,7 @@ def _account_matches_identifier(account: dict, identifier: str) -> bool:
     return selected in identities
 
 
-def _select_account(accounts: list[object], last_selected: str) -> dict | None:
+def _select_account(accounts: list[object], last_selected: str, *, allow_default: bool = True) -> dict | None:
     candidates = [account for account in accounts if isinstance(account, dict)]
     if not candidates:
         return None
@@ -511,7 +515,7 @@ def _select_account(accounts: list[object], last_selected: str) -> dict | None:
             }
             if last_selected in identities:
                 return account
-    return candidates[0]
+    return candidates[0] if allow_default else None
 
 
 def _legacy_credential(payload: dict) -> DutyCredential | None:
@@ -592,7 +596,7 @@ def save_duty_automation_credentials(
         for normalized in normalized_accounts:
             password = normalized.pop("password")
             duty_password = normalized.pop("duty_password", "")
-            encrypted_password = encrypt_dpapi(password)
+            encrypted_password = encrypt_dpapi(password, machine_scope=True)
             if not encrypted_password:
                 raise RuntimeError("Windows DPAPI is not available")
             updated = {
@@ -600,7 +604,7 @@ def save_duty_automation_credentials(
                 "password_dpapi": encrypted_password,
             }
             if duty_password:
-                encrypted_duty_password = encrypt_dpapi(duty_password)
+                encrypted_duty_password = encrypt_dpapi(duty_password, machine_scope=True)
                 if not encrypted_duty_password:
                     raise RuntimeError("Windows DPAPI is not available")
                 updated["duty_password_dpapi"] = encrypted_duty_password
@@ -654,10 +658,8 @@ def save_credential_sync_payload(payload: dict[str, object], path: Path | None =
     selected = select_credential_sync_account(accounts, payload)
     if selected is None:
         return None
-    last_selected = stable_synced_account_selection(accounts, path=path)
-    if not last_selected:
-        return None
     last_synced = str(selected.get("user_id") or selected.get("actor_no") or "").strip()
+    last_selected = stable_synced_account_selection(accounts, path=path) or last_synced
     saved_path = save_duty_automation_credentials(accounts, last_selected=last_selected, last_synced=last_synced, path=path)
     synced = load_synced_worker_credential(saved_path)
     if synced is not None:
@@ -812,13 +814,14 @@ def _first_account_value(account: dict, *keys: str) -> str:
     return ""
 
 
-def encrypt_dpapi(password: str) -> str:
+def encrypt_dpapi(password: str, *, machine_scope: bool = False) -> str:
+    flags = 0x4 if machine_scope else 0  # CRYPTPROTECT_LOCAL_MACHINE
     try:
         import win32crypt
 
-        encrypted = win32crypt.CryptProtectData(password.encode("utf-8"), "SinpoSmart credential sync", None, None, None, 0)
+        encrypted = win32crypt.CryptProtectData(password.encode("utf-8"), "SinpoSmart credential sync", None, None, None, flags)
     except Exception:
-        encrypted = _encrypt_dpapi_ctypes(password.encode("utf-8"))
+        encrypted = _encrypt_dpapi_ctypes(password.encode("utf-8"), flags=flags)
         if not encrypted:
             return ""
     return base64.b64encode(encrypted).decode("ascii")
@@ -843,15 +846,15 @@ def decrypt_dpapi(encrypted_password: str) -> str:
         return ""
 
 
-def _encrypt_dpapi_ctypes(data: bytes) -> bytes:
-    return _crypt_dpapi_ctypes(data, protect=True)
+def _encrypt_dpapi_ctypes(data: bytes, *, flags: int = 0) -> bytes:
+    return _crypt_dpapi_ctypes(data, protect=True, flags=flags)
 
 
 def _decrypt_dpapi_ctypes(data: bytes) -> bytes:
     return _crypt_dpapi_ctypes(data, protect=False)
 
 
-def _crypt_dpapi_ctypes(data: bytes, protect: bool) -> bytes:
+def _crypt_dpapi_ctypes(data: bytes, protect: bool, *, flags: int = 0) -> bytes:
     if os.name != "nt":
         return b""
     try:
@@ -873,7 +876,7 @@ def _crypt_dpapi_ctypes(data: bytes, protect: bool) -> bytes:
                 None,
                 None,
                 None,
-                0,
+                flags,
                 ctypes.byref(blob_out),
             )
         else:

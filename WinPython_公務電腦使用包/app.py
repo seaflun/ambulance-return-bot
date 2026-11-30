@@ -286,6 +286,7 @@ PUBLIC_PC_LEGACY_RECONCILE_ERRORS = (
     UnicodeError,
 )
 MAX_CREDENTIAL_RELAY_FILE_BYTES = ((MAX_CREDENTIAL_PAYLOAD_BYTES + 2) // 3) * 4 + (64 * 1024)
+MAX_PENDING_CREDENTIAL_SYNC_REQUESTS = 64
 REMOTE_UPDATE_ACTIVE_STATUSES = {
     "pending",
     "preparing",
@@ -1365,8 +1366,11 @@ def credential_sync():
         "sealed_payload": sealed_payload,
     }
     with _credential_sync_relay_lock:
-        _write_credential_sync_relay_unlocked(relay_record)
-        _record_credential_sync_attempt_unlocked(relay_record)
+        result = _enqueue_credential_sync_relay_unlocked(relay_record)
+        if result == "full":
+            return jsonify({"ok": False, "error": "credential_sync_queue_full"}), 503
+        if result == "queued":
+            _record_credential_sync_attempt_unlocked(relay_record)
     return jsonify({"ok": True, "ack_id": ack_id, "count": len(accounts), "queued": True})
 
 
@@ -2964,6 +2968,7 @@ def _credential_sync_status_accounts(status: dict) -> dict[str, dict[str, str]]:
             rows[name] = {
                 "name": name,
                 "actor_no": str(item.get("actor_no") or "").strip(),
+                "request_id": str(item.get("request_id") or "").strip(),
                 "last_sent_at": str(item.get("last_sent_at") or "").strip(),
                 "last_completed_at": str(item.get("last_completed_at") or "").strip(),
                 "last_status": str(item.get("last_status") or "").strip().lower(),
@@ -3126,6 +3131,7 @@ def _record_credential_sync_attempt_unlocked(record: dict) -> None:
         rows[name] = {
             "name": name,
             "actor_no": profile["actor_no"],
+            "request_id": str(record.get("request_id") or ""),
             "last_sent_at": sent_at,
             "last_completed_at": "",
             "last_status": "pending",
@@ -3142,9 +3148,13 @@ def _record_credential_sync_result_unlocked(record: dict, status: str) -> None:
     for profile in _credential_sync_record_account_profiles(record):
         name = profile["name"]
         previous = rows.get(name, {})
+        request_id = str(record.get("request_id") or "")
+        if previous.get("request_id") not in (None, "", request_id):
+            continue
         rows[name] = {
             "name": name,
             "actor_no": str(profile["actor_no"] or previous.get("actor_no") or "").strip(),
+            "request_id": request_id,
             "last_sent_at": str(previous.get("last_sent_at") or record.get("created_at") or "").strip(),
             "last_completed_at": completed_at,
             "last_status": status,
@@ -3302,9 +3312,38 @@ def credential_sync_ttl_seconds() -> int:
 
 
 def read_credential_sync_relay() -> dict:
-    path = credential_sync_relay_file()
     with _credential_sync_relay_lock:
-        return _read_credential_sync_relay_unlocked(path)
+        _, record = _find_credential_sync_relay_unlocked()
+        return record
+
+
+def _credential_sync_relay_paths() -> list[Path]:
+    first = credential_sync_relay_file()
+    return [first, *sorted(first.with_suffix("").glob("*.json"))]
+
+
+def _find_credential_sync_relay_unlocked(request_id: str = "") -> tuple[Path | None, dict]:
+    for path in _credential_sync_relay_paths():
+        record = _read_credential_sync_relay_unlocked(path)
+        if record and (not request_id or record.get("request_id") == request_id):
+            return path, record
+    return None, {}
+
+
+def _enqueue_credential_sync_relay_unlocked(record: dict) -> str:
+    pending = 0
+    for path in _credential_sync_relay_paths():
+        previous = _read_credential_sync_relay_unlocked(path)
+        if previous and previous.get("request_id") == record["request_id"]:
+            return "duplicate"
+        pending += bool(previous)
+    if pending >= MAX_PENDING_CREDENTIAL_SYNC_REQUESTS:
+        return "full"
+    path = credential_sync_relay_file()
+    if pending:
+        path = path.with_suffix("") / f"{time.time_ns():020d}-{uuid4().hex}.json"
+    _write_credential_sync_relay_unlocked(record, path=path)
+    return "queued"
 
 
 def _read_credential_sync_relay_unlocked(path: Path) -> dict:
@@ -3348,8 +3387,8 @@ def write_credential_sync_relay(payload: dict) -> None:
         _write_credential_sync_relay_unlocked(payload)
 
 
-def _write_credential_sync_relay_unlocked(payload: dict) -> None:
-    path = credential_sync_relay_file()
+def _write_credential_sync_relay_unlocked(payload: dict, *, path: Path | None = None) -> None:
+    path = path or credential_sync_relay_file()
     write_json_atomic(path, payload)
     try:
         path.chmod(0o600)
@@ -3358,9 +3397,10 @@ def _write_credential_sync_relay_unlocked(payload: dict) -> None:
 
 
 def credential_sync_record_for_worker() -> dict:
-    path = credential_sync_relay_file()
     with _credential_sync_relay_lock:
-        record = _read_credential_sync_relay_unlocked(path)
+        path, record = _find_credential_sync_relay_unlocked()
+        if path is None:
+            return {}
         changed = False
         if record and not str(record.get("created_at") or "").strip():
             record = dict(record)
@@ -3377,18 +3417,17 @@ def credential_sync_record_for_worker() -> dict:
             record["updated_at"] = datetime.now().isoformat(timespec="seconds")
             changed = True
         if changed:
-            _write_credential_sync_relay_unlocked(record)
+            _write_credential_sync_relay_unlocked(record, path=path)
         return record
 
 
 def clear_credential_sync_relay() -> None:
     with _credential_sync_relay_lock:
-        try:
-            credential_sync_relay_file().unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+        for path in _credential_sync_relay_paths():
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def ack_credential_sync_relay(request_id: str, *, status: str = "saved", detail: str = "") -> str:
@@ -3397,10 +3436,9 @@ def ack_credential_sync_relay(request_id: str, *, status: str = "saved", detail:
     expected = str(request_id or "").strip()
     if not expected:
         return ""
-    path = credential_sync_relay_file()
     with _credential_sync_relay_lock:
-        record = _read_credential_sync_relay_unlocked(path)
-        if not record or str(record.get("request_id") or "") != expected:
+        path, record = _find_credential_sync_relay_unlocked(expected)
+        if path is None:
             return ""
         if status != "saved":
             retained = dict(record)
@@ -3414,7 +3452,7 @@ def ack_credential_sync_relay(request_id: str, *, status: str = "saved", detail:
             retained["last_error"] = "公務電腦未能儲存帳密，系統將稍後重試。"
             retained["last_attempt_at"] = datetime.now().isoformat(timespec="seconds")
             retained["updated_at"] = retained["last_attempt_at"]
-            _write_credential_sync_relay_unlocked(retained)
+            _write_credential_sync_relay_unlocked(retained, path=path)
             _record_credential_sync_result_unlocked(record, "failed")
             return "retained"
         _record_credential_sync_result_unlocked(record, "saved")

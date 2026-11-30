@@ -1065,6 +1065,65 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         self.assertNotIn("pass8", raw)
         self.assertNotIn("pass9", raw)
 
+    def test_credential_sync_retains_consecutive_logins_until_each_worker_ack(self):
+        worker_token = "0123456789abcdef0123456789abcdef"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        os.environ["WORKER_TOKEN"] = worker_token
+        source_headers = {"X-Credential-Sync-Token": "sync-token"}
+        worker_headers = {"X-Worker-Token": worker_token}
+
+        for request_id, actor in (("fixture-first", "12"), ("fixture-second", "18")):
+            payload = {
+                "sync_code": request_id,
+                "accounts": [{"actor_no": actor, "user_id": f"fixture{actor}", "password": "fixture-password",
+                              "name": f"人員{actor}", "duty_pc_save_status": "saved"}],
+            }
+            self.assertEqual(self.client.post("/api/credential-sync", json=payload, headers=source_headers).status_code, 200)
+
+        for request_id in ("fixture-first", "fixture-second"):
+            received = self.client.get("/worker/credential-sync", headers=worker_headers).get_json()["request"]
+            self.assertEqual(received["request_id"], request_id)
+            response = self.client.post(f"/worker/credential-sync/{request_id}/ack", headers=worker_headers)
+            self.assertEqual(response.status_code, 200)
+        self.assertIsNone(self.client.get("/worker/credential-sync", headers=worker_headers).get_json()["request"])
+        accounts = app_module.credential_sync_admin_view()["accounts"]
+        self.assertEqual([(row["actor_no"], row["last_status"]) for row in accounts], [("12", "saved"), ("18", "saved")])
+
+    def test_credential_sync_old_ack_does_not_complete_same_accounts_newer_request(self):
+        worker_token = "0123456789abcdef0123456789abcdef"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        os.environ["WORKER_TOKEN"] = worker_token
+        source_headers = {"X-Credential-Sync-Token": "sync-token"}
+        worker_headers = {"X-Worker-Token": worker_token}
+        payload = self.credential_sync_payload()
+        for request_id in ("fixture-original", "fixture-newer"):
+            payload["sync_code"] = request_id
+            self.assertEqual(self.client.post("/api/credential-sync", json=payload, headers=source_headers).status_code, 200)
+
+        response = self.client.post("/worker/credential-sync/fixture-original/ack", headers=worker_headers)
+        self.assertEqual(response.status_code, 200)
+        accounts = app_module.credential_sync_admin_view()["accounts"]
+        self.assertTrue(accounts)
+        self.assertEqual({row["last_status"] for row in accounts}, {"pending"})
+
+    def test_credential_sync_full_queue_and_duplicate_keep_existing_request(self):
+        worker_token = "0123456789abcdef0123456789abcdef"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        os.environ["WORKER_TOKEN"] = worker_token
+        source_headers = {"X-Credential-Sync-Token": "sync-token"}
+        payload = self.credential_sync_payload()
+        request_id = payload["sync_code"]
+        with mock.patch.object(app_module, "MAX_PENDING_CREDENTIAL_SYNC_REQUESTS", 1):
+            for _ in range(2):
+                response = self.client.post("/api/credential-sync", json=payload, headers=source_headers)
+                self.assertEqual(response.status_code, 200)
+            payload["sync_code"] = "fixture-overflow"
+            response = self.client.post("/api/credential-sync", json=payload, headers=source_headers)
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.get_json()["error"], "credential_sync_queue_full")
+
+        self.assertEqual(app_module.read_credential_sync_relay()["request_id"], request_id)
+
     def test_credential_sync_failed_ack_does_not_extend_absolute_ttl(self):
         worker_token = "0123456789abcdef0123456789abcdef"
         os.environ["WORKER_TOKEN"] = worker_token

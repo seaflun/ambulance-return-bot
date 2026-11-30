@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.01.0030">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.01.0030') }}</p>
+          <h3>跨 Windows 帳號沿用救護帳密</h3>
+        </div>
+        <span class="update-card__versions">2026.12.01.0030</span>
+      </header>
+      <ul>
+        <li>重新同步的帳密改以公務機為加密範圍。找不到原有登入候選時，使用最近同步的值班帳號。</li>
+        <li>NAS 依序保留各筆同步請求，Worker 回條只更新對應請求，避免接連登入時覆蓋待送資料。</li>
+        <li>回報最近成功同步的值班番號，後台標示值班台與 Worker 的上次儲存回報。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.11.30.2132">
       <div class="update-card__heading">
         <div>
