@@ -131,11 +131,13 @@ from ambulance_bot.models import (
 )
 from ambulance_bot.profile_paths import runtime_profile_root
 from ambulance_bot.record_folders import (
+    FolderResult,
     RecordFolderError,
     confirmed_record_folders,
     disaster_folder_plan,
     ems_record_relative_paths,
     ensure_disaster_media_folders,
+    ensure_ems_record_folders,
     firecam_folder_plan,
 )
 from ambulance_bot.site_diagnostics import (
@@ -196,13 +198,43 @@ from ambulance_bot.vehicle_reconciliation import (
 )
 
 
+def nas_record_folders_enabled() -> bool:
+    return os.getenv("NAS_RECORD_FOLDERS_ENABLED", "").strip().lower() == "true"
+
+
+def nas_record_root(setting: str) -> Path:
+    path = Path(os.getenv(setting, "").strip())
+    if not path.is_absolute() or not path.is_dir():
+        raise RecordFolderError(f"NAS 共用目錄未掛載或無法存取（{setting}）。")
+    return path
+
+
+def prepare_disaster_folders(task: AmbulanceReturnRequest) -> list[FolderResult]:
+    on_nas = nas_record_folders_enabled()
+    return ensure_disaster_media_folders(
+        task,
+        disaster_root=nas_record_root("DISASTER_RECORD_ROOT") if on_nas else None,
+        firecam_root=nas_record_root("FIRECAM_RECORD_ROOT") if on_nas else None,
+        recorder_codes=effective_disaster_vehicle_recorder_codes(on_nas=on_nas),
+    )
+
+
+def prepare_nas_worker_folders(task: dict) -> list[FolderResult] | None:
+    if not nas_record_folders_enabled():
+        return None
+    request_model = AmbulanceReturnRequest.from_dict(task)
+    if request_model.service_type == "disaster":
+        return prepare_disaster_folders(request_model)
+    return ensure_ems_record_folders(request_model, nas_record_root("EMS_RECORD_ROOT"))
+
+
 load_dotenv()
 
 app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 _NAS_API_OPENER = create_worker_api_opener()
 artifacts_dir = Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
-store = JsonTaskStore(artifacts_dir / "tasks")
+store = JsonTaskStore(artifacts_dir / "tasks", prepare_worker_folders=prepare_nas_worker_folders)
 runner = TaskRunner(artifacts_dir, store=store)
 desktop_runner = DesktopFastRunner(artifacts_dir, store=store)
 _vehicle_settings_sync_lock = threading.RLock()
@@ -468,7 +500,7 @@ def restrict_task_entry_console():
     if request.path == "/favicon.ico" and request.method in {"GET", "HEAD"}:
         return "", 204
     allowed = {
-        "task_entry", "new_task", "disaster_task", "query_cases", "import_case", "clear_imported_case",
+        "task_entry", "task_entry_health", "new_task", "disaster_task", "query_cases", "import_case", "clear_imported_case",
         "record_folder_preview", "vehicle_mileage_references", "create_task", "create_disaster_task", "edit_task", "update_task",
         "task_detail", "confirm_ems_case_closed", "run_task", "run_task_site", "select_site_vehicle_candidate",
         "complete_site", "abort_task", "static",
@@ -532,6 +564,15 @@ def system_updates():
 @app.get("/task-entry")
 def task_entry():
     return render_template("task_entry.html")
+
+
+@app.get("/task-entry/health")
+def task_entry_health():
+    if not task_entry_console_request():
+        abort(404)
+    response = jsonify(ok=True, mode="task_entry")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/app")
@@ -758,8 +799,7 @@ def create_task():
     apply_vehicle_mileage_system_names(task_request, effective_ems_vehicle_records())
     payload = store.create(task_request, auto_start_mode=created_task_auto_start_mode())
     report_public_pc_task_event(payload, "建立任務")
-    if should_auto_queue_task_on_create():
-        queue_task_for_worker(task_request.task_id)
+    queue_worker_on_create(task_request.task_id)
     pop_selected_case()
     return redirect(url_for("task_detail", task_id=task_request.task_id))
 
@@ -794,10 +834,7 @@ def create_disaster_task():
         existing_task_id = str(dict(existing.get("task") or {}).get("task_id") or "")
         return redirect(url_for("task_detail", task_id=existing_task_id))
     try:
-        folder_results = ensure_disaster_media_folders(
-            task_request,
-            recorder_codes=effective_disaster_vehicle_recorder_codes(),
-        )
+        folder_results = prepare_disaster_folders(task_request)
     except (OSError, RecordFolderError) as exc:
         nas_settings = fetch_nas_vehicle_settings() if request_is_local_host() else None
         vehicle_records = effective_disaster_vehicle_records(nas_settings)
@@ -826,8 +863,7 @@ def create_disaster_task():
         )
     store.save_payload(task_request.task_id, payload)
     report_public_pc_task_event(payload, "建立救災任務")
-    if should_auto_queue_task_on_create():
-        queue_task_for_worker(task_request.task_id)
+    queue_worker_on_create(task_request.task_id)
     pop_selected_case()
     return redirect(url_for("task_detail", task_id=task_request.task_id))
 
@@ -5678,12 +5714,9 @@ def disaster_personnel_display_options(
     }
 
 
-def effective_disaster_vehicle_recorder_codes() -> dict[str, str]:
-    return {
-        record["label"]: record["recorder_code"]
-        for record in effective_disaster_vehicle_records()
-        if record.get("recorder_code")
-    }
+def effective_disaster_vehicle_recorder_codes(*, on_nas: bool = False) -> dict[str, str]:
+    records = load_disaster_vehicle_records(artifacts_dir) if on_nas else effective_disaster_vehicle_records()
+    return {record["label"]: record["recorder_code"] for record in records if record.get("recorder_code")}
 
 
 def hydrate_task_mileage_system_names(task_id: str, payload: dict) -> dict:
@@ -9172,6 +9205,15 @@ def start_task_auto_start_scheduler() -> tuple[threading.Event, threading.Thread
     thread = threading.Thread(target=poll, name="task-auto-start", daemon=True)
     thread.start()
     return stop, thread
+
+
+def queue_worker_on_create(task_id: str) -> None:
+    if should_auto_queue_task_on_create():
+        try:
+            queue_task_for_worker(task_id)
+        except WorkerClaimConflictError as exc:
+            if exc.code != "record_folders_failed":
+                raise
 
 
 def queue_task_for_worker(task_id: str, run_site_key: str = "") -> None:

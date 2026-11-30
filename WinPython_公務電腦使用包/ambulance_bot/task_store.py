@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -13,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from .adapters import SITE_DEFINITIONS, SiteAutomationResult
 from .failure_evidence import store_task_failure_evidence
 from .models import AmbulanceReturnRequest
+from .record_folders import FolderResult, RecordFolderError
 from .site_diagnostics import BROWSER_STAGE_CATEGORIES, DIAGNOSTIC_FIELDS, browser_failure_stage_from_events, diagnostic_payload, result_with_diagnostics
 from .vehicle_reconciliation import (
     VEHICLE_RECORD_SKIPPED,
@@ -380,10 +382,17 @@ def mileage_overlap_confirmation_available(site_key: str, record: dict[str, Any]
 
 
 class JsonTaskStore:
-    def __init__(self, tasks_dir: Path, claim_lease_seconds: int = WORKER_CLAIM_LEASE_SECONDS) -> None:
+    def __init__(
+        self,
+        tasks_dir: Path,
+        claim_lease_seconds: int = WORKER_CLAIM_LEASE_SECONDS,
+        *,
+        prepare_worker_folders: Callable[[dict[str, Any]], list[FolderResult] | None] | None = None,
+    ) -> None:
         self.tasks_dir = tasks_dir
         self.tasks_dir.mkdir(parents=True, exist_ok=True)
         self.claim_lease_seconds = max(60, int(claim_lease_seconds))
+        self._prepare_worker_folders = prepare_worker_folders
         self._lock = threading.RLock()
 
     def create(self, request: AmbulanceReturnRequest, *, auto_start_mode: str = "") -> dict[str, Any]:
@@ -771,6 +780,55 @@ class JsonTaskStore:
                     break
             return recent
 
+    def _prepare_record_folders_before_dispatch(
+        self, task_id: str, payload: dict[str, Any], queue_state: dict[str, str], *, claim_id: str = "",
+    ) -> None:
+        queue_state.pop("record_folders_source", None)
+        queue_state.pop("record_folders_claim_id", None)
+        if self._prepare_worker_folders is None:
+            return
+        try:
+            folders = self._prepare_worker_folders(payload["task"])
+            if folders is None:
+                return
+            if not folders:
+                raise RecordFolderError("案件缺少可建立資料夾的時間或車輛。")
+        except (OSError, RecordFolderError, ValueError) as exc:
+            detail = f"NAS 資料夾建立失敗，尚未派單：{exc}"
+            if isinstance(payload.get("auto_start"), dict):
+                payload["auto_start"]["status"] = "cancelled"
+            payload["overall_status"] = "desktop_fast_completed_with_errors"
+            queue_state.update(status="completed", completed_at=now_text(), lease_expires_at="", last_error=detail)
+            payload["worker_queue"] = queue_state
+            self.add_event_to_payload(payload, "record_folders_failed", detail)
+            self.save_payload(task_id, payload)
+            raise WorkerClaimConflictError("record_folders_failed", detail) from exc
+
+        if payload["task"].get("service_type") == "disaster":
+            recorded_paths = {
+                str(event.get("detail") or "").split("：", 2)[-1]
+                for event in payload.get("events", [])
+                if isinstance(event, dict) and event.get("status") == "disaster_record_folder_ready"
+            }
+            for folder in folders:
+                if str(folder.path) not in recorded_paths:
+                    self.add_event_to_payload(
+                        payload, "disaster_record_folder_ready", f"{folder.vehicle}：{folder.status}：{folder.path}",
+                    )
+        else:
+            status = "ems_record_folders_ready"
+            detail = "record folders ready: " + " | ".join(str(folder.path) for folder in folders)
+            previous = next(
+                (event for event in reversed(payload.get("events", []))
+                 if isinstance(event, dict) and event.get("status") == status),
+                {},
+            )
+            if previous.get("detail") != detail:
+                self.add_event_to_payload(payload, status, detail)
+        queue_state["record_folders_source"] = "nas"
+        if claim_id:
+            queue_state["record_folders_claim_id"] = claim_id
+
     def queue_for_worker(self, task_id: str, run_site_key: str = "") -> dict[str, Any]:
         with self._lock:
             payload = self.get(task_id)
@@ -790,10 +848,11 @@ class JsonTaskStore:
                     "task_already_completed",
                     "任務已全部完成；如需修正，請先編輯內容產生待更新站別。",
                 )
+            queue_state = worker_queue_state(payload)
+            self._prepare_record_folders_before_dispatch(task_id, payload, queue_state)
             payload["overall_status"] = "queued_for_worker"
             if isinstance(payload.get("auto_start"), dict):
                 payload["auto_start"]["status"] = "cancelled"
-            queue_state = worker_queue_state(payload)
             prior_claim_attempt = worker_claim_attempt(payload, queue_state)
             queue_state.update(
                 {
@@ -850,6 +909,11 @@ class JsonTaskStore:
                 if expected_path.name != path.name:
                     self._quarantine_corrupt_path(path)
                     continue
+                claim_id = str(uuid4())
+                try:
+                    self._prepare_record_folders_before_dispatch(task_id, payload, queue_state, claim_id=claim_id)
+                except WorkerClaimConflictError:
+                    continue
                 now = datetime.now()
                 now_value = now.isoformat(timespec="seconds")
                 payload["overall_status"] = "claimed_by_worker"
@@ -863,7 +927,7 @@ class JsonTaskStore:
                         "lease_expires_at": (now + timedelta(seconds=self.claim_lease_seconds)).isoformat(timespec="seconds"),
                         "last_heartbeat_at": now_value,
                         "queue_id": queue_id,
-                        "claim_id": str(uuid4()),
+                        "claim_id": claim_id,
                         "claim_attempt": str(claim_attempt),
                         "completed_at": "",
                         "worker_id": worker_id,
@@ -925,6 +989,8 @@ class JsonTaskStore:
                     "任務已有登打流程執行中，無法另行領取。",
                 )
 
+            claim_id = str(uuid4())
+            self._prepare_record_folders_before_dispatch(task_id, payload, queue_state, claim_id=claim_id)
             now = datetime.now()
             now_value = now.isoformat(timespec="seconds")
             prior_claim_attempt = worker_claim_attempt(payload, queue_state)
@@ -939,7 +1005,7 @@ class JsonTaskStore:
                     "lease_expires_at": (now + timedelta(seconds=self.claim_lease_seconds)).isoformat(timespec="seconds"),
                     "last_heartbeat_at": now_value,
                     "queue_id": queue_id,
-                    "claim_id": str(uuid4()),
+                    "claim_id": claim_id,
                     "claim_attempt": str(claim_attempt),
                     "completed_at": "",
                     "worker_id": normalized_worker_id,

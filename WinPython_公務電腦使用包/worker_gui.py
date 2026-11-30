@@ -793,6 +793,9 @@ class WorkerGui(ctk.CTk):
             if open_browser is True or (open_browser is None and os.getenv("DESKTOP_WEB_OPEN_BROWSER", "true").strip().lower() not in FALSE_ENV_VALUES):
                 self._open_local_web_app()
             return
+        if self.__dict__.get("_embedded", False):
+            self.local_web_status.set("服務狀態：等待 NAS 登打入口；Worker 繼續運作")
+            return
         status = self._local_web_status()
         if self._local_web_status_matches(status):
             self.local_web_status.set("服務狀態：可使用")

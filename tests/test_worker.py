@@ -30,6 +30,9 @@ from ambulance_bot.task_cancellation import request_task_cancellation
 from ambulance_bot import worker_health
 
 
+NAS_READY_QUEUE = {"record_folders_source": "nas", "claim_id": "fixture", "record_folders_claim_id": "fixture"}
+
+
 class WorkerTests(unittest.TestCase):
     def _control_stub(self, *, command: dict[str, object] | None = None, calls: list[str] | None = None):
         def record(name: str) -> None:
@@ -135,9 +138,6 @@ class WorkerTests(unittest.TestCase):
         status_env = mock.patch.dict(os.environ, {"ARTIFACTS_DIR": status_artifacts.name})
         status_env.start()
         self.addCleanup(status_env.stop)
-        folders = mock.patch.object(worker_module, "ensure_ems_record_folders", return_value=[])
-        folders.start()
-        self.addCleanup(folders.stop)
         worker_module.MANUAL_TASK_ACTIVE.clear()
         worker_module._TASK_CLAIM_CONTEXT.clear()
         stale_claims = getattr(worker_module, "_STALE_TASK_CLAIMS", None)
@@ -585,6 +585,8 @@ class WorkerTests(unittest.TestCase):
                     "status": "claimed",
                     "claim_id": "claim-manual",
                     "worker_id": "worker-a",
+                    "record_folders_source": "nas",
+                    "record_folders_claim_id": "claim-manual",
                 },
                 "site_statuses": {
                     "duty_work_log": {"update_context": {"previous_task": {"task_id": "task-manual"}}}
@@ -605,6 +607,21 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(json.loads(request.data.decode("utf-8")), {"worker_id": "worker-a"})
         self.assertEqual(worker_module._task_claim_context("task-manual")["claim_id"], "claim-manual")
         self.assertEqual(task["_worker_payload"]["worker_queue"]["claim_id"], "claim-manual")
+
+    def test_manual_claim_rejects_unprepared_nas_before_opening_any_site(self):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "ok": True,
+            "task": {"task_id": "unprepared-manual"},
+            "worker_queue": {"status": "claimed", "claim_id": "legacy-claim", "worker_id": "worker-a"},
+        }).encode()
+        with mock.patch.object(worker_module._WORKER_API_OPENER, "open", return_value=response), mock.patch.object(
+            worker_module, "post_status"
+        ) as post:
+            with self.assertRaisesRegex(RuntimeError, "NAS 尚未確認"):
+                worker_module.claim_task("http://isolated.invalid", "unprepared-manual", "worker-a")
+        self.assertEqual("desktop_fast_completed_with_errors", post.call_args.args[2])
+        self.assertEqual("legacy-claim", worker_module._task_claim_context("unprepared-manual")["claim_id"])
 
     @staticmethod
     def _two_vehicle_task(task_id: str = "task-two-vehicle") -> dict[str, object]:
@@ -3436,6 +3453,7 @@ class WorkerTests(unittest.TestCase):
             "volunteer_assist_member_unit": "大園救護分隊",
         }
         payload = {
+            "worker_queue": NAS_READY_QUEUE,
             "task": task,
             "site_statuses": {
                 "duty_work_log": {"status": "duty_work_log_saved"},
@@ -3471,6 +3489,7 @@ class WorkerTests(unittest.TestCase):
             "volunteer_assist_member_unit": "大園救護分隊",
         }
         payload = {
+            "worker_queue": NAS_READY_QUEUE,
             "task": task,
             "site_statuses": {
                 "duty_work_log": {"status": "not_started"},
@@ -3556,6 +3575,7 @@ class WorkerTests(unittest.TestCase):
         ).to_dict()
         payload = {
             "task": task,
+            "worker_queue": NAS_READY_QUEUE,
             "site_statuses": {
                 "duty_work_log": {"status": "not_started"},
                 "vehicle_mileage": {"status": "not_started"},
@@ -3630,7 +3650,7 @@ class WorkerTests(unittest.TestCase):
         calls: list[str] = []
         statuses: list[tuple[str, str, str]] = []
         try:
-            worker_module.fetch_task_payload = lambda server_url, task_id: {"site_statuses": {}}
+            worker_module.fetch_task_payload = lambda server_url, task_id: {"worker_queue": NAS_READY_QUEUE, "site_statuses": {}}
             worker_module.run_task = lambda *args, **kwargs: calls.append("duty_work_log") or SimpleNamespace(
                 ok=True, status="duty_work_log_saved", detail="duty ok"
             )
@@ -3685,7 +3705,7 @@ class WorkerTests(unittest.TestCase):
                 "created_at": "2026-06-09T00:00:00",
                 "fuel_record": {"enabled": True, "date": "20260627", "time": "1250", "quantity": "20.5", "unit_price": "30.1"},
             }
-            worker_module.fetch_task_payload = lambda server_url, task_id: {"task": task, "site_statuses": {}}
+            worker_module.fetch_task_payload = lambda server_url, task_id: {"task": task, "worker_queue": NAS_READY_QUEUE, "site_statuses": {}}
             worker_module.run_task = lambda *args, **kwargs: calls.append("duty_work_log") or SimpleNamespace(
                 ok=True, status="duty_work_log_saved", detail="duty ok"
             )
@@ -3762,7 +3782,7 @@ class WorkerTests(unittest.TestCase):
 
         def fetch_payload(*_args):
             with lock:
-                return {"task": task, "site_statuses": dict(completed)}
+                return {"task": task, "worker_queue": NAS_READY_QUEUE, "site_statuses": dict(completed)}
 
         with mock.patch.dict(os.environ, {"WORKER_PARALLEL_SITE_GROUPS": setting}), \
              mock.patch.object(worker_module, "fetch_task_payload", side_effect=fetch_payload), \
@@ -3793,7 +3813,7 @@ class WorkerTests(unittest.TestCase):
         calls: list[str] = []
         statuses: list[tuple[str, str, str]] = []
         try:
-            worker_module.fetch_task_payload = lambda server_url, task_id: {"site_statuses": {}}
+            worker_module.fetch_task_payload = lambda server_url, task_id: {"worker_queue": NAS_READY_QUEUE, "site_statuses": {}}
             worker_module.run_task = lambda *args, **kwargs: calls.append("duty_work_log") or SimpleNamespace(
                 ok=True, status="duty_work_log_saved", detail="duty ok"
             )
@@ -3918,7 +3938,8 @@ class WorkerTests(unittest.TestCase):
         self.assertIsNotNone(stale_error, "worker.StaleWorkerClaimError is missing")
         task = {"task_id": "stale-task", "created_at": "2026-07-13T08:00:00"}
         with mock.patch.object(worker_module, "post_status"), mock.patch.object(
-            worker_module, "fetch_task_payload", return_value={"task": task, "site_statuses": {}}
+            worker_module, "fetch_task_payload",
+            return_value={"task": task, "worker_queue": NAS_READY_QUEUE, "site_statuses": {}},
         ), mock.patch.object(
             worker_module, "_run_worker_site_group", side_effect=stale_error("stale-task")
         ):
@@ -3927,7 +3948,10 @@ class WorkerTests(unittest.TestCase):
 
     def test_stale_claim_cancels_already_running_group_before_protected_side_effect(self):
         task = {"task_id": "stale-running-task", "created_at": "2026-07-13T08:00:00"}
-        queue = {"status": "claimed", "claim_id": "claim-a", "worker_id": "worker-a"}
+        queue = {
+            **NAS_READY_QUEUE, "status": "claimed", "claim_id": "claim-a", "worker_id": "worker-a",
+            "record_folders_claim_id": "claim-a",
+        }
         worker_module._remember_task_claim(task, queue, fallback_worker_id="worker-a")
         vehicle_started = threading.Event()
         stale_marked = threading.Event()

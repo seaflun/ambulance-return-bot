@@ -10,7 +10,10 @@ services:
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       TASK_EXECUTION_MODE: "worker_queue"
+      DESKTOP_FAST_MODE: "false"
       CASE_LOOKUP_SCHEDULER_ENABLED: "false"
+      NAS_RECORD_FOLDERS_ENABLED: "true"
+      EMS_RECORD_ROOT: "/data/ems-records"
       DISASTER_RECORD_ROOT: "/data/disaster-records"
       FIRECAM_RECORD_ROOT: "/data/firecam"
     env_file:
@@ -19,8 +22,21 @@ services:
       - "8080:8080"
     volumes:
       - ./:/app
-      - /volume1/nas/搶救災害硬碟/救災行車紀錄器:/data/disaster-records
-      - /volume1/nas/搶救災害硬碟/fire cam:/data/firecam
+      - type: bind
+        source: /volume1/nas/救護硬碟/救護密錄器及行車紀錄器
+        target: /data/ems-records
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/nas/搶救災害硬碟/救災行車紀錄器
+        target: /data/disaster-records
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /volume1/nas/搶救災害硬碟/fire cam
+        target: /data/firecam
+        bind:
+          create_host_path: false
     command: sh -c "pip install --root-user-action=ignore --no-cache-dir -r requirements.txt && echo '[app] dependencies ready, starting web server' && python -u app.py"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/status', timeout=5).read()"]

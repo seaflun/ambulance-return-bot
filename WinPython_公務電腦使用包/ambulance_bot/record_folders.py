@@ -18,10 +18,20 @@ def confirmed_record_folders(payload: dict) -> list[str]:
         str(DEFAULT_EMS_RECORD_ROOT).replace("\\", "/"): "/volume1/nas/救護硬碟/救護密錄器及行車紀錄器",
         str(DEFAULT_DISASTER_RECORD_ROOT).replace("\\", "/"): "/volume1/nas/搶救災害硬碟/救災行車紀錄器",
         str(DEFAULT_FIRECAM_RECORD_ROOT).replace("\\", "/"): "/volume1/nas/搶救災害硬碟/fire cam",
+        "/data/ems-records": "/volume1/nas/救護硬碟/救護密錄器及行車紀錄器",
         "/data/disaster-records": "/volume1/nas/搶救災害硬碟/救災行車紀錄器",
         "/data/firecam": "/volume1/nas/搶救災害硬碟/fire cam",
     }
-    for event in payload.get("events") or []:
+    events = payload.get("events") or []
+    if not disaster:
+        latest_nas_event = next(
+            (event for event in reversed(events)
+             if isinstance(event, dict) and event.get("status") == "ems_record_folders_ready"),
+            None,
+        )
+        if latest_nas_event is not None:
+            events = [latest_nas_event]
+    for event in events:
         if not isinstance(event, dict):
             continue
         detail = str(event.get("detail") or "")

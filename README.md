@@ -83,6 +83,12 @@ Waitress／Flask 程序與 Worker 佇列處理，不另開第二個 Flask 程序
 NAS 入口可由目前正式基底整合、驗證後先部署，不依賴 GitHub release；不得以舊測試包覆蓋較新正式版本。
 GUI 自動取得 NAS 入口與停用本機 8090 則需要公務電腦安裝含此功能的新版 Worker GUI；只更新 NAS 不會改變舊版 GUI。
 
+### NAS 先建立救災與救護資料夾
+
+使用 NAS 專用登打入口時，救災行車紀錄、Fire Cam 與救護密錄器資料夾都由 NAS 建立。NAS 在排隊與派單時確認目錄，值班台 Worker 收到確認後才開始網頁登打。換 Windows 帳號時可沿用同一套流程。
+
+NAS 的 Compose 需要掛載既有的三個紀錄目錄，並開啟 `NAS_RECORD_FOLDERS_ENABLED`。部署時沿用現有專用入口設定，使用與 NAS 確認格式相容的值班台 Worker。若任務顯示 NAS 資料夾建立失敗，恢復該目錄的存取後，從原任務再次啟動。
+
 Waitress 同程序多埠使用官方 `listen` 參數，技術依據見
 [Waitress arguments](https://docs.pylonsproject.org/projects/waitress/en/stable/arguments.html#listen)。
 

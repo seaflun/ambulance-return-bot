@@ -54,7 +54,6 @@ from ambulance_bot.manual_refresh import (
     normalize_manual_refresh_command,
 )
 from ambulance_bot.models import AmbulanceReturnRequest
-from ambulance_bot.record_folders import RecordFolderError, ensure_ems_record_folders
 from ambulance_bot.selenium_local import (
     query_daily_vehicle_mileages,
     query_duty_emergency_cases,
@@ -1415,6 +1414,18 @@ def fetch_next_task(server_url: str, worker_id: str) -> dict[str, object] | None
     return task
 
 
+NAS_RECORD_FOLDERS_UNCONFIRMED = "NAS 尚未確認救災或救護資料夾已建立，已停止本次登打。"
+
+
+def _nas_record_folders_confirmed(queue_state: object) -> bool:
+    return (
+        isinstance(queue_state, dict)
+        and queue_state.get("record_folders_source") == "nas"
+        and bool(queue_state.get("claim_id"))
+        and queue_state.get("record_folders_claim_id") == queue_state["claim_id"]
+    )
+
+
 def claim_task(server_url: str, task_id: str, worker_id: str) -> dict[str, object] | None:
     body = json.dumps({"worker_id": str(worker_id or "").strip()}, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
@@ -1438,6 +1449,9 @@ def claim_task(server_url: str, task_id: str, worker_id: str) -> dict[str, objec
     if not isinstance(worker_queue, dict) and isinstance(response_payload, dict):
         worker_queue = response_payload.get("worker_queue")
     _remember_task_claim(task, worker_queue, fallback_worker_id=worker_id)
+    if not _nas_record_folders_confirmed(worker_queue):
+        post_status(server_url, task_id, "desktop_fast_completed_with_errors", NAS_RECORD_FOLDERS_UNCONFIRMED)
+        raise RuntimeError(NAS_RECORD_FOLDERS_UNCONFIRMED)
     task = dict(task)
     if isinstance(response_payload, dict):
         task["_worker_payload"] = response_payload
@@ -2210,17 +2224,9 @@ def _run_all_sites_task_impl(
         return result
     _assert_task_payload_claim_current(request.task_id, payload)
     _raise_if_task_cancelled(request.task_id, cancellation_event)
-    if request.service_type != "disaster":
-        try:
-            folders = ensure_ems_record_folders(request)
-        except (OSError, RecordFolderError, ValueError) as exc:
-            detail = f"NAS 救護資料夾建立失敗，已停止本次登打：{exc}"
-            post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", detail)
-            return make_site_result("record_folders", "NAS 資料夾", "record_folders_failed", detail, exc)
-        _raise_if_task_cancelled(request.task_id, cancellation_event)
-        if folders:
-            post_status(server_url, request.task_id, "desktop_fast_running",
-                        "record folders ready: " + " | ".join(str(folder.path) for folder in folders))
+    if not _nas_record_folders_confirmed(payload.get("worker_queue")):
+        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", NAS_RECORD_FOLDERS_UNCONFIRMED)
+        return make_site_result("record_folders", "NAS 資料夾", "record_folders_failed", NAS_RECORD_FOLDERS_UNCONFIRMED)
     site_groups = [
         [
             (

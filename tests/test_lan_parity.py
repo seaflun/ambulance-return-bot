@@ -14,6 +14,7 @@ import app as app_module
 import worker as worker_module
 from ambulance_bot.models import AmbulanceReturnRequest
 from tests import test_web_app as web_fixtures
+from tests.test_worker import NAS_READY_QUEUE
 
 
 class LanWorkerDispatchTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class LanWorkerDispatchTests(unittest.TestCase):
             "volunteer_assist": volunteer,
         })
         expected = request.active_site_keys()
-        payload = {"task": request.to_dict(), "site_statuses": {
+        payload = {"task": request.to_dict(), "worker_queue": NAS_READY_QUEUE, "site_statuses": {
             key: {"status": "not_started" if key in expected else "not_applicable"}
             for key in app_module.VALID_SITE_KEYS}}
         calls = []
@@ -40,7 +41,6 @@ class LanWorkerDispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as patches:
             patches.enter_context(mock.patch.object(worker_module, "fetch_task_payload", return_value=payload))
             patches.enter_context(mock.patch.object(worker_module, "post_status"))
-            patches.enter_context(mock.patch.object(worker_module, "ensure_ems_record_folders", return_value=[]))
             patches.enter_context(mock.patch.object(worker_module, "maximize_worker_site_windows"))
             patches.enter_context(mock.patch.object(worker_module, "_start_worker_claim_heartbeat", return_value=lambda: None))
             for key, name in (("duty_work_log", "run_task"), ("vehicle_mileage", "run_vehicle_task"),

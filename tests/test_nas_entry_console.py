@@ -77,6 +77,21 @@ class NasEntryConsoleTests(unittest.TestCase):
             self.assertEqual(403, self.client.get("/admin/sinposmart", headers=headers, environ_overrides=override).status_code)
             self.assertEqual(200, self.client.get("/", headers=headers, environ_overrides={"SERVER_PORT": "8080"}).status_code)
 
+    def test_task_entry_health_is_available_through_restricted_entry_listener_only(self):
+        settings = {"TASK_ENTRY_HOSTS": "", "TASK_ENTRY_PORT": "8091"}
+        with mock.patch.dict(os.environ, settings):
+            headers = {"Host": "10.18.65.30:8091"}
+            entry = {"SERVER_PORT": "8091"}
+            response = self.client.get("/task-entry/health", headers=headers, environ_overrides=entry)
+            self.assertEqual(200, response.status_code)
+            self.assertEqual({"ok": True, "mode": "task_entry"}, response.json)
+            self.assertEqual("no-store", response.headers.get("Cache-Control"))
+            self.assertEqual(403, self.client.get("/admin/public-pc", headers=headers, environ_overrides=entry).status_code)
+
+            management = {"SERVER_PORT": "8080"}
+            self.assertEqual(404, self.client.get("/task-entry/health", headers=headers, environ_overrides=management).status_code)
+            self.assertEqual(200, self.client.get("/status", headers={"Host": "10.18.65.30:8080"}, environ_overrides=management).status_code)
+
     def test_host_with_explicit_port_does_not_capture_original_management_port(self):
         with mock.patch.dict(os.environ, {"TASK_ENTRY_HOSTS": "10.30.65.30:8091", "TASK_ENTRY_PORT": ""}):
             self.assertEqual(302, self.client.get("/", headers={"Host": "10.30.65.30:8091"}).status_code)

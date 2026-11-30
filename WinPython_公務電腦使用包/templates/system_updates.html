@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.11.30.2032">
+      <div class="update-card__heading">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.11.30.2032') }}</p>
+          <h2 class="update-card__title">NAS 統一建立救災及救護資料夾</h2>
+        </div>
+        <span class="update-card__versions">2026.11.30.2032</span>
+      </div>
+      <ul class="update-card__items">
+        <li>NAS 先建立救災行車紀錄、Fire Cam 與救護密錄器資料夾，確認後才派單。</li>
+        <li>值班台 Worker 沿用 NAS 確認並負責各站網頁登打，換 Windows 帳號時不必為了建立資料夾掛載 W 槽。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.11.30.1641">
       <div class="update-card__heading">
         <div>
@@ -185,6 +198,19 @@
       <ul class="update-card__items">
         <li>背景收到值班台帳密並成功儲存後，自動更新「同步帳號」下拉選單。</li>
         <li>耗材登入資料不足時，提示先確認值班台已儲存身分證字號，再登入同步。</li>
+      </ul>
+    </article>
+    <article class="update-card" data-release-version="2026.11.30.1502">
+      <div class="update-card__heading">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.11.30.1502') }}</p>
+          <h2 class="update-card__title">修正公務電腦的救災救護專用入口</h2>
+        </div>
+        <span class="update-card__versions">2026.11.30.1502</span>
+      </div>
+      <ul class="update-card__items">
+        <li>專用區網入口使用 NAS 現行位址與 8091 埠，提供救災救護登打和相關設定。</li>
+        <li>一站通可確認專用入口是否就緒，該入口仍會阻擋管理後台和 Worker API。</li>
       </ul>
     </article>
     <article class="update-card" data-release-version="2026.11.30.1332">

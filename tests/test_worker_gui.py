@@ -1039,6 +1039,16 @@ class WorkerGuiEnvTests(unittest.TestCase):
         self.assertTrue(gui._local_web_status_matches({"app_dir": current_dir, "version": current_version}))
         self.assertFalse(gui._local_web_status_matches({"app_dir": current_dir, "version": "1900.01.01.0000"}))
 
+    def test_embedded_worker_without_nas_entry_does_not_start_a_local_task_center(self):
+        gui = SimpleNamespace(_embedded=True, local_web_status=mock.Mock(), local_web_url=mock.Mock(),
+                              _local_web_status=mock.Mock(side_effect=AssertionError("No local task center")))
+        with mock.patch.object(worker_gui, "task_entry_url", return_value=""), mock.patch.object(
+            worker_gui.subprocess, "Popen"
+        ) as launch:
+            worker_gui.WorkerGui._start_local_web_app(gui, open_browser=False)
+        launch.assert_not_called()
+        self.assertIn("NAS", gui.local_web_status.set.call_args.args[0])
+
     def test_start_local_web_restarts_stale_same_package_status(self):
         class FakeVar:
             def __init__(self, value: str = ""):

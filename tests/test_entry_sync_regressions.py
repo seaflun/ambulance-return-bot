@@ -13,7 +13,7 @@ import app as app_module
 import worker as worker_module
 from ambulance_bot.models import AmbulanceReturnRequest
 from ambulance_bot.record_folders import RecordFolderError, confirmed_record_folders, ensure_ems_record_folders
-from ambulance_bot.task_store import JsonTaskStore
+from ambulance_bot.task_store import JsonTaskStore, WorkerClaimConflictError
 from tests import test_web_app as web_fixtures
 
 
@@ -86,16 +86,32 @@ class SharedMileageTests(unittest.TestCase):
 
 
 class QueuedRecordFolderTests(unittest.TestCase):
-    def run_queue(self, folder_root, *, service="ems", folder_error=None, two_vehicles=False):
-        store = JsonTaskStore(folder_root / "tasks")
-        request = AmbulanceReturnRequest(task_id="isolated-queued-folders", created_at=datetime(2026, 10, 19),
-                                         raw_text="", service_type=service, case_date="2026/10/19",
-                                         case_time="2127", vehicle="新坡95", driver="甲", mileage="4919")
+    def request(self, task_id="isolated-queued-folders", *, service="ems"):
+        return AmbulanceReturnRequest(
+            task_id=task_id, created_at=datetime.now(), raw_text="", service_type=service,
+            case_date="2026/10/19", case_time="2127", vehicle="新坡95", driver="甲", mileage="4919",
+            case_address="測試路1號", summary_type="火災", case_reason="一般(集合)住宅",
+            recorder_category="轄內A3", firecam_people=["甲"] if service == "disaster" else [],
+        )
+
+    def nas_environment(self, root):
+        paths = {"EMS_RECORD_ROOT": root / "records",
+                 "DISASTER_RECORD_ROOT": root / "disaster", "FIRECAM_RECORD_ROOT": root / "firecam"}
+        for path in paths.values():
+            path.mkdir(exist_ok=True)
+        return mock.patch.dict(os.environ, {
+            "NAS_RECORD_FOLDERS_ENABLED": "true", **{key: str(path) for key, path in paths.items()},
+        })
+
+    def run_queue(self, folder_root, *, service="ems", two_vehicles=False, nas=True, dispatch="queue"):
+        request = self.request(service=service)
+        store = JsonTaskStore(folder_root / "tasks",
+                              prepare_worker_folders=app_module.prepare_nas_worker_folders if nas else None)
         if two_vehicles:
             request = AmbulanceReturnRequest.from_dict({**request.to_dict(), "two_vehicle": True, "vehicle_entries": [
                 {"vehicle": "新坡95", "driver": "甲", "mileage": "4919"},
                 {"vehicle": "新坡92", "driver": "乙", "mileage": "26020"}]})
-        store.create(request)
+        store.create(request, auto_start_mode="worker_queue" if dispatch == "scheduled" else "")
         calls = []
 
         def run_site(site_key, status):
@@ -107,14 +123,33 @@ class QueuedRecordFolderTests(unittest.TestCase):
         def post(_server, task_id, status, detail, **kwargs):
             store.set_overall_status(task_id, status, detail)
 
-        create = lambda task: ensure_ems_record_folders(task, folder_root / "records")
+        with self.nas_environment(folder_root):
+            if dispatch == "manual":
+                payload = store.claim_task_for_worker(request.task_id, "isolated-worker")
+            else:
+                if dispatch == "scheduled":
+                    waiting = store.get(request.task_id)
+                    waiting["auto_start"]["due_at"] = "2000-01-01T00:00:00"
+                    store.save_payload(request.task_id, waiting)
+                    queued = store.queue_due_auto_start(request.task_id)
+                else:
+                    queued = store.queue_for_worker(request.task_id)
+                if nas:
+                    self.assertEqual("nas", queued["worker_queue"]["record_folders_source"])
+                    self.assertTrue(confirmed_record_folders(queued))
+                payload = store.claim_next_for_worker("isolated-worker")
+            self.assertIsNotNone(payload)
+            if nas:
+                self.assertEqual("nas", payload["worker_queue"]["record_folders_source"])
+                self.assertTrue(confirmed_record_folders(payload))
+
         with ExitStack() as stack:
             stack.enter_context(mock.patch.object(worker_module, "fetch_task_payload", side_effect=lambda *args: store.get(request.task_id)))
             stack.enter_context(mock.patch.object(worker_module, "post_status", side_effect=post))
             stack.enter_context(mock.patch.object(worker_module, "maximize_worker_site_windows"))
             stack.enter_context(mock.patch.object(worker_module, "print_worker_completion_if_reached"))
             folders = stack.enter_context(mock.patch.object(worker_module, "ensure_ems_record_folders", create=True,
-                                                           side_effect=folder_error or create))
+                                                           side_effect=AssertionError("Worker must not create folders")))
             for name, site_key, status in [
                 ("run_task", "duty_work_log", "duty_work_log_saved"),
                 ("run_vehicle_task", "vehicle_mileage", "vehicle_mileage_saved"),
@@ -131,27 +166,88 @@ class QueuedRecordFolderTests(unittest.TestCase):
             root = Path(tmp)
             for attempt in range(2):
                 result, calls, payload, count = self.run_queue(root)
-                self.assertEqual(1, count)
+                self.assertEqual(0, count)
                 self.assertEqual(4, len(calls))
                 self.assertIsNotNone(result)
                 self.assertEqual([str(root / "records/2026/10月/10192127-95").replace("\\", "/")],
                                  confirmed_record_folders(payload))
                 self.assertTrue(all((root / "records/2026/10月/10192127-95" / child).is_dir() for child in ("1", "2", "車")))
 
-    def test_folder_failure_stops_before_official_sites_and_never_reports_folder_ready(self):
+    def test_worker_without_nas_confirmation_stops_before_official_sites(self):
+        for service in ("ems", "disaster"):
+            with self.subTest(service=service), tempfile.TemporaryDirectory() as tmp:
+                result, calls, payload, count = self.run_queue(Path(tmp), service=service, nas=False)
+                self.assertEqual(0, count)
+                self.assertEqual([], calls)
+                self.assertIn("NAS 尚未確認", result.detail)
+                self.assertEqual([], confirmed_record_folders(payload))
+                self.assertNotEqual("desktop_fast_completed", payload["overall_status"])
+
+    def test_nas_folder_failure_records_no_claim_and_preserves_following_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result, calls, payload, count = self.run_queue(Path(tmp), folder_error=PermissionError("isolated share unavailable"))
-        self.assertEqual(1, count)
-        self.assertEqual([], calls)
-        self.assertIn("資料夾", result.detail)
-        self.assertEqual([], confirmed_record_folders(payload))
-        self.assertNotEqual("desktop_fast_completed", payload["overall_status"])
+            root = Path(tmp)
+            store = JsonTaskStore(root / "tasks", prepare_worker_folders=app_module.prepare_nas_worker_folders)
+            ems = self.request("missing-ems-mount")
+            disaster = self.request("eligible-disaster", service="disaster")
+            with self.nas_environment(root):
+                with mock.patch.dict(os.environ, {"NAS_RECORD_FOLDERS_ENABLED": ""}):
+                    for request in (ems, disaster):
+                        store.create(request)
+                        store.queue_for_worker(request.task_id)
+                with mock.patch.dict(os.environ, {"EMS_RECORD_ROOT": str(root / "missing")}):
+                    result = store.claim_next_for_worker("isolated-worker")
+                    failed = store.get(ems.task_id)
+                    with self.assertRaises(WorkerClaimConflictError) as error:
+                        store.queue_for_worker(ems.task_id)
+                self.assertEqual(disaster.task_id, result["task"]["task_id"])
+                self.assertFalse(failed["worker_queue"]["claim_id"])
+                self.assertEqual("completed", failed["worker_queue"]["status"])
+                self.assertEqual("record_folders_failed", failed["events"][-1]["status"])
+                self.assertEqual("record_folders_failed", error.exception.code)
+                self.assertFalse((root / "missing").exists())
+                self.assertEqual([], confirmed_record_folders(failed))
+
+    def test_entry_http_dispatches_only_after_nas_has_created_media_folders(self):
+        fixture = web_fixtures.WebAppTests(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        root = Path(fixture.tmp.name)
+        worker_host = "http://nas.test:8080"
+        entry_host = "http://nas.test:8091"
+        request = self.request()
+        store = JsonTaskStore(root / "ready-tasks", prepare_worker_folders=app_module.prepare_nas_worker_folders)
+        with self.nas_environment(root), mock.patch.object(app_module, "store", store), mock.patch.dict(
+            os.environ, {"TASK_ENTRY_PORT": "8091", "WORKER_TOKEN": "fixture-worker"}
+        ):
+            store.create(request)
+            response = fixture.client.post(
+                f"/tasks/{request.task_id}/run", base_url=entry_host, environ_overrides={"SERVER_PORT": "8091"}
+            )
+            self.assertEqual(302, response.status_code)
+            self.assertTrue((root / "records/2026/10月/10192127-95/車").is_dir())
+            self.assertEqual(403, fixture.client.get("/worker/next-task", base_url=worker_host).status_code)
+            response = fixture.client.get(
+                "/worker/next-task?worker_id=isolated", base_url=worker_host,
+                headers={"X-Worker-Token": "fixture-worker"},
+            )
+        self.assertEqual(200, response.status_code)
+        queue = response.json["payload"]["worker_queue"]
+        self.assertEqual(("claimed", "nas"), (queue["status"], queue["record_folders_source"]))
+        self.assertEqual(queue["claim_id"], queue["record_folders_claim_id"])
+
+    def test_due_ems_and_manual_disaster_are_prepared_before_claim(self):
+        for service, dispatch in (("ems", "scheduled"), ("disaster", "manual")):
+            with self.subTest(service=service, dispatch=dispatch), tempfile.TemporaryDirectory() as tmp:
+                _, calls, _, count = self.run_queue(Path(tmp), service=service, dispatch=dispatch)
+                self.assertEqual(0, count)
+                self.assertCountEqual(["duty_work_log", "vehicle_mileage"] if service == "disaster" else
+                                      ["duty_work_log", "vehicle_mileage", "consumables", "disinfection"], calls)
 
     def test_two_vehicle_queue_creates_both_original_folder_names_and_children(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _, calls, _, count = self.run_queue(root, two_vehicles=True)
-            self.assertEqual(1, count)
+            self.assertEqual(0, count)
             self.assertEqual(4, len(calls))
             for vehicle in ("95", "92"):
                 self.assertTrue(all((root / f"records/2026/10月/10192127-{vehicle}" / child).is_dir()
@@ -166,8 +262,15 @@ class QueuedRecordFolderTests(unittest.TestCase):
 
     def test_disaster_folders_remain_owned_by_nas(self):
         with tempfile.TemporaryDirectory() as tmp:
-            _, _, _, count = self.run_queue(Path(tmp), service="disaster")
-        self.assertEqual(0, count)
+            root = Path(tmp)
+            _, calls, payload, count = self.run_queue(root, service="disaster")
+            self.assertEqual(0, count)
+            self.assertCountEqual(["duty_work_log", "vehicle_mileage"], calls)
+            folders = confirmed_record_folders(payload)
+            self.assertEqual(2, len(folders))
+            self.assertTrue(all(Path(path).is_dir() for path in folders))
+            self.assertTrue(any(Path(path).is_relative_to(root / "disaster") for path in folders))
+            self.assertTrue(any(Path(path).is_relative_to(root / "firecam") for path in folders))
 
 
 if __name__ == "__main__":
