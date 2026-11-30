@@ -282,6 +282,8 @@ def main(*, on_credential_sync_saved: Callable[[], None] | None = None) -> None:
 
 
 def remote_update_idle_seconds() -> int:
+    if Path(__file__).resolve().with_name(".sinposmart-bundled-worker").is_file():
+        return 0
     try:
         return max(30, int(os.getenv("REMOTE_UPDATE_IDLE_SECONDS", "120")))
     except ValueError:
@@ -856,8 +858,7 @@ def maybe_start_remote_update(
             post(server_url, request_id, "waiting_busy", busy_reason, worker_id=worker_id)
         return False
     minimum_idle = remote_update_idle_seconds()
-    actual_idle = max(0.0, float(idle()))
-    if actual_idle < minimum_idle:
+    if minimum_idle and max(0.0, float(idle())) < minimum_idle:
         detail = f"等待電腦停止操作滿 {minimum_idle} 秒。"
         if waiting_status is not None:
             waiting_status(request_id, "waiting_idle", detail)

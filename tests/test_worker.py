@@ -938,6 +938,33 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(statuses[-1][2], "waiting_idle")
         self.assertIn("120 秒", statuses[-1][3])
 
+    def test_bundled_worker_updates_without_keyboard_idle_after_work_is_safe(self):
+        launches: list[str] = []
+        statuses: list[tuple[str, str, str, str]] = []
+        idle = mock.Mock(return_value=0)
+        command = {"request_id": "update-bundled", "status": "pending"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifacts = root / "artifacts"
+            (root / ".sinposmart-bundled-worker").touch()
+            with mock.patch.object(worker_module, "__file__", str(root / "worker.py")), mock.patch.object(
+                worker_module, "remote_update_busy_reason", side_effect=["勤務登打仍在執行。", ""],
+            ):
+                def attempt_update():
+                    return worker_module.maybe_start_remote_update(
+                        "http://nas", "PC-01", artifacts, command,
+                        post_command_status=lambda *args, **_kwargs: statuses.append(args),
+                        idle_seconds=idle, launch_update=launches.append,
+                    )
+
+                self.assertFalse(attempt_update())
+                self.assertEqual(launches, [])
+                self.assertTrue(attempt_update())
+
+        self.assertEqual(launches, ["update-bundled"])
+        self.assertEqual([status[2] for status in statuses], ["waiting_busy", "updating"])
+        idle.assert_not_called()
+
     def test_remote_update_waits_for_cross_process_task_lock(self):
         launches: list[str] = []
         statuses: list[tuple[str, str, str, str]] = []
