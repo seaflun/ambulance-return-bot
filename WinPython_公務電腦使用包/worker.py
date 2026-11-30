@@ -126,7 +126,7 @@ def task_site_count_label(request: AmbulanceReturnRequest) -> str:
     )
 
 
-def main() -> None:
+def main(*, on_credential_sync_saved: Callable[[], None] | None = None) -> None:
     global _WORKER_CONTROL_CLIENT
     configured_server_url = os.getenv("WORKER_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
     worker_id = os.getenv("WORKER_ID", socket.gethostname() or "public-duty-pc")
@@ -176,7 +176,8 @@ def main() -> None:
                     report_remote_update_result(server_url, worker_id)
                 except Exception as exc:
                     print(f"[worker] remote update result report deferred: {exc}", flush=True)
-                maybe_run_credential_sync(server_url)
+                if maybe_run_credential_sync(server_url) and on_credential_sync_saved is not None:
+                    on_credential_sync_saved()
                 runtime_state.set("busy", activity="case_lookup", busy_reason="checking case lookup")
                 try:
                     last_case_lookup_at, last_case_hash = maybe_run_case_lookup(
@@ -1988,14 +1989,14 @@ def fetch_remote_update_command(server_url: str, worker_id: str) -> dict[str, ob
     return command if isinstance(command, dict) else None
 
 
-def maybe_run_credential_sync(server_url: str) -> None:
+def maybe_run_credential_sync(server_url: str) -> bool:
     request_payload = fetch_credential_sync_request(server_url)
     if not request_payload:
-        return
+        return False
     request_id = str(request_payload.get("request_id") or "").strip()
     payload = request_payload.get("payload")
     if not request_id or not isinstance(payload, dict):
-        return
+        return False
     status = "failed"
     detail = "帳密同步資料格式錯誤。"
     try:
@@ -2011,6 +2012,7 @@ def maybe_run_credential_sync(server_url: str) -> None:
     finally:
         ack_credential_sync_request(server_url, request_id, status, detail)
     print(f"[worker] credential sync {status}: {detail}", flush=True)
+    return status == "saved"
 
 
 def _report_worker_site_progress(

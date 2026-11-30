@@ -1003,7 +1003,7 @@ class WorkerGui(ctk.CTk):
             os.environ["WORKER_RUNTIME_MODE"] = "gui"
             writer = QueueTextWriter(self.log_queue)
             with contextlib.redirect_stdout(writer), contextlib.redirect_stderr(writer):
-                worker.main()
+                worker.main(on_credential_sync_saved=lambda: self.after(0, self._refresh_credential_choices))
         except BaseException as exc:
             error = exc
         finally:

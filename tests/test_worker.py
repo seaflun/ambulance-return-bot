@@ -2226,6 +2226,7 @@ class WorkerTests(unittest.TestCase):
         ), mock.patch.object(
             worker_module,
             "maybe_run_credential_sync",
+            return_value=True,
         ), mock.patch.object(
             worker_module,
             "maybe_run_case_lookup",
@@ -2235,9 +2236,10 @@ class WorkerTests(unittest.TestCase):
             "maybe_start_remote_update",
             side_effect=lambda *_args, **_kwargs: calls.append("start_update") or False,
         ):
-            worker_module.main()
+            worker_module.main(on_credential_sync_saved=lambda: calls.append("sync_saved"))
 
         self.assertLess(calls.index("control_start"), calls.index("lookup"))
+        self.assertLess(calls.index("sync_saved"), calls.index("lookup"))
         self.assertGreater(calls.index("start_update"), calls.index("lookup"))
         self.assertIn("control_stop", calls)
 
@@ -2657,7 +2659,7 @@ class WorkerTests(unittest.TestCase):
                 lambda server_url, request_id, status, detail: acks.append((server_url, request_id, status, detail))
             )
 
-            worker_module.maybe_run_credential_sync("http://nas")
+            self.assertTrue(worker_module.maybe_run_credential_sync("http://nas"))
         finally:
             worker_module.fetch_credential_sync_request = original_fetch
             worker_module.save_credential_sync_payload = original_save

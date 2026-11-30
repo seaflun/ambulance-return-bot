@@ -2431,7 +2431,7 @@ class ConsumablesLoginTests(unittest.TestCase):
             os.environ["DUTY_SAVED_LOGIN_PATH"] = str(Path(tmp) / "saved_login.json")
             os.environ["DUTY_SAVED_LOGIN_PATH_OVERRIDE"] = "1"
             try:
-                with self.assertRaisesRegex(RuntimeError, "同步含身分證字號"):
+                with self.assertRaisesRegex(RuntimeError, "值班台.*身分證字號.*同步"):
                     _load_acs_credentials()
             finally:
                 if previous_path is None:

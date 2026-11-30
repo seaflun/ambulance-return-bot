@@ -94,6 +94,21 @@ class WorkerGuiEnvTests(unittest.TestCase):
         self.assertEqual(gui.worker_status.set.call_args.args[0], "已停止")
         self.assertEqual(gui.worker_exit_error, "")
 
+    def test_background_credential_sync_refreshes_choices_on_gui_thread(self):
+        refresh_choices = mock.Mock()
+        gui = self._supervisor_stub(_refresh_credential_choices=refresh_choices)
+
+        def run_loop(*, on_credential_sync_saved):
+            on_credential_sync_saved()
+
+        with mock.patch.object(worker_gui.worker, "main", side_effect=run_loop):
+            worker_gui.WorkerGui._run_worker(gui)
+
+        refresh_choices.assert_not_called()
+        self.assertEqual(gui.after.call_args_list[0], mock.call(0, refresh_choices))
+        gui.after.call_args_list[0].args[1]()
+        refresh_choices.assert_called_once_with()
+
     def test_run_worker_records_exception_on_gui_thread(self):
         gui = self._supervisor_stub()
         with mock.patch.object(worker_gui.worker, "main", side_effect=RuntimeError("worker crashed")):

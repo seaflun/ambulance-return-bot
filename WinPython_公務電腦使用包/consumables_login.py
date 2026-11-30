@@ -312,7 +312,7 @@ def _load_acs_credentials(task: dict[str, object] | AmbulanceReturnRequest | Non
             if acs_account and credential.password:
                 return acs_account, credential.password
 
-    raise RuntimeError("找不到一站通耗材帳密；請先在 worker GUI 同步含身分證字號的帳號。")
+    raise RuntimeError("找不到一站通耗材帳密；請在值班台確認耗材用的身分證字號已儲存，再登入同步。")
 
 
 def _acs_credential_attempts(
