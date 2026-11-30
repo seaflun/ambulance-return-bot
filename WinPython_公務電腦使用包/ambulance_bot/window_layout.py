@@ -14,6 +14,12 @@ class WindowRect:
     height: int
 
 
+def worker_browser_in_background() -> bool:
+    return os.name == "nt" and os.getenv("WORKER_BROWSER_FOREGROUND", "").strip().lower() not in {
+        "1", "true", "yes", "on",
+    }
+
+
 def tile_rect(tile_name: str) -> WindowRect | None:
     if os.getenv("WORKER_TILE_WINDOWS", "true").strip().lower() in {"0", "false", "no", "off"}:
         return None
@@ -36,6 +42,8 @@ def tile_rect(tile_name: str) -> WindowRect | None:
 
 
 def apply_tile(driver, tile_name: str) -> None:
+    if getattr(driver, "_ambulance_background_desktop", False) is True:
+        return
     rect = tile_rect(tile_name)
     if rect is None:
         bring_window_to_front(driver)
@@ -85,7 +93,7 @@ def minimize_window(driver) -> None:
 
 
 def maximize_worker_site_windows() -> int:
-    if os.name != "nt":
+    if os.name != "nt" or worker_browser_in_background():
         return 0
     keywords = _worker_site_title_keywords()
     matched = 0

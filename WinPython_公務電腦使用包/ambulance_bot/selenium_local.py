@@ -28,6 +28,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from .adapters import SITE_DEFINITION_BY_KEY, SITE_DEFINITIONS
 from .site_diagnostics import track_site_execution
 from .chrome_startup import (
+    add_worker_chrome_options,
     ChromeStartTimeoutError,
     _worker_user_data_paths,
     cleanup_worker_chrome_residue,
@@ -58,7 +59,7 @@ from .profile_paths import cleanup_runtime_profiles_for_startup_failure, cleanup
 from .task_cancellation import TaskCancellationError
 from .update_safety import ManualUpdateRequiredError, manual_update_reason
 from .vehicle_reconciliation import VehicleCandidateLookupError
-from .window_layout import apply_tile
+from .window_layout import apply_tile, worker_browser_in_background
 
 
 BASE_URL = "https://dutymgt.tyfd.gov.tw/tyfd119"
@@ -1290,7 +1291,8 @@ def _create_driver(
         driver.set_script_timeout(page_timeout)
         return driver
 
-    if attach_existing and debugger_port and not headless:
+    background = worker_browser_in_background() and not headless
+    if attach_existing and debugger_port and not headless and not background:
         existing = _connect_existing_chrome(debugger_port)
         if existing:
             page_timeout = int(os.getenv("SELENIUM_PAGE_LOAD_TIMEOUT_SECONDS", "45"))
@@ -1303,17 +1305,17 @@ def _create_driver(
         for arg in _chrome_headless_args():
             options.add_argument(arg)
         options.add_argument("--window-size=1280,900")
+    elif background:
+        options.add_argument("--window-size=1280,900")
     else:
         options.add_argument("--start-maximized")
-    options.add_argument("--disable-popup-blocking")
+    add_worker_chrome_options(options)
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     _cleanup_stale_profiles_for_driver(profile_name)
     user_data_dir = _profile_dir(profile_name)
     options.add_argument(f"--user-data-dir={user_data_dir}")
-    options.add_argument("--no-first-run")
-    options.add_argument("--no-default-browser-check")
-    if debugger_port and not headless:
+    if debugger_port and not headless and not background:
         options.add_argument(f"--remote-debugging-port={debugger_port}")
     if fresh_session:
         try:

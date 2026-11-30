@@ -22,7 +22,7 @@ from ambulance_bot.models import AmbulanceReturnRequest
 from ambulance_bot.profile_paths import runtime_profile_dir
 from ambulance_bot.site_diagnostics import track_site_execution
 from ambulance_bot.task_cancellation import TaskCancellationError
-from ambulance_bot.window_layout import apply_tile
+from ambulance_bot.window_layout import apply_tile, worker_browser_in_background
 
 
 URL = "https://emsdt.tyfd.gov.tw/EmmWeb/"
@@ -73,7 +73,7 @@ def login_and_get_driver(
     options.add_argument("--window-size=1280,900")
     options.add_argument(f"--user-data-dir={_chrome_profile_dir(profile_name)}")
     add_worker_chrome_options(options)
-    if debugger_port:
+    if debugger_port and not worker_browser_in_background():
         options.add_argument(f"--remote-debugging-port={debugger_port}")
 
     if progress is not None:

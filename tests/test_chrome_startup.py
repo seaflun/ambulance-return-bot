@@ -13,6 +13,41 @@ import ambulance_bot.chrome_startup as chrome_startup
 
 
 class ChromeStartupTests(unittest.TestCase):
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop behavior")
+    def test_worker_headful_chrome_uses_background_desktop_service(self):
+        options = chrome_startup.add_worker_chrome_options(Options())
+        service = mock.Mock()
+        driver = mock.Mock()
+        with mock.patch.object(chrome_startup, "_BackgroundChromeService", return_value=service, create=True):
+            chrome_factory = mock.Mock(return_value=driver)
+            actual = chrome_startup.create_webdriver_chrome_with_timeout(
+                options, timeout_seconds=0, factory=chrome_factory,
+            )
+        self.assertIs(actual, driver)
+        chrome_factory.assert_called_once_with(options=options, service=service)
+        self.assertIs(driver._ambulance_background_desktop, True)
+        self.assertFalse(any(argument.startswith("--headless") for argument in options.arguments))
+
+    def test_existing_headless_query_does_not_use_windows_desktop_service(self):
+        options = Options()
+        options.add_argument("--headless=new")
+        chrome_startup.add_worker_chrome_options(options)
+        chrome_factory = mock.Mock()
+        chrome_startup.create_webdriver_chrome_with_timeout(options, timeout_seconds=0, factory=chrome_factory)
+        chrome_factory.assert_called_once_with(options=options)
+
+    def test_background_window_layout_never_activates_a_window(self):
+        from ambulance_bot import window_layout
+
+        driver = mock.Mock()
+        driver._ambulance_background_desktop = True
+        window_layout.apply_tile(driver, "consumables")
+        driver.set_window_rect.assert_not_called()
+        driver.execute_cdp_cmd.assert_not_called()
+        driver.execute_script.assert_not_called()
+
+
     def test_serializes_concurrent_chrome_start_factories(self):
         active = 0
         maximum_active = 0

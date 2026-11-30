@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import errno
 import json
 import os
@@ -9,11 +10,15 @@ import signal
 import subprocess
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path, PureWindowsPath
 
 from selenium import webdriver
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service as ChromeService
+
+from .window_layout import worker_browser_in_background
 
 from .profile_paths import (
     GENERATED_PROFILE_NAMES,
@@ -40,10 +45,144 @@ class ChromeStartTimeoutError(TimeoutError):
     pass
 
 
+class _StartupInfo(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
+        ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+        ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+        ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
+        ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+        ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+        ("lpReserved2", ctypes.c_void_p),
+        ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE),
+    ]
+
+
+class _ProcessInformation(ctypes.Structure):
+    _fields_ = [
+        ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+        ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
+    ]
+
+
+class _DesktopProcess:
+    """The process operations Selenium's Windows Service uses on ChromeDriver."""
+
+    stdin = stdout = stderr = None
+
+    def __init__(self, args: list[str], desktop: str):
+        import _winapi
+
+        create_process = ctypes.WinDLL("kernel32", use_last_error=True).CreateProcessW
+        create_process.argtypes = (
+            wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+            wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+            ctypes.POINTER(_StartupInfo), ctypes.POINTER(_ProcessInformation),
+        )
+        create_process.restype = wintypes.BOOL
+        startup = _StartupInfo(cb=ctypes.sizeof(_StartupInfo), lpDesktop=desktop)
+        process = _ProcessInformation()
+        command_line = ctypes.create_unicode_buffer(subprocess.list2cmdline(args))
+        if not create_process(
+            args[0], command_line, None, None, False, subprocess.CREATE_NO_WINDOW,
+            None, None, ctypes.byref(startup), ctypes.byref(process),
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        _winapi.CloseHandle(process.hThread)
+        self._winapi = _winapi
+        self._handle = process.hProcess
+        self._exit_code: int | None = None
+        self.args = args
+        self.pid = process.dwProcessId
+
+    def poll(self) -> int | None:
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._handle is not None:
+            infinite = self._winapi.INFINITE
+            millis = infinite if timeout is None else min(max(0, int(timeout * 1000)), infinite - 1)
+            if self._winapi.WaitForSingleObject(self._handle, millis) == self._winapi.WAIT_TIMEOUT:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            self._exit_code = self._winapi.GetExitCodeProcess(self._handle)
+            self._winapi.CloseHandle(self._handle)
+            self._handle = None
+        return self._exit_code
+
+    def terminate(self) -> None:
+        if self.poll() is None:
+            try:
+                self._winapi.TerminateProcess(self._handle, 1)
+            except OSError:
+                if self.poll() is None:
+                    raise
+
+    kill = terminate
+
+
+class _BackgroundChromeService(ChromeService):
+    def __init__(self) -> None:
+        self._desktop = None
+        self._close_desktop = None
+        super().__init__()
+
+    def _start_process(self, path: str) -> None:
+        import uuid
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        create_desktop = user32.CreateDesktopW
+        create_desktop.argtypes = (
+            wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
+            wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        )
+        create_desktop.restype = wintypes.HANDLE
+        self._close_desktop = user32.CloseDesktop
+        self._close_desktop.argtypes = (wintypes.HANDLE,)
+        self._close_desktop.restype = wintypes.BOOL
+        name = "SinpoSmartWorker-" + uuid.uuid4().hex
+        # DESKTOP_CREATEWINDOW is required by CreateDesktopW. The desktop stays inactive.
+        self._desktop = create_desktop(name, None, None, 0, 0x0002, None)
+        if not self._desktop:
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.process = _DesktopProcess([path, *self.command_line_args()], name)
+
+    def stop(self) -> None:
+        try:
+            super().stop()
+        finally:
+            if self._desktop:
+                self._close_desktop(self._desktop)
+                self._desktop = None
+
+
+def _start_chrome(chrome_factory, options):
+    if getattr(options, "_ambulance_background_desktop", False) is not True:
+        return chrome_factory(options=options)
+    service = _BackgroundChromeService()
+    try:
+        driver = chrome_factory(options=options, service=service)
+    except BaseException:
+        service.stop()
+        raise
+    driver._ambulance_background_desktop = True
+    return driver
+
+
 def add_worker_chrome_options(options: Options) -> Options:
     options.add_argument("--no-first-run")
     options.add_argument("--no-default-browser-check")
     options.add_argument("--disable-popup-blocking")
+    options._ambulance_background_desktop = (
+        worker_browser_in_background() and not any(arg.startswith("--headless") for arg in options.arguments)
+    )
+    if options._ambulance_background_desktop:
+        options.add_argument("--disable-backgrounding-occluded-windows")
+        options.add_argument("--disable-background-timer-throttling")
+        options.add_argument("--disable-renderer-backgrounding")
     return options
 
 
@@ -108,7 +247,7 @@ def create_webdriver_chrome_with_timeout(
     chrome_factory = factory or webdriver.Chrome
     if timeout <= 0:
         with _CHROME_START_LOCK:
-            driver = chrome_factory(options=options)
+            driver = _start_chrome(chrome_factory, options)
         set_driver_command_timeout(driver)
         return driver
 
@@ -120,7 +259,7 @@ def create_webdriver_chrome_with_timeout(
             if timed_out.is_set():
                 return
             try:
-                driver = chrome_factory(options=options)
+                driver = _start_chrome(chrome_factory, options)
             except BaseException as exc:
                 if not timed_out.is_set():
                     result_queue.put(("error", exc))
