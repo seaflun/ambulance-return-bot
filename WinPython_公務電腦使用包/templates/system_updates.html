@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.11.30.1332">
+      <div class="update-card__heading">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.11.30.1332') }}</p>
+          <h2 class="update-card__title">修正救護 Worker 的 NAS 區網連線</h2>
+        </div>
+        <span class="update-card__versions">2026.11.30.1332</span>
+      </div>
+      <ul class="update-card__items">
+        <li>救護 Worker 啟動時會接到新的 NAS 區網位址，並保留既有本機設定檔。</li>
+        <li>內建路由會核對 NAS 身分，區網發生連線故障時可使用已確認的 Tailscale 備援。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.11.29.2343">
       <div class="update-card__heading">
         <div>

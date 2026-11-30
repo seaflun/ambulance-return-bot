@@ -355,11 +355,11 @@ Optional LAN-only task entry (rescue/disaster forms):
 - Build from the current runtime source; do not replace newer production files with an older package.
 - Confirm the NAS LAN IPv4 address before enabling the optional override.
 - From /volume1/docker/ambulance_return_bot/, keep the existing project name ambulance:
-  TASK_ENTRY_LAN_IP=10.30.65.30 docker compose -p ambulance -f compose.yaml -f compose.entry.yml up -d app
+  TASK_ENTRY_LAN_IP=10.18.65.30 docker compose -p ambulance -f compose.yaml -f compose.entry.yml up -d app
 - This command recreates the existing app in the same project as one app container
   and adds port 8091 on that LAN address. A restart alone cannot apply new ports.
   It keeps the original port 8080, Worker APIs, volumes and NAS .env unchanged.
-- Open http://10.30.65.30:8091/ from another LAN computer (replace with the actual IP).
+- Open http://10.18.65.30:8091/ from another LAN computer (replace with the actual IP).
 - TASK_ENTRY_LAN_IP is required; the override does not default to all interfaces.
   It is passed to the container with TASK_ENTRY_PORT=8091 and its TASK_ENTRY_URL.
 - Do not start a second Flask service or overwrite .env with package defaults.

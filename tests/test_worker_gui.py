@@ -557,6 +557,31 @@ class WorkerGuiEnvTests(unittest.TestCase):
         self.assertEqual(worker_gui.initial_worker_server_url(worker_gui.NAS_TAILSCALE_URL), worker_gui.NAS_LAN_URL)
         self.assertEqual(worker_gui.initial_worker_server_url("http://example.test:8080"), "http://example.test:8080")
 
+    def test_existing_env_lan_address_uses_new_verified_lan_when_marked_builtin(self):
+        legacy_url = "http://10.30.65.30:8080/"
+        current_url = "http://10.18.65.30:8080"
+        tailnet_url = "http://100.114.126.58:8080"
+        instance_id = "6a04200e-e1d6-4a31-9ba5-eaf4f8d2d0dc"
+        fetch = mock.Mock(side_effect=lambda url: worker_routes.ServerIdentity(url, instance_id, "v", "nas"))
+        self.assertEqual(worker_gui.initial_worker_server_url(legacy_url), current_url)
+        self.assertEqual(worker_gui.initial_worker_server_provenance(legacy_url, "builtin"), "builtin")
+        with mock.patch.object(worker_routes, "load_known_server_identity", return_value=instance_id):
+            choice = worker_gui.choose_worker_server(legacy_url, fetch_identity=fetch, builtin_origin=True)
+
+        self.assertEqual(fetch.call_args_list, [mock.call(current_url), mock.call(tailnet_url)])
+        self.assertEqual((choice.primary_url, choice.fallback_url, choice.route_name, choice.identity_status),
+                         (current_url, tailnet_url, "lan", "verified"))
+
+    def test_existing_manual_address_migrates_without_gaining_builtin_trust(self):
+        legacy_url = "http://10.30.65.30:8080"
+        current_url = "http://10.18.65.30:8080"
+        fetch = mock.Mock(side_effect=lambda url: worker_routes.ServerIdentity(url, "id", "v", "nas"))
+        choice = worker_gui.choose_worker_server(legacy_url, fetch_identity=fetch)
+        fetch.assert_called_once_with(current_url)
+        self.assertEqual(worker_gui.initial_worker_server_provenance(legacy_url, ""), "manual")
+        self.assertEqual((choice.primary_url, choice.fallback_url, choice.route_name, choice.identity_status),
+                         (current_url, "", "manual", "unverified"))
+
     def test_initial_worker_server_provenance_requires_explicit_builtin_marker(self):
         self.assertEqual(worker_gui.initial_worker_server_provenance("", ""), "manual")
         self.assertEqual(worker_gui.initial_worker_server_provenance(worker_gui.NAS_LAN_URL, ""), "manual")

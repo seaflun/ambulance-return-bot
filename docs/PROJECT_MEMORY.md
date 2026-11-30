@@ -17,10 +17,10 @@ This file records project decisions that another computer or another coding agen
 
 ## Fixed URLs And Network Values
 
-- NAS LAN IP: `10.30.65.30`
+- NAS LAN IP: `10.18.65.30`
 - NAS Tailscale IP: `100.114.126.58`
 - Phone/tablet entry: `http://100.114.126.58:8080/app`
-- Public-duty PC worker server URL: `http://10.30.65.30:8080`
+- Public-duty PC worker server URL: `http://10.18.65.30:8080`
 
 ## Worker Behavior
 

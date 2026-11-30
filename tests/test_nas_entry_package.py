@@ -90,7 +90,7 @@ class NasEntryPackageTests(unittest.TestCase):
             self.assertIn("-f compose.yaml -f compose.entry.yml", instructions)
             self.assertIn("docker compose -p ambulance -f compose.yaml -f compose.entry.yml up -d app", instructions)
             self.assertIn("recreates the existing app", instructions)
-            self.assertIn("10.30.65.30", instructions)
+            self.assertIn("10.18.65.30", instructions)
             self.assertIn("8080", instructions)
             self.assertIn("one app container", instructions)
             self.assertEqual((project / ".env").read_text(encoding="utf-8"), f"TOKEN={secret}\n")

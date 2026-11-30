@@ -89,8 +89,8 @@ load_dotenv()
 MANUAL_TASK_ACTIVE = threading.Event()
 SITE_NAMES = {site.key: site.name for site in SITE_DEFINITIONS}
 MAX_EXECUTION_LEASE_HEARTBEAT_ERRORS = 3
-WORKER_NAS_LAN_URL = "http://10.30.65.30:8080"
-WORKER_NAS_TAILSCALE_URL = "http://100.114.126.58:8080"
+WORKER_NAS_LAN_URL = worker_routes.BUILTIN_NAS_LAN_URL
+WORKER_NAS_TAILSCALE_URL = worker_routes.BUILTIN_NAS_TAILSCALE_URL
 _TASK_CLAIM_CONTEXT: dict[str, dict[str, str]] = {}
 _TASK_CLAIM_CONTEXT_LOCK = threading.Lock()
 _STATUS_DELIVERY_LOCK = threading.RLock()
@@ -128,7 +128,7 @@ def task_site_count_label(request: AmbulanceReturnRequest) -> str:
 
 def main() -> None:
     global _WORKER_CONTROL_CLIENT
-    server_url = os.getenv("WORKER_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
+    configured_server_url = os.getenv("WORKER_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
     worker_id = os.getenv("WORKER_ID", socket.gethostname() or "public-duty-pc")
     poll_seconds = int(os.getenv("WORKER_POLL_SECONDS", "10"))
     lookup_interval_seconds = max(1800, int(os.getenv("CASE_LOOKUP_INTERVAL_SECONDS", "1800")))
@@ -157,8 +157,13 @@ def main() -> None:
         return
 
     runtime_state = worker_control.WorkerRuntimeState()
-    control = build_worker_control_loop(server_url, worker_id, artifacts_dir, runtime_state)
+    _WORKER_CONTROL_CLIENT = None
+    control = build_worker_control_loop(configured_server_url, worker_id, artifacts_dir, runtime_state)
     control_client = _WORKER_CONTROL_CLIENT
+    server_url = (
+        control_client.choice.primary_url if control_client is not None
+        else worker_routes.migrate_configured_nas_url(configured_server_url)
+    )
     print(f"[worker] starting worker_id={worker_id} server={server_url}", flush=True)
     try:
         runtime_state.set("starting")
@@ -290,12 +295,25 @@ def worker_control_interval_seconds() -> float:
 
 
 def worker_control_route_choice(server_url: str) -> worker_routes.RouteChoice:
-    primary_url = str(server_url or "").strip().rstrip("/")
+    configured_url = str(server_url or "").strip().rstrip("/")
+    primary_url = worker_routes.migrate_configured_nas_url(configured_url)
     fallback_url = os.getenv("WORKER_SERVER_FALLBACK_URL", "").strip().rstrip("/")
     identity_status = os.getenv("WORKER_SERVER_IDENTITY_STATUS", "unverified").strip()
     instance_id = os.getenv("WORKER_SERVER_INSTANCE_ID", "").strip()
     provenance = os.getenv("WORKER_SERVER_ROUTE_PROVENANCE", "").strip().lower()
     diagnostic = os.getenv("WORKER_SERVER_ROUTE_DIAGNOSTIC", "").strip()
+    if (
+        provenance == "builtin"
+        and primary_url in {WORKER_NAS_LAN_URL, WORKER_NAS_TAILSCALE_URL}
+        and (configured_url != primary_url or (not instance_id and current_worker_runtime_kind() == "headless"))
+    ):
+        return worker_routes.choose_builtin_nas_route(
+            lambda url: worker_routes.fetch_server_identity(url, request_json)
+        )
+    if configured_url != primary_url:
+        instance_id = ""
+    if primary_url != WORKER_NAS_LAN_URL or fallback_url != WORKER_NAS_TAILSCALE_URL:
+        fallback_url = ""
     if provenance != "builtin":
         provenance = "manual"
     if diagnostic not in {"single_route_unverified", "single_route_known_instance_mismatch"}:
@@ -3674,9 +3692,9 @@ def _status_http_error_is_permanent(exc: urllib.error.HTTPError) -> bool:
 def flush_status_outbox(server_url: str = "") -> int:
     """Replay durable statuses in FIFO order; never let an outage stop work."""
 
-    effective_server_url = str(
+    effective_server_url = worker_routes.migrate_configured_nas_url(
         server_url or os.getenv("WORKER_SERVER_URL", "http://127.0.0.1:8080")
-    ).rstrip("/")
+    )
     with _STATUS_DELIVERY_LOCK:
         try:
             return _flush_status_outbox_locked(effective_server_url, worker_status_outbox())

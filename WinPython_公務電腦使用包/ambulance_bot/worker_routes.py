@@ -28,8 +28,9 @@ TRANSPORT_FAILURE_TEXT = (
     "name or service not known",
 )
 KNOWN_SERVER_IDENTITY_LOCK_TIMEOUT_SECONDS = 0.5
-BUILTIN_NAS_LAN_URL = "http://10.30.65.30:8080"
+BUILTIN_NAS_LAN_URL = "http://10.18.65.30:8080"
 BUILTIN_NAS_TAILSCALE_URL = "http://100.114.126.58:8080"
+_LEGACY_NAS_LAN_URL = "http://10.30.65.30:8080"
 _known_server_identity_thread_lock = threading.Lock()
 
 
@@ -328,6 +329,22 @@ def try_promote_known_server_identity(instance_id: str) -> bool:
                     _release_sidecar_byte_lock(lock_file)
         except OSError:
             return False
+
+
+def migrate_configured_nas_url(url: str) -> str:
+    """Keep existing installations working when their NAS LAN address changes."""
+    normalized = _normalized_url(url)
+    return BUILTIN_NAS_LAN_URL if normalized == _LEGACY_NAS_LAN_URL else normalized
+
+
+def choose_builtin_nas_route(fetch_identity: Callable[[str], ServerIdentity]) -> RouteChoice:
+    choice = choose_verified_route(
+        BUILTIN_NAS_LAN_URL,
+        BUILTIN_NAS_TAILSCALE_URL,
+        fetch_identity=fetch_identity,
+        known_instance_id=load_known_server_identity(),
+    )
+    return replace(choice, provenance="builtin")
 
 
 def choose_verified_route(

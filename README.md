@@ -74,9 +74,9 @@ Waitress／Flask 程序與 Worker 佇列處理，不另開第二個 Flask 程序
 無現成 DNS 時，可啟用 NAS 套件的 `compose.entry.yml`：確認 LAN IP 並設定
 `TASK_ENTRY_LAN_IP`，以原 Compose project 同時套用 `compose.yaml` 與 `compose.entry.yml`。
 此 NAS 現有 project 為 `ambulance`；在 `/volume1/docker/ambulance_return_bot/` 的範例命令為
-`TASK_ENTRY_LAN_IP=10.30.65.30 docker compose -p ambulance -f compose.yaml -f compose.entry.yml up -d app`。
-這會重建同一 app 容器以加入只綁 `10.30.65.30:8091` 的額外映射，原 8080 與資料掛載保留；
-單純 restart 不會套用新埠。部署後區網入口為 `http://10.30.65.30:8091/`。
+`TASK_ENTRY_LAN_IP=10.18.65.30 docker compose -p ambulance -f compose.yaml -f compose.entry.yml up -d app`。
+這會重建同一 app 容器，加入只綁 `10.18.65.30:8091` 的額外映射，並保留原 8080 與資料掛載。
+重新建立容器後，區網入口為 `http://10.18.65.30:8091/`。
 專用埠以實際 SERVER_PORT 判定，即使修改 Host 也不能進其他後台；管理埠仍供原 Worker 使用。
 `TASK_ENTRY_PORT` 必須與原 WEB_PORT 不同。上述 IP／project 需在各自 NAS 實測確認後使用。
 

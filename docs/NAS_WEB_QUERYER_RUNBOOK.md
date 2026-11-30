@@ -5,8 +5,8 @@
 ## 固定入口
 
 - 手機/平板入口：`http://100.114.126.58:8080/app`
-- 公務電腦 worker 連 NAS：`http://10.30.65.30:8080`
-- NAS LAN IP：`10.30.65.30`
+- 公務電腦 worker 連 NAS：`http://10.18.65.30:8080`
+- NAS LAN IP：`10.18.65.30`
 - NAS Tailscale IP：`100.114.126.58`
 
 ## NAS 責任
@@ -56,7 +56,8 @@ WORKER_TOKEN=同公務電腦worker
 公務電腦 `.env` 至少需要：
 
 ```env
-WORKER_SERVER_URL=http://10.30.65.30:8080
+WORKER_SERVER_URL=http://10.18.65.30:8080
+WORKER_SERVER_ROUTE_PROVENANCE=builtin
 WORKER_TOKEN=同NAS
 WORKER_POLL_SECONDS=10
 CASE_LOOKUP_INTERVAL_SECONDS=300
@@ -65,6 +66,8 @@ CHROME_PROFILE_EMAIL=sinpo666@gmail.com
 SELENIUM_PROFILE_ROOT=C:\Users\User\AppData\Local\ambulance_return_bot
 WORKER_CHROME_DEBUGGER_PORT=9223
 ```
+
+既有公務電腦若仍設定舊區網位址，Worker 會在啟動時改用上述位址，保留原設定檔。套件內建路由會核對 NAS 身分，並依既有條件使用 Tailscale 備援。
 
 啟動：
 
@@ -124,7 +127,7 @@ NAS：
 
 ```text
 http://100.114.126.58:8080/status
-http://10.30.65.30:8080/status
+http://10.18.65.30:8080/status
 ```
 
 Worker：

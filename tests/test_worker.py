@@ -1454,6 +1454,18 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(client._bootstrap_url, worker_module.WORKER_NAS_LAN_URL)
         self.assertEqual(client._bootstrap_route_name, "lan")
 
+    def test_builtin_worker_discards_fallback_outside_the_fixed_tailnet_route(self):
+        with mock.patch.dict(os.environ, {
+            "WORKER_SERVER_ROUTE_PROVENANCE": "builtin",
+            "WORKER_SERVER_IDENTITY_STATUS": "verified",
+            "WORKER_SERVER_INSTANCE_ID": "6a04200e-e1d6-4a31-9ba5-eaf4f8d2d0dc",
+            "WORKER_SERVER_FALLBACK_URL": "http://unrelated.test:8080",
+        }, clear=True):
+            route = worker_module.worker_control_route_choice(worker_module.WORKER_NAS_LAN_URL)
+
+        self.assertEqual(route.route_name, "lan")
+        self.assertEqual(route.fallback_url, "")
+
     def test_build_worker_control_loop_keeps_manual_builtin_looking_route_read_only(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
             os.environ,
@@ -2133,6 +2145,51 @@ class WorkerTests(unittest.TestCase):
         env_example = Path(worker_module.__file__).with_name(".env.example").read_text(encoding="utf-8")
 
         self.assertIn("REMOTE_UPDATE_IDLE_SECONDS=120", env_example)
+
+    def test_headless_worker_uses_same_verified_tailnet_for_tasks_when_new_lan_is_unreachable(self):
+        instance_id = "6a04200e-e1d6-4a31-9ba5-eaf4f8d2d0dc"
+        current_url = "http://10.18.65.30:8080"
+        tailnet_url = "http://100.114.126.58:8080"
+        environment = {
+            "WORKER_SERVER_URL": "http://10.30.65.30:8080",
+            "WORKER_SERVER_ROUTE_PROVENANCE": "builtin",
+            "WORKER_SERVER_INSTANCE_ID": "stale-runtime-instance",
+            "WORKER_RUNTIME_MODE": "headless",
+            "WORKER_RUN_ONCE": "true",
+            "WORKER_AUTO_CLAIM_TASKS": "false",
+        }
+
+        def fetch(url):
+            if url == current_url:
+                raise TimeoutError()
+            self.assertEqual(url, tailnet_url)
+            return worker_module.worker_routes.ServerIdentity(url, instance_id, "v", "nas")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            os.environ, {**environment, "LOCALAPPDATA": tmp, "ARTIFACTS_DIR": tmp}, clear=True,
+        ), mock.patch.multiple(
+            worker_module,
+            wait_for_update_probe_gate=mock.Mock(return_value="none"),
+            maybe_recover_interrupted_update=mock.Mock(return_value=False),
+            flush_status_outbox=mock.Mock(),
+            report_remote_update_result=mock.Mock(return_value=False),
+            maybe_run_case_lookup=mock.Mock(side_effect=lambda *_args: (0, "")),
+            maybe_run_credential_sync=mock.DEFAULT,
+        ) as calls, mock.patch.object(
+            worker_module.worker_routes, "load_known_server_identity", return_value=instance_id,
+        ), mock.patch.object(
+            worker_module.worker_routes, "fetch_server_identity", side_effect=lambda url, _request: fetch(url),
+        ) as probe, mock.patch.object(
+            worker_module.worker_control.WorkerControlLoop, "start",
+            autospec=True,
+        ) as start, mock.patch.object(worker_module.worker_control.WorkerControlLoop, "stop"):
+            worker_module.main()
+
+        self.assertEqual([call.args[0] for call in probe.call_args_list], [current_url, tailnet_url])
+        calls["maybe_run_credential_sync"].assert_called_once_with(tailnet_url)
+        choice = start.call_args.args[0]._client.choice
+        self.assertEqual((choice.primary_url, choice.route_name, choice.identity_status, choice.instance_id),
+                         (tailnet_url, "tailscale", "verified", instance_id))
 
     def test_main_starts_control_before_case_lookup_and_uses_mailbox_after_work_is_safe(self):
         calls: list[str] = []

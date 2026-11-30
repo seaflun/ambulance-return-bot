@@ -52,8 +52,8 @@ except Exception:
 
 load_dotenv()
 
-NAS_LAN_URL = "http://10.30.65.30:8080"
-NAS_TAILSCALE_URL = "http://100.114.126.58:8080"
+NAS_LAN_URL = worker_routes.BUILTIN_NAS_LAN_URL
+NAS_TAILSCALE_URL = worker_routes.BUILTIN_NAS_TAILSCALE_URL
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\AmbulanceReturnBotWorkerGui"
 _SINGLE_INSTANCE_MUTEX_HANDLE: int | None = None
 FALSE_ENV_VALUES = {"0", "false", "no", "off"}
@@ -1898,14 +1898,14 @@ def _gui_site_blocks_next(status: str) -> bool:
 
 
 def initial_worker_server_url(configured: str) -> str:
-    configured_url = str(configured or "").strip().rstrip("/")
+    configured_url = worker_routes.migrate_configured_nas_url(configured)
     if configured_url and configured_url not in {NAS_LAN_URL, NAS_TAILSCALE_URL}:
         return configured_url
     return NAS_LAN_URL
 
 
 def initial_worker_server_provenance(configured: str, configured_provenance: str) -> str:
-    configured_url = str(configured or "").strip().rstrip("/")
+    configured_url = worker_routes.migrate_configured_nas_url(configured)
     provenance = str(configured_provenance or "").strip().lower()
     if configured_url in {NAS_LAN_URL, NAS_TAILSCALE_URL} and provenance == "builtin":
         return "builtin"
@@ -1920,21 +1920,7 @@ def choose_worker_server(
 ) -> worker_routes.RouteChoice:
     configured_url = initial_worker_server_url(configured)
     if builtin_origin is True and configured_url in {NAS_LAN_URL, NAS_TAILSCALE_URL}:
-        choice = worker_routes.choose_verified_route(
-            NAS_LAN_URL,
-            NAS_TAILSCALE_URL,
-            fetch_identity=fetch_identity,
-            known_instance_id=worker_routes.load_known_server_identity(),
-        )
-        return worker_routes.RouteChoice(
-            choice.primary_url,
-            choice.fallback_url,
-            choice.route_name,
-            choice.identity_status,
-            choice.instance_id,
-            choice.diagnostic,
-            "builtin",
-        )
+        return worker_routes.choose_builtin_nas_route(fetch_identity)
     try:
         identity = fetch_identity(configured_url)
     except Exception:
