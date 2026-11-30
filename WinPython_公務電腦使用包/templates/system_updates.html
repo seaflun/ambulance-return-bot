@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.11.30.2107">
+      <div class="update-card__heading">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.11.30.2107') }}</p>
+          <h2 class="update-card__title">修正耗材身分證字號補查</h2>
+        </div>
+        <span class="update-card__versions">2026.11.30.2107</span>
+      </div>
+      <ul class="update-card__items">
+        <li>耗材主用帳號缺少身分證字號時，救護 Worker 使用同一次派遣登入查詢人員選單，必要時比對近期案件明細。</li>
+        <li>一次補齊可明確對應的已同步帳號，保留既有字號並跳過資料衝突。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.11.30.2032">
       <div class="update-card__heading">
         <div>

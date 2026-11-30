@@ -445,6 +445,40 @@ def update_saved_credential_id_number(
     return source
 
 
+def fill_missing_saved_credential_id_numbers(proposed: dict[str, str]) -> dict[str, str]:
+    """Fill only empty account fields, rejecting IDs assigned to more than one account."""
+    if not proposed:
+        return {}
+    source = saved_login_path()
+    with _credential_write_lock(source):
+        payload = _read_saved_login_with_default_fallback(
+            source, allow_fallback=_allow_default_saved_login_fallback(None), for_write=True,
+        )
+        accounts = payload.get("accounts")
+        if not isinstance(accounts, list):
+            accounts = [payload]
+        rows = [row for row in accounts if isinstance(row, dict)]
+        user_ids = [str(row.get("user_id") or "").strip() for row in rows]
+        occupied = {_normalize_id_number(row.get("id_number", "") or row.get("national_id", "")) for row in rows}
+        numbers = [_normalize_id_number(value) for value in proposed.values()]
+        saved: dict[str, str] = {}
+        for row, user_id in zip(rows, user_ids):
+            number = _normalize_id_number(proposed.get(user_id, ""))
+            if (
+                not number
+                or number in occupied
+                or numbers.count(number) != 1
+                or str(row.get("id_number") or row.get("national_id") or "").strip()
+                or user_ids.count(user_id) != 1
+            ):
+                continue
+            row["id_number"] = number
+            saved[user_id] = number
+        if saved:
+            _write_json_atomic(source, payload)
+        return saved
+
+
 def _normalize_id_number(id_number: str) -> str:
     value = str(id_number or "").strip().upper()
     return value if ID_NUMBER_RE.fullmatch(value) else ""

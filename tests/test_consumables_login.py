@@ -2420,6 +2420,22 @@ class ConsumablesLoginTests(unittest.TestCase):
                 else:
                     os.environ["DUTY_SAVED_LOGIN_PATH_OVERRIDE"] = previous_override
 
+    def test_missing_primary_acs_id_is_looked_up_before_using_a_ready_backup(self):
+        from ambulance_bot.duty_credentials import DutyCredential
+
+        primary = DutyCredential("example-08", "primary-pass")
+        filled = DutyCredential("example-08", "primary-pass", id_number="A100000001")
+        backup = DutyCredential("example-19", "backup-pass", id_number="B200000002")
+        with (
+            patch.object(consumables_login_module, "_acs_credential_attempts", side_effect=[
+                [(primary, "同步帳號"), (backup, "備援同步帳號")],
+                [(filled, "同步帳號"), (backup, "備援同步帳號")],
+            ]),
+            patch.object(consumables_login_module, "_lookup_synced_credential_id_number_for_acs") as lookup,
+        ):
+            self.assertEqual(_load_acs_credentials(), ("A100000001", "primary-pass"))
+        lookup.assert_called_once()
+
     def test_load_acs_credentials_ignores_legacy_env_override(self):
         previous_account = os.environ.get("ACS_ACCOUNT")
         previous_password = os.environ.get("ACS_PASSWORD")

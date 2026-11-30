@@ -26,7 +26,6 @@ from ambulance_bot.consumables import consumable_inventory_options
 from ambulance_bot.consumables_certificate import repair_consumables_certificate_chain
 from ambulance_bot.duty_credentials import (
     LOGIN_POLICY_CONSUMABLES,
-    load_synced_worker_credential,
     task_login_credential_attempts,
 )
 from ambulance_bot.login_audit import CONSUMABLES_LOGIN_PRIORITY_LABEL, credential_public_label, with_login_audit
@@ -299,19 +298,14 @@ def _allocation_needs_supplement(consumables: dict[str, int], page_count: int, i
 
 
 def _load_acs_credentials(task: dict[str, object] | AmbulanceReturnRequest | None = None) -> tuple[str, str]:
-    for credential, _source in _acs_credential_attempts(task):
+    attempts = _acs_credential_attempts(task)
+    if attempts and not _acs_login_account(attempts[0][0]):
+        _lookup_synced_credential_id_number_for_acs()
+        attempts = _acs_credential_attempts(task)
+    for credential, _source in attempts:
         acs_account = _acs_login_account(credential)
         if acs_account and credential.password:
             return acs_account, credential.password
-
-    synced = load_synced_worker_credential()
-    if synced is not None and synced.password:
-        _lookup_synced_credential_id_number_for_acs()
-        for credential, _source in _acs_credential_attempts(task):
-            acs_account = _acs_login_account(credential)
-            if acs_account and credential.password:
-                return acs_account, credential.password
-
     raise RuntimeError("找不到一站通耗材帳密；請在值班台確認耗材用的身分證字號已儲存，再登入同步。")
 
 
@@ -412,7 +406,7 @@ def _lookup_synced_credential_id_number_for_acs() -> None:
         lookup_range = os.getenv("ACS_ID_LOOKUP_RANGE", "24h").strip() or "24h"
         result = lookup_synced_credential_id_number(artifacts_dir, lookup_range=lookup_range)
     except Exception as exc:
-        print(f"[consumables] synced id lookup failed: {exc}", flush=True)
+        print(f"[consumables] synced id lookup failed: {type(exc).__name__}", flush=True)
         return
 
     if result.ok and result.id_number:

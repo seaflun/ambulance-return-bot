@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.request
 from urllib.parse import parse_qs, urlsplit
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -44,11 +44,12 @@ from .daily_vehicle_mileage import (
 )
 from .duty_credentials import (
     DutyCredential,
+    fill_missing_saved_credential_id_numbers,
+    list_saved_duty_automation_credentials,
     load_duty_credential,
     load_recent_synced_duty_credential,
     load_synced_worker_credential,
     task_login_credential_attempts,
-    update_saved_credential_id_number,
 )
 from .failure_evidence import augment_failure_detail, bounded_evidence_driver_commands, capture_failure_artifacts, compact_failure_text, is_browser_session_recovery_error
 from .mileage_address import disaster_mileage_addresses_match
@@ -183,7 +184,8 @@ class DutyCaseLookupResult:
     status: str
     detail: str
     cases: list[dict[str, str]]
-    path: Path
+    path: Path | None
+    personnel_ids: dict[str, set[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -890,11 +892,24 @@ def run_disinfection_task(
             _release_selenium_session(f"disinfection {request.task_id}")
 
 
-def query_duty_emergency_cases(artifacts_dir: Path, lookup_range: str = "24h") -> DutyCaseLookupResult:
+def query_duty_emergency_cases(
+    artifacts_dir: Path,
+    lookup_range: str = "24h",
+    *,
+    personnel_names: tuple[str, ...] | None = None,
+) -> DutyCaseLookupResult:
     output_dir = artifacts_dir / "cases"
-    output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / "latest.json"
+    publish_cases = personnel_names is None
     previous_cases = _previous_case_details(output_path)
+    personnel_ids: dict[str, set[str]] = {}
+
+    def finish(ok: bool, status: str, detail: str, cases: list[dict[str, str]]) -> DutyCaseLookupResult:
+        if publish_cases:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            _write_json_atomic(output_path, _case_lookup_payload(status, detail, cases))
+        return DutyCaseLookupResult(ok, status, detail, cases, output_path if publish_cases else None, personnel_ids)
+
     deadline = time.monotonic() + _case_lookup_timeout_seconds()
     print(f"[case_lookup] starting duty emergency case lookup range={lookup_range}", flush=True)
     driver = None
@@ -918,19 +933,14 @@ def query_duty_emergency_cases(artifacts_dir: Path, lookup_range: str = "24h") -
         if lock_acquired:
             _release_selenium_session(f"case_lookup {lookup_range}")
             lock_acquired = False
-        payload = _case_lookup_payload(
-            "chrome_start_failed",
-            f"Chrome \u555f\u52d5\u5931\u6557\uff1a{exc}",
-            [],
-        )
-        _write_json_atomic(output_path, payload)
-        return DutyCaseLookupResult(False, payload["status"], payload["detail"], [], output_path)
+        return finish(False, "chrome_start_failed", f"Chrome 啟動失敗：{exc}", [])
     try:
         _set_window_size_if_enabled(driver, "case_lookup")
         driver.implicitly_wait(2)
         _case_lookup_log_step("duty_login", range=lookup_range)
         if not _ensure_duty_login(driver, _case_lookup_duty_login_candidates()):
-            _save_artifacts(driver, artifacts_dir / "selenium", "case_lookup", "duty_login")
+            if publish_cases:
+                _save_artifacts(driver, artifacts_dir / "selenium", "case_lookup", "duty_login")
             login_error = _login_error_text(driver)
             status = "duty_login_failed" if login_error else "needs_duty_login"
             detail = (
@@ -938,16 +948,18 @@ def query_duty_emergency_cases(artifacts_dir: Path, lookup_range: str = "24h") -
                 if login_error
                 else "\u5df2\u5728\u516c\u52d9\u96fb\u8166 worker Chrome \u958b\u555f\u6d88\u9632\u52e4\u52d9\u767b\u5165\u9801\uff0c\u4f46\u76ee\u524d\u5c1a\u672a\u767b\u5165\uff1b\u8acb\u78ba\u8a8d worker \u53ef\u8b80\u53d6\u6b63\u78ba\u5e33\u5bc6\u3002"
             )
-            payload = _case_lookup_payload(
-                status,
-                detail,
-                [],
-            )
-            _write_json_atomic(output_path, payload)
-            return DutyCaseLookupResult(True, payload["status"], payload["detail"], [], output_path)
+            return finish(publish_cases, status, detail, [])
 
         _check_case_lookup_deadline(deadline, "duty login")
         _case_lookup_log_step("duty_login_ok", range=lookup_range)
+        if personnel_names:
+            try:
+                personnel_ids = _read_duty_personnel_ids(driver, personnel_names)
+            except WebDriverException:
+                _case_lookup_log_step("personnel_picker_unavailable")
+            if all(len(personnel_ids.get(name, ())) == 1 for name in personnel_names):
+                return finish(True, "personnel_loaded", "已讀取相符的派遣人員資料。", [])
+            _check_case_lookup_deadline(deadline, "reading personnel")
         _case_lookup_log_step("open_query", range=lookup_range)
         _open_case_query(driver, lookup_range=lookup_range)
         _check_case_lookup_deadline(deadline, "opening case query")
@@ -956,32 +968,17 @@ def query_duty_emergency_cases(artifacts_dir: Path, lookup_range: str = "24h") -
         _case_lookup_log_step("rows_loaded", range=lookup_range, count=len(cases))
         _check_case_lookup_deadline(deadline, "reading case rows")
         _case_lookup_log_step("read_details", range=lookup_range, count=len(cases))
-        cases = _attach_case_form_details(driver, cases, artifacts_dir, previous_cases, deadline=deadline)
+        cases = _attach_case_form_details(
+            driver, cases, artifacts_dir if publish_cases else None, previous_cases, deadline=deadline,
+        )
         _case_lookup_log_step("details_loaded", range=lookup_range, count=len(cases))
-        _save_artifacts(driver, artifacts_dir / "selenium", "case_lookup", "duty_cases")
-        payload = _case_lookup_payload(
-            "cases_loaded",
-            f"已查到 {len(cases)} 筆 24 小時內案件，並讀取出勤人員。",
-            cases,
-        )
-        _write_json_atomic(output_path, payload)
-        return DutyCaseLookupResult(True, payload["status"], payload["detail"], cases, output_path)
+        if publish_cases:
+            _save_artifacts(driver, artifacts_dir / "selenium", "case_lookup", "duty_cases")
+        return finish(True, "cases_loaded", f"已查到 {len(cases)} 筆 24 小時內案件，並讀取出勤人員。", cases)
     except TimeoutException as exc:
-        payload = _case_lookup_payload(
-            "case_lookup_timeout",
-            f"案件查詢逾時：{exc}",
-            [],
-        )
-        _write_json_atomic(output_path, payload)
-        return DutyCaseLookupResult(False, payload["status"], payload["detail"], [], output_path)
+        return finish(False, "case_lookup_timeout", f"案件查詢逾時：{exc}", [])
     except Exception as exc:
-        payload = _case_lookup_payload(
-            "case_lookup_failed",
-            f"\u6848\u4ef6\u67e5\u8a62\u5931\u6557\uff1a{exc}",
-            [],
-        )
-        _write_json_atomic(output_path, payload)
-        return DutyCaseLookupResult(False, payload["status"], payload["detail"], [], output_path)
+        return finish(False, "case_lookup_failed", f"案件查詢失敗：{exc}", [])
     finally:
         _quit_driver(driver)
         if lock_acquired:
@@ -1042,72 +1039,78 @@ def query_duty_case_for_civilpower(
 
 
 def lookup_synced_credential_id_number(artifacts_dir: Path, lookup_range: str = "24h") -> SyncedCredentialIdLookupResult:
-    credential = load_synced_worker_credential()
-    if credential is None:
+    credentials = list_saved_duty_automation_credentials()
+    if not credentials:
         return SyncedCredentialIdLookupResult(False, "missing_synced_credential", "missing synced credential")
-    existing = str(credential.id_number or "").strip().upper()
-    if existing:
-        return SyncedCredentialIdLookupResult(True, "already_has_id_number", "synced credential already has id number", existing)
+    missing = [row for row in credentials if not row.id_number.strip()]
+    if not missing:
+        return SyncedCredentialIdLookupResult(True, "already_has_id_number", "saved credentials already have id numbers")
 
-    lookup = query_duty_emergency_cases(artifacts_dir, lookup_range=lookup_range)
-    output_path = getattr(lookup, "path", None)
+    known_names = [row.name.strip() for row in credentials]
+    names = tuple(
+        name for row in missing if (name := row.name.strip()) and known_names.count(name) == 1
+    )
+    lookup = query_duty_emergency_cases(artifacts_dir, lookup_range=lookup_range, personnel_names=names)
+    proposed = {}
+    for credential in missing:
+        name = credential.name.strip()
+        roster_matches = lookup.personnel_ids.get(name, set()) if name in names else set()
+        if len(roster_matches) > 1:
+            continue
+        id_number = next(iter(roster_matches), "") or _id_number_from_cases_for_credential(
+            lookup.cases, credential, match_name=(name in names),
+        )
+        if id_number:
+            proposed[credential.user_id] = id_number
+    saved = fill_missing_saved_credential_id_numbers(proposed)
+    if saved:
+        return SyncedCredentialIdLookupResult(
+            True, "id_number_saved", "saved credential id numbers filled", next(iter(saved.values())),
+            lookup.path,
+        )
     if not lookup.ok:
-        return SyncedCredentialIdLookupResult(False, lookup.status, lookup.detail, output_path=output_path)
-
-    id_number = _id_number_from_cases_for_credential(getattr(lookup, "cases", []) or [], credential)
-    if not id_number:
-        return SyncedCredentialIdLookupResult(False, "id_number_not_found", "synced credential id number was not found in duty cases", output_path=output_path)
-
-    update_saved_credential_id_number(credential.user_id or credential.actor_no, id_number, name=credential.name)
-    return SyncedCredentialIdLookupResult(True, "id_number_saved", "synced credential id number saved", id_number, output_path)
+        return SyncedCredentialIdLookupResult(False, lookup.status, lookup.detail, output_path=lookup.path)
+    return SyncedCredentialIdLookupResult(
+        False, "id_number_not_found", "no unambiguous personnel id number found", output_path=lookup.path,
+    )
 
 
 _ID_NUMBER_IN_TEXT_RE = re.compile(r"(?<![A-Z0-9])([A-Z][1289]\d{8})(?![A-Z0-9])", re.IGNORECASE)
+_PERSONNEL_SEPARATOR_RE = re.compile(r"[\r\n,，、;；]+")
 
 
-def _id_number_from_cases_for_credential(cases: list[dict[str, object]], credential: DutyCredential) -> str:
+def _id_number_from_cases_for_credential(
+    cases: list[dict[str, object]], credential: DutyCredential, *, match_name: bool = True,
+) -> str:
+    matches = set()
+    name = credential.name.strip() if match_name else ""
     for case in cases:
-        for segment in _case_personnel_segments(case):
-            if not _segment_matches_credential(segment, credential):
-                continue
-            match = _ID_NUMBER_IN_TEXT_RE.search(segment)
-            if match:
-                return match.group(1).upper()
-    return ""
+        hidden = _personnel_parts(case.get("personnel_hidden_raw"))
+        visible = _personnel_parts(case.get("personnel_raw"))
+        # The original form fields are parallel lists. Keep empty positions when comparing them.
+        if (
+            name and len(hidden) == len(visible) and all(visible)
+            and all(_ID_NUMBER_IN_TEXT_RE.fullmatch(part) for part in hidden)
+        ):
+            matches.update(number.upper() for number, person in zip(hidden, visible) if person == name)
+        for segment in (*hidden, *(visible or _personnel_parts(case.get("personnel")))):
+            if _segment_matches_credential(segment, credential, name):
+                matches.update(number.upper() for number in _ID_NUMBER_IN_TEXT_RE.findall(segment))
+    return next(iter(matches)) if len(matches) == 1 else ""
 
 
-def _case_personnel_segments(case: dict[str, object]) -> list[str]:
-    segments: list[str] = []
-    for key in ("personnel_hidden_raw", "personnel_raw", "personnel", "description"):
-        value = case.get(key)
-        if isinstance(value, list):
-            raw_values = value
-        else:
-            raw_values = [value]
-        for raw in raw_values:
-            text = str(raw or "").strip()
-            if not text:
-                continue
-            parts = [part.strip() for part in re.split(r"[\r\n,，、;；]+", text) if part.strip()]
-            segments.extend(parts or [text])
-    return segments
+def _personnel_parts(value: object) -> list[str]:
+    if not value:
+        return []
+    raw_values = value if isinstance(value, list) else [value]
+    return [part.strip() for raw in raw_values for part in _PERSONNEL_SEPARATOR_RE.split(str(raw or ""))]
 
 
-def _segment_matches_credential(segment: str, credential: DutyCredential) -> bool:
-    text = str(segment or "").strip()
-    if not text:
-        return False
-    actor_no = str(credential.actor_no or "").strip()
-    if actor_no and re.search(rf"(?<!\d){re.escape(actor_no)}\s*(?:番|號)", text):
+def _segment_matches_credential(segment: str, credential: DutyCredential, name: str) -> bool:
+    user_id = credential.user_id.strip()
+    if user_id and re.search(rf"(?<![\w-]){re.escape(user_id)}(?![\w-])", segment, re.IGNORECASE):
         return True
-    name = str(credential.name or "").strip()
-    if name and name in text:
-        return True
-    display_name = str(credential.display_name or "").strip()
-    if display_name and display_name in text:
-        return True
-    user_id = str(credential.user_id or "").strip()
-    return bool(user_id and user_id.lower() in text.lower())
+    return bool(name and re.search(rf"(?<![\u3400-\u9fff]){re.escape(name)}(?![\u3400-\u9fff])", segment))
 
 
 def import_duty_case(artifacts_dir: Path, case_id: str) -> DutyCaseImportResult:
@@ -5409,6 +5412,71 @@ def _assert_vehicle_mileage_values_present(driver: webdriver.Chrome, values: dic
         raise WebDriverException(f"vehicle mileage values not filled: {missing}")
 
 
+def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -> dict[str, set[str]]:
+    driver.get(_ap_url(DUTY_WORK_LOG_AP))
+    _click_by_text_or_id(driver, ["_btnInsert"], ["新增"])
+    read_rows = """
+    const wanted = new Set(arguments[0]);
+    const result = [];
+    function add(name, idNumber) {
+      name = String(name || '').trim();
+      idNumber = String(idNumber || '').trim().toUpperCase();
+      if (wanted.has(name) && /^[A-Z][1289][0-9]{8}$/.test(idNumber)) {
+        result.push({name, id_number: idNumber});
+      }
+    }
+    for (const option of document.querySelectorAll('#_selMan option, #_selManData option')) {
+      const parts = String(option.value || '').split(',');
+      add(option.text, parts[option.closest('select').id === '_selManData' ? 1 : 0]);
+    }
+    for (const box of document.querySelectorAll('input[name="_chkUser"]')) {
+      const [idNumber, ...name] = String(box.value || '').split(',');
+      add(name.join(','), idNumber);
+    }
+    return result;
+    """
+
+    def collect() -> None:
+        for row in driver.execute_script(read_rows, names) or ():
+            if not isinstance(row, dict):
+                continue
+            name = row.get("name")
+            number = str(row.get("id_number") or "").strip().upper()
+            if name in names and _ID_NUMBER_IN_TEXT_RE.fullmatch(number):
+                matches.setdefault(name, set()).add(number)
+
+    matches: dict[str, set[str]] = {}
+    collect()
+    if all(len(matches.get(name, ())) == 1 for name in names):
+        return matches
+
+    # Read the separate personnel picker using the same authenticated session.
+    if not driver.execute_script("return !!document.getElementById('_btnOpenWin');"):
+        return matches
+    main_handle = driver.current_window_handle
+    before = set(driver.window_handles)
+    popup = None
+    try:
+        _click_by_text_or_id(driver, ["_btnOpenWin"], [])
+        new_handles = WebDriverWait(driver, 6).until(lambda current: set(current.window_handles) - before)
+        if len(new_handles) == 1:
+            popup = next(iter(new_handles))
+            driver.switch_to.window(popup)
+            WebDriverWait(driver, 6).until(
+                lambda current: current.execute_script(
+                    "return document.readyState === 'complete' && !!document.querySelector('input[name=_chkUser]');"
+                )
+            )
+            collect()
+    except TimeoutException:
+        pass
+    finally:
+        if popup is not None and popup in driver.window_handles:
+            driver.close()
+        driver.switch_to.window(main_handle)
+    return matches
+
+
 def _open_case_query(driver: webdriver.Chrome, lookup_range: str = "24h") -> None:
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
     time.sleep(1)
@@ -5803,7 +5871,7 @@ def _extract_selected_case_form(driver: webdriver.Chrome) -> dict[str, object]:
 def _attach_case_form_details(
     driver: webdriver.Chrome,
     cases: list[dict[str, str]],
-    artifacts_dir: Path,
+    artifacts_dir: Path | None,
     previous_cases: dict[str, dict[str, object]] | None = None,
     deadline: float | None = None,
 ) -> list[dict[str, str]]:
@@ -5838,7 +5906,8 @@ def _attach_case_form_details(
             _switch_to_work_log_form_for_case(driver, case)
             selected = _extract_selected_case_form(driver)
             case.update(selected)
-            _save_artifacts(driver, artifacts_dir / "selenium", case_id, "selected_case")
+            if artifacts_dir is not None:
+                _save_artifacts(driver, artifacts_dir / "selenium", case_id, "selected_case")
         except TimeoutException:
             raise
         except WebDriverException:

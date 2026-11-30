@@ -3573,6 +3573,60 @@ class SeleniumLocalTests(unittest.TestCase):
 
         self.assertEqual(_id_number_from_cases_for_credential(cases, credential), "B123017532")
 
+    def test_one_portal_login_fills_multiple_saved_personnel_from_the_picker(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "DUTY_SAVED_LOGIN_PATH": str(Path(tmp) / "saved_login.json"),
+            "DUTY_SAVED_LOGIN_PATH_OVERRIDE": "1",
+        }):
+            save_duty_automation_credentials([
+                {"actor_no": "8", "user_id": "example-08", "name": "測試甲", "password": "pass"},
+                {"actor_no": "19", "user_id": "example-19", "name": "測試乙", "password": "pass"},
+                {"actor_no": "20", "user_id": "example-20", "name": "測試丙", "password": "pass",
+                 "id_number": "C200000003"},
+            ], last_selected="8")
+            driver = Mock()
+            driver.execute_script.return_value = [
+                {"name": "測試甲", "id_number": "A100000001"},
+                {"name": "測試乙", "id_number": "B200000002"},
+                {"name": "測試丙", "id_number": "Z100000004"},
+                {"name": "未儲存", "id_number": "Z200000005"},
+            ]
+            runtime = selenium_local_module
+            with (
+                patch.object(runtime, "_create_driver", return_value=driver),
+                patch.object(runtime, "_ensure_duty_login", return_value=True) as login,
+                patch.object(runtime, "_open_case_query") as open_cases,
+                patch.object(runtime, "_click_by_text_or_id"),
+                patch.object(runtime, "_acquire_selenium_session", return_value=False),
+                patch.object(runtime, "_set_case_lookup_driver_timeouts"),
+            ):
+                result = lookup_synced_credential_id_number(Path(tmp))
+
+            self.assertEqual(result.status, "id_number_saved")
+            login.assert_called_once()
+            open_cases.assert_not_called()
+            stored = {row.user_id: row.id_number for row in runtime.list_saved_duty_automation_credentials()}
+            self.assertEqual(stored, {
+                "example-08": "A100000001",
+                "example-19": "B200000002",
+                "example-20": "C200000003",
+            })
+            self.assertFalse((Path(tmp) / "cases" / "latest.json").exists())
+
+    def test_case_lookup_pairs_parallel_fields_and_rejects_conflicting_personnel_ids(self):
+        from ambulance_bot.duty_credentials import DutyCredential
+
+        target = DutyCredential("example-08", "pass", name="測試甲")
+        matching = {"personnel_hidden_raw": "B200000002,A100000001", "personnel_raw": "測試乙、測試甲"}
+        mismatch = {"personnel_hidden_raw": "A100000001,B200000002", "personnel_raw": "測試甲"}
+        conflict = {"personnel_hidden_raw": "Z100000003", "personnel_raw": "測試甲"}
+        shifted = {"personnel_hidden_raw": "B200000002,,A100000001", "personnel_raw": "測試乙、測試甲、"}
+
+        self.assertEqual(_id_number_from_cases_for_credential([matching], target), "A100000001")
+        self.assertEqual(_id_number_from_cases_for_credential([mismatch], target), "")
+        self.assertEqual(_id_number_from_cases_for_credential([shifted], target), "")
+        self.assertEqual(_id_number_from_cases_for_credential([matching, conflict], target), "")
+
     def test_lookup_synced_credential_id_number_updates_saved_account_from_case_lookup(self):
         previous_path = os.environ.get("DUTY_SAVED_LOGIN_PATH")
         previous_override = os.environ.get("DUTY_SAVED_LOGIN_PATH_OVERRIDE")
@@ -3592,7 +3646,8 @@ class SeleniumLocalTests(unittest.TestCase):
                     ],
                     last_selected="8",
                 )
-                selenium_local_module.query_duty_emergency_cases = lambda artifacts_dir, lookup_range="24h": SimpleNamespace(
+                selenium_local_module.query_duty_emergency_cases = lambda artifacts_dir, lookup_range="24h", **kwargs: SimpleNamespace(
+                    personnel_ids={},
                     ok=True,
                     status="cases_loaded",
                     detail="loaded",
