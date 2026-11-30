@@ -16,6 +16,40 @@ from ambulance_bot.duty_credentials import DutyCredential, load_synced_worker_cr
 
 
 class WorkerGuiEnvTests(unittest.TestCase):
+    def test_bundle_relaunch_defaults_to_embedded_mode(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.dict(os.environ, {"WORKER_GUI_EMBEDDED": ""}),
+            mock.patch.object(worker_gui, "__file__", str(Path(directory) / "worker_gui.py")),
+        ):
+            self.assertFalse(worker_gui.worker_gui_embedded())
+            (Path(directory) / ".sinposmart-bundled-worker").touch()
+            self.assertTrue(worker_gui.worker_gui_embedded())
+
+    def test_embedded_panel_reports_only_safe_account_and_route_fields(self):
+        credential = DutyCredential(
+            actor_no="8", user_id="fixture-private-user", password="fixture-private-password",
+            id_number="fixture-private-id",
+        )
+        choice = worker_routes.RouteChoice("http://nas", "", "lan", "verified", "fixture-instance", "fixture")
+        with tempfile.TemporaryDirectory() as directory:
+            expected = Path(directory) / "worker_dashboard.json"
+            gui = SimpleNamespace(
+                _embedded=True, _embedded_events=["12:00:00 帳密同步完成"], _embedded_dashboard=None,
+                credential_choice=SimpleNamespace(get=lambda: "fixture-choice"),
+                saved_credentials={"fixture-choice": credential},
+            )
+            with (
+                mock.patch.object(worker_gui.worker_health, "state_root", return_value=Path(directory)),
+                mock.patch.object(worker_gui.worker, "_WORKER_CONTROL_CLIENT", SimpleNamespace(choice=choice)),
+            ):
+                worker_gui.WorkerGui._write_embedded_dashboard(gui)
+            data = json.loads(expected.read_text(encoding="utf-8"))
+            self.assertEqual(set(data), {"pid", "package_path", "route", "verified", "actor_no", "events"})
+            self.assertEqual((data["route"], data["verified"], data["actor_no"]), ("lan", True, "8"))
+            self.assertEqual(data["events"], ["12:00:00 帳密同步完成"])
+            self.assertNotIn("fixture-private", expected.read_text(encoding="utf-8"))
+
     @staticmethod
     def _startup_installer_command(*args: str) -> list[str]:
         installer = Path("WinPython_公務電腦使用包/install_startup_shortcut.ps1").resolve()

@@ -57,6 +57,19 @@ NAS_TAILSCALE_URL = worker_routes.BUILTIN_NAS_TAILSCALE_URL
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\AmbulanceReturnBotWorkerGui"
 _SINGLE_INSTANCE_MUTEX_HANDLE: int | None = None
 FALSE_ENV_VALUES = {"0", "false", "no", "off"}
+EMBEDDED_ACTIVITY = (
+    ("[worker] credential sync saved:", "帳密同步完成"),
+    ("[worker] credential sync failed:", "帳密同步失敗"),
+    ("[worker] starting worker_id=", "救護 Worker 啟動"),
+    ("[worker] remote update active;", "開始背景更新"),
+    ("[consumables] synced id lookup saved", "耗材身分證字號已補齊"),
+    ("[consumables] synced id lookup skipped status=id_number_not_found", "案件查詢未找到耗材身分證字號"),
+)
+EMBEDDED_TASK_ACTIVITY = {
+    "consumables_saved": "耗材登打完成",
+    "consumables_failed": "耗材登打失敗",
+    "duty_work_log_failed": "勤務工作紀錄登打失敗",
+}
 WORKER_CHROME_PROFILE_PREFIXES = (
     WORKER_BROWSER_PROFILE_NAME,
     "chrome_profile",
@@ -363,11 +376,16 @@ def _manual_task_for_execution(
 class WorkerGui(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
+        self._embedded = worker_gui_embedded()
+        if self._embedded:
+            self.withdraw()
         self.title("SinpoSmart - 救災救護Worker")
         self.geometry("820x820")
         self.minsize(720, 720)
 
         self.log_queue: queue.Queue[str] = queue.Queue()
+        self._embedded_events: list[str] = []
+        self._embedded_dashboard: dict[str, object] | None = None
         self.log_path = Path(os.getenv("ARTIFACTS_DIR", "artifacts")) / "worker_gui.log"
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.worker_thread: threading.Thread | None = None
@@ -411,10 +429,11 @@ class WorkerGui(ctk.CTk):
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         self._refresh_credential_choices(apply_first_if_empty=True)
-        self.after(500, self.ensure_startup_tray_icon)
-        self.after(1200, self._refresh_startup_launcher)
+        if not self._embedded:
+            self.after(500, self.ensure_startup_tray_icon)
+            self.after(1500, self._auto_hide_after_startup)
+            self.after(1200, self._refresh_startup_launcher)
         self.after(250, self._drain_log)
-        self.after(1500, self._auto_hide_after_startup)
         self._schedule_worker_supervisor()
 
     def _configure_styles(self) -> None:
@@ -706,7 +725,10 @@ class WorkerGui(ctk.CTk):
             self._log(settings["detail"])
         self._apply_server_choice(choice, start_worker=True)
         try:
-            self._start_local_web_app()
+            if self.__dict__.get("_embedded", False):
+                self._start_local_web_app(open_browser=False)
+            else:
+                self._start_local_web_app()
         except Exception as exc:
             self.local_web_status.set("服務狀態：登打入口啟動失敗；Worker 繼續運作")
             self._log(f"登打入口啟動失敗：{exc}")
@@ -775,7 +797,8 @@ class WorkerGui(ctk.CTk):
         if self._local_web_status_matches(status):
             self.local_web_status.set("服務狀態：可使用")
             self._log(f"本機網頁已可使用：{self.local_web_url.get()}")
-            self._open_local_web_app()
+            if open_browser is not False:
+                self._open_local_web_app()
             return
         if self._local_web_status_same_package(status):
             stopped = terminate_package_local_web_processes()
@@ -805,7 +828,10 @@ class WorkerGui(ctk.CTk):
         )
         self._start_local_web_log_reader(self.local_web_process)
         self._log(f"本機網頁啟動中：{self.local_web_url.get()}")
-        if os.getenv("DESKTOP_WEB_OPEN_BROWSER", "true").strip().lower() not in {"0", "false", "no", "off"}:
+        if open_browser is True or (
+            open_browser is None
+            and os.getenv("DESKTOP_WEB_OPEN_BROWSER", "true").strip().lower() not in FALSE_ENV_VALUES
+        ):
             self.after(1200, self._open_local_web_app)
 
     def _start_local_web_log_reader(self, process: subprocess.Popen) -> None:
@@ -1845,12 +1871,40 @@ class WorkerGui(ctk.CTk):
     def _log(self, message: str) -> None:
         self.log_queue.put(message)
 
+    def _write_embedded_dashboard(self) -> None:
+        control = worker._WORKER_CONTROL_CLIENT
+        choice = control.choice if control else None
+        selected = self.saved_credentials.get(self.credential_choice.get())
+        actor = selected.actor_no if selected else ""
+        route = choice.route_name if choice and choice.route_name in {"lan", "tailscale"} else ""
+        payload = {
+            "pid": os.getpid(),
+            "package_path": str(Path(__file__).resolve().parent),
+            "route": route,
+            "verified": bool(choice and choice.identity_status == "verified"),
+            "actor_no": actor if actor in {"8", "19"} else "",
+            "events": list(self._embedded_events),
+        }
+        if payload != self._embedded_dashboard:
+            try:
+                worker_health.write_json_atomic(worker_health.state_root() / "worker_dashboard.json", payload)
+            except OSError:
+                return
+            self._embedded_dashboard = payload
+
     def _drain_log(self) -> None:
         while True:
             try:
                 raw_message = self.log_queue.get_nowait()
             except queue.Empty:
                 break
+            if self._embedded:
+                label = next((label for prefix, label in EMBEDDED_ACTIVITY if raw_message.startswith(prefix)), "")
+                if raw_message.startswith(("[worker] finished task ", "[worker] finished consumables ")):
+                    label = EMBEDDED_TASK_ACTIVITY.get(raw_message.rpartition(": ")[2], "")
+                if label:
+                    self._embedded_events.append(f"{time.strftime('%H:%M:%S')} {label}")
+                    self._embedded_events = self._embedded_events[-12:]
             message = format_gui_log_message(raw_message)
             if not message:
                 continue
@@ -1861,6 +1915,8 @@ class WorkerGui(ctk.CTk):
                     f.write(message + "\n")
             except Exception:
                 pass
+        if self._embedded:
+            self._write_embedded_dashboard()
         self.after(250, self._drain_log)
 
 
@@ -2361,9 +2417,17 @@ def show_single_instance_message() -> None:
     print("SinpoSmart ambulance worker is already running.", file=sys.stderr)
 
 
+def worker_gui_embedded() -> bool:
+    return (
+        os.getenv("WORKER_GUI_EMBEDDED", "").strip().lower() in {"true", "1"}
+        or Path(__file__).resolve().with_name(".sinposmart-bundled-worker").is_file()
+    )
+
+
 def main() -> None:
     if not acquire_single_instance_lock():
-        show_single_instance_message()
+        if not worker_gui_embedded():
+            show_single_instance_message()
         return
     app = WorkerGui()
     app.after(100, app._start_worker_with_default_server)
