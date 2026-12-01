@@ -425,6 +425,25 @@ class SavedRecordReadbackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "車輛／司機不符"):
             self.query_duty([dict(linked, status="1.新坡92:乙")], request=request)
 
+    def test_ems_fire_support_matches_address_without_dispatch_outcome_suffix(self):
+        request = self.request()
+        request.vehicle = "新坡95"
+        request.duty_item = "火警"
+        request.case_time = "2115"
+        request.case_address = "測試路1169巷43-1號"
+        stored = dict(
+            self.stored_duty_record(), item="火警", work_at="1150930 21:15",
+            description="119案件\n火災\n返隊時間:2026/09/30 21:44:11\n地點:測試路1169巷43-1號-未發現誤報\n出動人員:32人",
+            status="新坡95:甲\n支援火警",
+        )
+        disaster = dict(stored, record_id="456", status="1.新坡11司機:乙、新坡15司機:丙\n2.到場未發現異狀")
+        self.assertEqual([], self.query_duty([disaster], request=request))
+        self.assertEqual([stored], self.query_duty([disaster, stored], request=request))
+
+        different_number = dict(stored, description=stored["description"].replace("43-1號", "43-2號"))
+        with self.assertRaisesRegex(RuntimeError, "地點"):
+            self.query_duty([disaster, different_number], request=request)
+
     def test_duty_short_vehicle_needs_unique_unit_alias_and_driver(self):
         request, shorthand, _ = self.manual_pair()
         for change in [{"status": "95車*"}, {"unit": "觀音分隊"}]:

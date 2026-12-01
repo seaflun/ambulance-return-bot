@@ -1766,7 +1766,8 @@ def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) 
     if not date_time or len(locations) != 1:
         return None
     day = parse_case_date(date_time.group(1))
-    if day is None:
+    address = clean_case_address(locations[0])
+    if day is None or not address:
         return None
     labels = "|".join(re.escape(vehicle) for vehicle in sorted(expected_vehicles))
     assignments = set(re.findall(
@@ -1775,7 +1776,7 @@ def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) 
     ))
     if not assignments:
         return None
-    return day.strftime("%Y%m%d") + date_time.group(2) + date_time.group(3), re.sub(r"\s+", "", locations[0]), assignments
+    return day.strftime("%Y%m%d") + date_time.group(2) + date_time.group(3), address, assignments
 
 
 def _manual_work_log_matches_request(record: dict[str, str], request: AmbulanceReturnRequest) -> bool:
@@ -1905,11 +1906,12 @@ def _query_duty_work_logs(
     if request.service_type == "ems" and request.case_address and target_vehicles:
         expected_day = parse_case_date(request.case_date)
         expected_time = normalize_hhmm_local(request.case_time)
+        expected_address = clean_case_address(request.case_address)
         expected_assignments = {(entry.vehicle, entry.driver.strip()) for entry in request.effective_vehicle_entries()}
-        if (expected_day and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", expected_time)
+        if (expected_day and expected_address and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", expected_time)
                 and all(vehicle and name for vehicle, name in expected_assignments)):
             expected = (expected_day.strftime("%Y%m%d") + expected_time,
-                        re.sub(r"\s+", "", request.case_address), expected_assignments)
+                        expected_address, expected_assignments)
             matches = []
             for record in candidates:
                 if record["item"] != item:

@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.02.0226">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.02.0226') }}</p>
+          <h3>修正救護勤務紀錄的地址回查</h3>
+        </div>
+        <span class="update-card__versions">2026.12.02.0226</span>
+      </header>
+      <ul>
+        <li>回查會辨識接在地址後面的「未發現誤報」備註，保留實際門牌供核對。</li>
+        <li>同案救災與救護各有紀錄時，依出勤日期時間、地點、車輛和司機確認救護紀錄。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.01.1452">
       <header class="update-card__header">
         <div>

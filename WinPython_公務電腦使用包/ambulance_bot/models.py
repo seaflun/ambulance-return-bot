@@ -1330,6 +1330,7 @@ _CASE_ADDRESS_DASH_NOISE_PREFIXES = (
     "未送醫",
     "自行就醫",
     "取消",
+    "未發現誤報",
     "誤報",
     "長庚",
 )
