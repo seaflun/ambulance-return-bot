@@ -148,6 +148,32 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.01.1452">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.01.1452') }}</p>
+          <h3>依出勤資料核對既有救護勤務紀錄</h3>
+        </div>
+        <span class="update-card__versions">2026.12.01.1452</span>
+      </header>
+      <ul>
+        <li>以出勤日期時間、工作概述的地點、出勤車輛和司機辨識既有紀錄。</li>
+        <li>唯一吻合時回報已存在，多筆吻合或有衝突時保留待確認。</li>
+      </ul>
+    </article>
+    <article class="update-card" data-release-version="2026.12.01.1429">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.01.1429') }}</p>
+          <h3>NAS 救災救護任務限值班台領取</h3>
+        </div>
+        <span class="update-card__versions">2026.12.01.1429</span>
+      </header>
+      <ul>
+        <li>正式 NAS 的自動取單與手動領取都以指定的值班台 Worker 為主。</li>
+        <li>其他 Worker 請求取單時，任務保留在佇列，等值班台接手。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.01.0030">
       <header class="update-card__header">
         <div>

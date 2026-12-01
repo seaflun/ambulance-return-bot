@@ -596,7 +596,8 @@ class WorkerTests(unittest.TestCase):
         response = mock.MagicMock()
         response.__enter__.return_value.read.return_value = json.dumps(response_payload).encode("utf-8")
 
-        with mock.patch.object(worker_module._WORKER_API_OPENER, "open", return_value=response) as urlopen:
+        with mock.patch.object(worker_module._WORKER_API_OPENER, "open", return_value=response) as urlopen, \
+                mock.patch.object(worker_module, "current_package_version", return_value="2026.12.01.0030"):
             task = worker_module.claim_task("http://nas", "task-manual", "worker-a")
 
         self.assertIsNotNone(task)
@@ -604,7 +605,9 @@ class WorkerTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertTrue(request.full_url.endswith("/worker/tasks/task-manual/claim"))
-        self.assertEqual(json.loads(request.data.decode("utf-8")), {"worker_id": "worker-a"})
+        self.assertEqual(json.loads(request.data.decode("utf-8")), {
+            "worker_id": "worker-a", "package_version": "2026.12.01.0030",
+        })
         self.assertEqual(worker_module._task_claim_context("task-manual")["claim_id"], "claim-manual")
         self.assertEqual(task["_worker_payload"]["worker_queue"]["claim_id"], "claim-manual")
 
@@ -3534,8 +3537,12 @@ class WorkerTests(unittest.TestCase):
             "task": {"task_id": "claimed-task", "created_at": "2026-07-13T08:00:00"},
             "worker_queue": {"claim_id": "claim-2", "worker_id": "PC-01", "run_site_key": "disinfection"},
         }
-        with mock.patch.object(worker_module, "request_json", return_value=response):
+        with mock.patch.object(worker_module, "request_json", return_value=response) as request_json, \
+                mock.patch.object(worker_module, "current_package_version", return_value="2026.12.01.0030"):
             task = worker_module.fetch_next_task("http://nas", "PC-01")
+        request_json.assert_called_once_with(
+            "http://nas/worker/next-task?worker_id=PC-01&package_version=2026.12.01.0030",
+        )
         self.assertIsNotNone(task)
         self.assertEqual(task["_worker_queue"]["run_site_key"], "disinfection")
 

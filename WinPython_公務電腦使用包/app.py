@@ -270,6 +270,8 @@ TASK_FORM_COMPLETED_HISTORY_HOURS = 48
 TASK_FORM_RECENT_TASK_LIMIT = 5
 TASK_FORM_RECENT_TASK_SCAN_LIMIT = 500
 WORKER_HEARTBEAT_ONLINE_SECONDS = 45
+# First public Worker release that consumes the NAS folder confirmation for its claim.
+NAS_RECORD_FOLDERS_MIN_WORKER_VERSION = "2026.11.30.2032"
 WORKER_HEARTBEAT_STATES = frozenset({"starting", "idle", "busy", "update_handoff", "recovering", "stopping"})
 WORKER_ROUTE_IDENTITY_STATUSES = frozenset({"verified", "unverified"})
 PUBLIC_PC_LEGACY_RECONCILE_LIMIT = 500
@@ -1322,11 +1324,17 @@ def abort_task(task_id: str):
 
 @app.get("/status")
 def status():
+    primary_worker_id = nas_task_dispatch_primary_worker()
     return jsonify(
         {
             "ok": True,
             "status": runner.latest_status_text(),
             "version": package_version(),
+            "task_dispatch": {
+                "mode": "compatible_workers" if primary_worker_id is None else
+                        "primary_only" if primary_worker_id else "blocked",
+                "primary_worker_id": primary_worker_id or "",
+            },
             "host": request.host,
             "desktop_fast_mode": os.getenv("DESKTOP_FAST_MODE", "auto"),
             "effective_mode": effective_task_execution_mode(),
@@ -2376,11 +2384,54 @@ def worker_control():
     return jsonify(response)
 
 
+def nas_task_dispatch_primary_worker() -> str | None:
+    """Read the NAS's optional non-secret dispatch setting; invalid settings block claims."""
+    if not nas_record_folders_enabled():
+        return None
+    path = artifacts_dir / "settings" / "worker_task_dispatch.json"
+    try:
+        policy = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return ""
+    worker_id = policy.get("primary_worker_id") if isinstance(policy, dict) else None
+    return worker_id.strip() if isinstance(worker_id, str) and len(worker_id) <= 128 else ""
+
+
+def worker_task_claim_error(worker_id: str, reported_version: object) -> str:
+    if not nas_record_folders_enabled():
+        return ""
+    primary_worker = nas_task_dispatch_primary_worker()
+    if primary_worker is not None and (not primary_worker or primary_worker != worker_id):
+        return "worker_not_primary"
+    if reported_version is None:
+        # Already installed compatible Workers only send their version in the control heartbeat.
+        with _public_pc_report_lock:
+            heartbeat = _read_worker_heartbeats_unlocked().get(worker_id, {})
+        try:
+            received_at = datetime.fromisoformat(str(heartbeat.get("received_at") or ""))
+            age = (datetime.now(received_at.tzinfo) - received_at).total_seconds()
+        except ValueError:
+            return "worker_update_required"
+        if not 0 <= age <= WORKER_HEARTBEAT_ONLINE_SECONDS:
+            return "worker_update_required"
+        reported_version = heartbeat.get("package_version")
+    compatible = (
+        isinstance(reported_version, str)
+        and re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}", reported_version) is not None
+        and reported_version >= NAS_RECORD_FOLDERS_MIN_WORKER_VERSION
+    )
+    return "" if compatible else "worker_update_required"
+
+
 @app.get("/worker/next-task")
 def worker_next_task():
     if not worker_authorized():
         abort(403)
     worker_id = str(request.args.get("worker_id") or "public-duty-pc").strip()
+    if worker_task_claim_error(worker_id, request.args.get("package_version")):
+        return jsonify({"ok": True, "task": None})
     payload = store.claim_next_for_worker(worker_id)
     if payload is None:
         return jsonify({"ok": True, "task": None})
@@ -2419,6 +2470,16 @@ def worker_claim_task(task_id: str):
     worker_id = str(data.get("worker_id") or "").strip()
     if not worker_id:
         return jsonify({"ok": False, "error": "worker_id_required"}), 400
+    error = worker_task_claim_error(worker_id, data.get("package_version"))
+    if error:
+        detail = ("NAS 目前只允許指定的值班台 Worker 領取任務。"
+                  if error == "worker_not_primary" else
+                  f"請確認救護 Worker 已啟動且使用 {NAS_RECORD_FOLDERS_MIN_WORKER_VERSION} 或更新版本，再重新領取任務。")
+        return jsonify({
+            "ok": False,
+            "error": error,
+            "detail": detail,
+        }), 409
     try:
         payload = store.claim_task_for_worker(task_id, worker_id)
     except WorkerClaimConflictError as exc:

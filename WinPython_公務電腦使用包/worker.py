@@ -1396,7 +1396,8 @@ def maybe_run_daily_vehicle_mileage_sync(
 
 
 def fetch_next_task(server_url: str, worker_id: str) -> dict[str, object] | None:
-    url = f"{server_url}/worker/next-task?worker_id={urllib.parse.quote(worker_id)}"
+    query = urllib.parse.urlencode({"worker_id": worker_id, "package_version": current_package_version()})
+    url = f"{server_url}/worker/next-task?{query}"
     data = request_json(url)
     task = data.get("task") if data.get("ok") else None
     if not isinstance(task, dict):
@@ -1427,7 +1428,10 @@ def _nas_record_folders_confirmed(queue_state: object) -> bool:
 
 
 def claim_task(server_url: str, task_id: str, worker_id: str) -> dict[str, object] | None:
-    body = json.dumps({"worker_id": str(worker_id or "").strip()}, ensure_ascii=False).encode("utf-8")
+    body = json.dumps({
+        "worker_id": str(worker_id or "").strip(),
+        "package_version": current_package_version(),
+    }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         f"{str(server_url).rstrip('/')}/worker/tasks/{urllib.parse.quote(str(task_id), safe='')}/claim",
         data=body,

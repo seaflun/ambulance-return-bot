@@ -4,7 +4,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -226,6 +226,10 @@ class QueuedRecordFolderTests(unittest.TestCase):
             self.assertEqual(302, response.status_code)
             self.assertTrue((root / "records/2026/10月/10192127-95/車").is_dir())
             self.assertEqual(403, fixture.client.get("/worker/next-task", base_url=worker_host).status_code)
+            with app_module._public_pc_report_lock:
+                app_module._upsert_worker_heartbeat_unlocked({
+                    "worker_id": "isolated", "package_version": "2026.12.01.0030",
+                }, datetime.now())
             response = fixture.client.get(
                 "/worker/next-task?worker_id=isolated", base_url=worker_host,
                 headers={"X-Worker-Token": "fixture-worker"},
@@ -234,6 +238,91 @@ class QueuedRecordFolderTests(unittest.TestCase):
         queue = response.json["payload"]["worker_queue"]
         self.assertEqual(("claimed", "nas"), (queue["status"], queue["record_folders_source"]))
         self.assertEqual(queue["claim_id"], queue["record_folders_claim_id"])
+
+    def test_nas_leaves_task_queued_when_legacy_or_unidentified_workers_request_it(self):
+        fixture = web_fixtures.WebAppTests(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        root = Path(fixture.tmp.name)
+        store = JsonTaskStore(root / "ready-tasks", prepare_worker_folders=app_module.prepare_nas_worker_folders)
+        request = self.request()
+        headers = {"X-Worker-Token": "fixture-worker"}
+        claim_url = f"/worker/tasks/{request.task_id}/claim"
+        with self.nas_environment(root), mock.patch.object(app_module, "store", store), mock.patch.dict(
+            os.environ, {"WORKER_TOKEN": "fixture-worker"},
+        ):
+            store.create(request)
+            store.queue_for_worker(request.task_id)
+            queued = store.path_for(request.task_id).read_bytes()
+            with app_module._public_pc_report_lock:
+                app_module._upsert_worker_heartbeat_unlocked({
+                    "worker_id": "backup", "package_version": "2026.11.30.1332",
+                }, datetime.now())
+                app_module._upsert_worker_heartbeat_unlocked({
+                    "worker_id": "stale", "package_version": "2026.12.01.0030",
+                }, datetime.now() - timedelta(minutes=2))
+            for worker_id in ("backup", "unknown", "stale"):
+                with self.subTest(worker_id=worker_id):
+                    response = fixture.client.get(f"/worker/next-task?worker_id={worker_id}", headers=headers)
+                    self.assertEqual({"ok": True, "task": None}, response.json)
+                    response = fixture.client.post(claim_url, headers=headers, json={"worker_id": worker_id})
+                    self.assertEqual(409, response.status_code)
+                    self.assertEqual("worker_update_required", response.json["error"])
+                    self.assertEqual(queued, store.path_for(request.task_id).read_bytes())
+            next_task = fixture.client.get(
+                "/worker/next-task?worker_id=new-worker&package_version=2026.11.30.2032", headers=headers,
+            )
+            self.assertEqual(200, next_task.status_code)
+            first_claim = next_task.json["payload"]["worker_queue"]["claim_id"]
+            response = fixture.client.post(claim_url, headers=headers, json={
+                "worker_id": "new-worker", "package_version": "2026.11.30.2032",
+            })
+            self.assertEqual(200, response.status_code)
+            queue = response.json["worker_queue"]
+            self.assertEqual("new-worker", queue["worker_id"])
+            self.assertEqual("1", queue["claim_attempt"])
+            self.assertEqual(first_claim, queue["claim_id"])
+            self.assertEqual(queue["claim_id"], queue["record_folders_claim_id"])
+
+    def test_nas_primary_policy_blocks_even_an_updated_backup_before_claim(self):
+        fixture = web_fixtures.WebAppTests(methodName="runTest")
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        root = Path(fixture.tmp.name)
+        store = JsonTaskStore(root / "primary-tasks", prepare_worker_folders=app_module.prepare_nas_worker_folders)
+        request = self.request()
+        headers = {"X-Worker-Token": "fixture-worker"}
+        version = "2026.12.01.0030"
+        with self.nas_environment(root), mock.patch.object(app_module, "store", store), mock.patch.dict(
+            os.environ, {"WORKER_TOKEN": "fixture-worker"},
+        ):
+            settings = app_module.artifacts_dir / "settings"
+            settings.mkdir(parents=True, exist_ok=True)
+            policy = settings / "worker_task_dispatch.json"
+            policy.write_text('{"primary_worker_id":"primary"}', encoding="utf-8")
+            self.assertEqual({"mode": "primary_only", "primary_worker_id": "primary"},
+                             fixture.client.get("/status").json["task_dispatch"])
+            store.create(request)
+            store.queue_for_worker(request.task_id)
+            original = store.path_for(request.task_id).read_bytes()
+            claim_url = f"/worker/tasks/{request.task_id}/claim"
+            blocked = fixture.client.get(f"/worker/next-task?worker_id=backup&package_version={version}", headers=headers)
+            self.assertEqual({"ok": True, "task": None}, blocked.json)
+            direct = fixture.client.post(claim_url, headers=headers, json={
+                "worker_id": "backup", "package_version": version,
+            })
+            self.assertEqual(409, direct.status_code)
+            self.assertEqual("worker_not_primary", direct.json["error"])
+            policy.write_text("{}", encoding="utf-8")
+            self.assertEqual("blocked", fixture.client.get("/status").json["task_dispatch"]["mode"])
+            malformed = fixture.client.get(f"/worker/next-task?worker_id=primary&package_version={version}", headers=headers)
+            self.assertIsNone(malformed.json["task"])
+            self.assertEqual(original, store.path_for(request.task_id).read_bytes())
+            policy.write_text('{"primary_worker_id":"primary"}', encoding="utf-8")
+            allowed = fixture.client.get(f"/worker/next-task?worker_id=primary&package_version={version}", headers=headers)
+            queue = allowed.json["payload"]["worker_queue"]
+            self.assertEqual("primary", queue["worker_id"])
+            self.assertEqual("1", queue["claim_attempt"])
 
     def test_due_ems_and_manual_disaster_are_prepared_before_claim(self):
         for service, dispatch in (("ems", "scheduled"), ("disaster", "manual")):

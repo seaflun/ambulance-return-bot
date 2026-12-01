@@ -54,7 +54,7 @@ from .duty_credentials import (
 )
 from .failure_evidence import augment_failure_detail, bounded_evidence_driver_commands, capture_failure_artifacts, compact_failure_text, is_browser_session_recovery_error
 from .mileage_address import disaster_mileage_addresses_match
-from .models import DEFAULT_DISINFECTION_ITEMS, AmbulanceReturnRequest, clean_case_address, vehicle_ppe_names
+from .models import DEFAULT_DISINFECTION_ITEMS, AmbulanceReturnRequest, clean_case_address, parse_case_date, vehicle_ppe_names
 from .profile_paths import cleanup_runtime_profiles_for_startup_failure, cleanup_stale_runtime_profiles, runtime_profile_dir, runtime_profile_root
 from .task_cancellation import TaskCancellationError
 from .update_safety import ManualUpdateRequiredError, manual_update_reason
@@ -1757,6 +1757,27 @@ def _work_log_vehicle_labels(status: str, known_vehicles: set[str], unit: str = 
     return vehicles
 
 
+def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) -> tuple[str, str, set[tuple[str, str]]] | None:
+    date_time = re.fullmatch(
+        r"(\d{7}|\d{4}[/\-]\d{2}[/\-]\d{2})[ \t]+([01][0-9]|2[0-3]):([0-5][0-9])(?::[0-5][0-9])?",
+        record["work_at"],
+    )
+    locations = re.findall(r"(?m)^[ \t]*地點[ \t]*[:：][ \t]*([^\n]+)", record["description"])
+    if not date_time or len(locations) != 1:
+        return None
+    day = parse_case_date(date_time.group(1))
+    if day is None:
+        return None
+    labels = "|".join(re.escape(vehicle) for vehicle in sorted(expected_vehicles))
+    assignments = set(re.findall(
+        rf"(?:^|[\s、,，])(?:\d+\.\s*)?({labels})(?:車)?(?:司機)?\s*[:：/＊*]\s*([^\s:：/＊*、,，]+)",
+        record["status"],
+    ))
+    if not assignments:
+        return None
+    return day.strftime("%Y%m%d") + date_time.group(2) + date_time.group(3), re.sub(r"\s+", "", locations[0]), assignments
+
+
 def _manual_work_log_matches_request(record: dict[str, str], request: AmbulanceReturnRequest) -> bool:
     # An unlinked manual EMS entry needs independent case and crew evidence.
     if request.service_type != "ems" or len(request.effective_vehicle_entries()) != 1:
@@ -1866,7 +1887,7 @@ def _query_duty_work_logs(
     item = request.duty_item or ("火警" if request.service_type == "disaster" else "救護")
     target_vehicles = {entry.vehicle for entry in request.effective_vehicle_entries() if entry.vehicle}
     known_vehicles = set(vehicle_ppe_names()) | target_vehicles
-    records = []
+    candidates = []
     for action in payload.get("rows", []):
         match = re.fullmatch(r"\s*Submit_SetSelectedRowData\(frm,'wap119\.RPS04060U','(.*)'\);?\s*", str(action), re.S)
         if not match:
@@ -1878,6 +1899,35 @@ def _query_duty_work_logs(
             continue
         record = dict(zip(("record_id", "case_id", "work_at", "department", "unit", "item",
                            "reason", "description", "status", "personnel"), map(_work_log_text, fields[:10])))
+        candidates.append(record)
+
+    comparable = set()
+    if request.service_type == "ems" and request.case_address and target_vehicles:
+        expected_day = parse_case_date(request.case_date)
+        expected_time = normalize_hhmm_local(request.case_time)
+        expected_assignments = {(entry.vehicle, entry.driver.strip()) for entry in request.effective_vehicle_entries()}
+        if (expected_day and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", expected_time)
+                and all(vehicle and name for vehicle, name in expected_assignments)):
+            expected = (expected_day.strftime("%Y%m%d") + expected_time,
+                        re.sub(r"\s+", "", request.case_address), expected_assignments)
+            matches = []
+            for record in candidates:
+                if record["item"] != item:
+                    continue
+                identity = _ems_work_log_identity(record, target_vehicles)
+                if identity is not None:
+                    comparable.add(record["record_id"])
+                    if identity == expected:
+                        matches.append(record)
+            if matches:
+                return matches
+
+    records = []
+    for record in candidates:
+        if record["record_id"] in comparable:
+            if record["case_id"]:
+                raise RuntimeError("同案件已有工作紀錄，但出勤日期時間、地點或車輛／司機不符；請人工核對")
+            continue
         if not record["case_id"]:
             if record["item"] == item and _manual_work_log_matches_request(record, request):
                 records.append(record)
@@ -1930,7 +1980,7 @@ def _verify_saved_duty_work_log(
         if not expected or any(saved.get(key) != value for key, value in expected.items()):
             raise RuntimeError("回查的勤務內容與儲存前表單不一致")
         return
-    # Existing manual records only need an identifiable same-case/item/vehicle row.
+    # Existing records use the query's identity evidence, without requiring identical form content.
     # Content equality is required solely after this run actually saves a form.
 
 

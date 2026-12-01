@@ -402,6 +402,29 @@ class SavedRecordReadbackTests(unittest.TestCase):
              self.assertRaises(RuntimeError):
             runtime._verify_saved_duty_work_log(Mock(), request)
 
+    def test_ems_existing_work_log_matches_dispatch_place_and_vehicle_driver(self):
+        request = self.request()
+        request.case_time = "1147"
+        request.case_address = "測試路1199號"
+        request.personnel = ["甲", "乙", "丙", "丁"]
+        stored = dict(self.stored_duty_record(), case_id="", work_at="1150930 11:47",
+                      description="119案件\n緊急救護\n返隊時間:2026/09/30 12:48:19\n地點：測試路1199號",
+                      status="1.新坡92：甲 2.女1名", personnel="甲,乙")
+        self.assertEqual([stored], self.query_duty([stored], request=request))
+        linked = dict(stored, case_id=request.case_id)
+        unclear_neighbor = dict(linked, record_id="456", status="車輛資料缺漏", work_at="1150930 11:48")
+        self.assertEqual([linked], self.query_duty([unclear_neighbor, linked], request=request))
+        self.assertEqual(2, len(self.query_duty([stored, dict(stored, record_id="789")], request=request)))
+        for change in (
+            {"work_at": "1150930 11:48"}, {"work_at": "1151001 11:47"},
+            {"description": "地點:測試路119號"}, {"status": "1.新坡95:甲"},
+            {"status": "1.新坡92:乙"},
+        ):
+            with self.subTest(change=change):
+                self.assertEqual([], self.query_duty([dict(stored, **change)], request=request))
+        with self.assertRaisesRegex(RuntimeError, "車輛／司機不符"):
+            self.query_duty([dict(linked, status="1.新坡92:乙")], request=request)
+
     def test_duty_short_vehicle_needs_unique_unit_alias_and_driver(self):
         request, shorthand, _ = self.manual_pair()
         for change in [{"status": "95車*"}, {"unit": "觀音分隊"}]:
