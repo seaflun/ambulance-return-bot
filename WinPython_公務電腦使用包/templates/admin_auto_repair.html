@@ -1,0 +1,44 @@
+{% extends "sinposmart_base.html" %}
+{% block page_title %}SinpoSmart - AI 修復{% endblock %}
+{% block eyebrow %}救災救護任務管理{% endblock %}
+{% block page_heading %}AI 修復{% endblock %}
+{% block header_actions %}
+  <a class="button secondary header-navigation-button" href="{{ url_for('admin_public_pc') }}">救災救護後台</a>
+{% endblock %}
+{% block content %}
+  {% set labels = {
+    'queued': '等待領件', 'running': '處理中', 'failed': '失敗', 'stopped': '已停止',
+    'pending_approval': '待核准', 'approved': '已核准', 'rejected': '已拒絕'
+  } %}
+  {% set stages = {'reproducing': '重現', 'repairing': '修正', 'testing': '測試', 'reviewing': '審查'} %}
+  <section class="card">
+    <p>合成測試環境 · Repair Worker {{ '在線' if worker_online else '離線' }}</p>
+    {% for job in jobs %}
+    <article>
+      <h2>{{ job.site_name }} · {{ labels.get(job.status, job.status) }}</h2>
+      <p>{{ job.version }} · {{ stages.get(job.stage, '等待') }} · 第 {{ job.attempt }} 次 · {{ job.elapsed_seconds }} 秒</p>
+      <p>{{ job.scenario }}未就緒 · 任務 {{ job.id }} · Token {{ job.tokens if job.tokens is not none else '未知' }}</p>
+      {% if job.outcome %}<p>{{ job.outcome }}</p>{% endif %}
+      {% if job.candidate %}
+      <p>候選差異 SHA-256 <code>{{ job.candidate }}</code></p>
+      <ul>{% for name, result in job.tests.items() %}<li>{{ name }} {{ result }}</li>{% endfor %}</ul>
+      <details><summary>Git Diff</summary><pre>{{ job.diff }}</pre></details>
+      {% endif %}
+      {% if job.status in ('pending_approval', 'queued', 'running') %}
+      <form method="post" action="{{ url_for('auto_repair.dashboard_decision', job_id=job.id) }}">
+        <input type="hidden" name="csrf" value="{{ job.csrf }}">
+        <input type="hidden" name="candidate" value="{{ job.candidate or '' }}">
+        {% if job.status == 'pending_approval' %}
+        <button type="submit" name="action" value="approve">核准此合成候選</button>
+        <button type="submit" name="action" value="reject">拒絕</button>
+        {% else %}
+        <button type="submit" name="action" value="stop">停止</button>
+        {% endif %}
+      </form>
+      {% endif %}
+    </article>
+    {% else %}
+    <p>目前沒有修復任務。</p>
+    {% endfor %}
+  </section>
+{% endblock %}

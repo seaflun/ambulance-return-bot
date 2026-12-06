@@ -247,6 +247,64 @@ h1 {
   gap: var(--card-gap);
 }
 
+.duty-desk-status {
+  margin-bottom: var(--card-gap);
+  padding: 14px 18px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+}
+
+.duty-desk-status__heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.duty-desk-status h2 {
+  margin: 0;
+  font-size: var(--type-subsection);
+}
+
+.duty-desk-status p {
+  margin: 8px 0 0;
+  color: var(--secondary-label);
+}
+
+.duty-desk-status__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: var(--brand);
+  background: var(--brand-soft);
+  font-size: var(--type-small);
+  font-weight: var(--weight-control);
+}
+
+.duty-desk-status__badge::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
+.duty-desk-status[data-worker-state="offline"] .duty-desk-status__badge {
+  color: #a81a26;
+  background: var(--disaster-soft);
+}
+
+.task-entry-page .choice-card[aria-disabled="true"] {
+  opacity: .68;
+  cursor: not-allowed;
+  border-color: var(--separator);
+  box-shadow: var(--shadow-card);
+  transform: none;
+}
+
 .choice-card {
   position: relative;
   display: grid;

@@ -12,6 +12,7 @@ import math
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -30,6 +31,7 @@ from dotenv import load_dotenv
 from flask import Flask, abort, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_from_directory, url_for
 
 from ambulance_bot.adapters import SITE_DEFINITIONS, SiteAutomationResult
+from ambulance_bot import auto_repair
 from ambulance_bot.browser_case_selection import BrowserCaseSelectionStore
 from ambulance_bot.failure_evidence import collect_task_failure_evidence, store_task_failure_evidence
 from ambulance_bot.worker_http import create_worker_api_opener
@@ -234,6 +236,9 @@ app = Flask(__name__)
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 _NAS_API_OPENER = create_worker_api_opener()
 artifacts_dir = Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
+app.register_blueprint(auto_repair.create_blueprint(
+    lambda: auto_repair.store_at(artifacts_dir), lambda: remote_update_admin_token(),
+))
 store = JsonTaskStore(artifacts_dir / "tasks", prepare_worker_folders=prepare_nas_worker_folders)
 runner = TaskRunner(artifacts_dir, store=store)
 desktop_runner = DesktopFastRunner(artifacts_dir, store=store)
@@ -270,6 +275,7 @@ TASK_FORM_COMPLETED_HISTORY_HOURS = 48
 TASK_FORM_RECENT_TASK_LIMIT = 5
 TASK_FORM_RECENT_TASK_SCAN_LIMIT = 500
 WORKER_HEARTBEAT_ONLINE_SECONDS = 45
+TASK_ENTRY_DUTY_WORKER_ID = "sinposmart-duty-desk"
 # First public Worker release that consumes the NAS folder confirmation for its claim.
 NAS_RECORD_FOLDERS_MIN_WORKER_VERSION = "2026.11.30.2032"
 WORKER_HEARTBEAT_STATES = frozenset({"starting", "idle", "busy", "update_handoff", "recovering", "stopping"})
@@ -517,6 +523,16 @@ def restrict_task_entry_console():
     return None
 
 
+@app.before_request
+def require_duty_desk_for_task_entry():
+    if (request.endpoint not in {"new_task", "disaster_task", "create_task", "create_disaster_task"}
+            or task_entry_duty_desk_online() is not False):
+        return None
+    response = redirect(url_for("task_entry"), code=303)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.after_request
 def compress_admin_html(response):
     if (request.endpoint not in {"admin_sinposmart", "admin_ems", "admin_disaster", "admin_public_pc"}
@@ -566,7 +582,11 @@ def system_updates():
 
 @app.get("/task-entry")
 def task_entry():
-    return render_template("task_entry.html")
+    desk_online = task_entry_duty_desk_online()
+    response = make_response(render_template("task_entry.html", desk_online=desk_online))
+    if desk_online is not None:
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/task-entry/health")
@@ -1903,6 +1923,7 @@ def render_admin_public_pc(*, locked_service: str = ""):
             "ems": "SinpoSmart - 救護後台",
         }.get(locked_service, "SinpoSmart - 救災救護Worker 後台"),
         version_info=worker_admin_version_info(reports),
+        auto_repair_enabled=auto_repair.enabled(),
         worker_health=worker_heartbeat_admin_view(reports),
         worker_health_enabled=worker_health_enabled,
         remote_update=remote_update_admin_view() if remote_update_enabled else {},
@@ -2409,12 +2430,7 @@ def worker_task_claim_error(worker_id: str, reported_version: object) -> str:
         # Already installed compatible Workers only send their version in the control heartbeat.
         with _public_pc_report_lock:
             heartbeat = _read_worker_heartbeats_unlocked().get(worker_id, {})
-        try:
-            received_at = datetime.fromisoformat(str(heartbeat.get("received_at") or ""))
-            age = (datetime.now(received_at.tzinfo) - received_at).total_seconds()
-        except ValueError:
-            return "worker_update_required"
-        if not 0 <= age <= WORKER_HEARTBEAT_ONLINE_SECONDS:
+        if not worker_heartbeat_is_fresh(heartbeat):
             return "worker_update_required"
         reported_version = heartbeat.get("package_version")
     compatible = (
@@ -2570,6 +2586,12 @@ def worker_task_status(task_id: str):
         return jsonify({"ok": False, "error": exc.code, "detail": exc.detail}), 409
     except (FileNotFoundError, KeyError):
         abort(404)
+    failure = auto_repair.projected_failure(payload, data)
+    if failure is not None:
+        try:
+            auto_repair.store_at(artifacts_dir).ingest(failure, data["package_version"])
+        except (OSError, sqlite3.Error):
+            return jsonify(ok=False, error="repair_storage_unavailable"), 503
     return jsonify({"ok": True, "duplicate": duplicate, "payload": payload})
 
 
@@ -3668,7 +3690,7 @@ def _read_worker_heartbeats_unlocked() -> dict[str, dict[str, object]]:
         return {}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return {}
     workers = payload.get("workers") if isinstance(payload, dict) else None
     if not isinstance(workers, Mapping):
@@ -3679,6 +3701,24 @@ def _read_worker_heartbeats_unlocked() -> dict[str, dict[str, object]]:
         if normalized_worker_id and isinstance(record, Mapping):
             heartbeats[normalized_worker_id] = dict(record)
     return heartbeats
+
+
+def worker_heartbeat_is_fresh(heartbeat: Mapping[str, object]) -> bool:
+    try:
+        received_at = datetime.fromisoformat(str(heartbeat.get("received_at") or ""))
+    except ValueError:
+        return False
+    age = (datetime.now(received_at.tzinfo) - received_at).total_seconds()
+    return 0 <= age <= WORKER_HEARTBEAT_ONLINE_SECONDS
+
+
+def task_entry_duty_desk_online() -> bool | None:
+    # NAS entry depends on the public-duty Worker. Local desktop entry has its own runner.
+    if not nas_record_folders_enabled():
+        return None
+    with _public_pc_report_lock:
+        heartbeat = _read_worker_heartbeats_unlocked().get(TASK_ENTRY_DUTY_WORKER_ID, {})
+    return heartbeat.get("state") in ("idle", "busy") and worker_heartbeat_is_fresh(heartbeat)
 
 
 def _upsert_worker_heartbeat_unlocked(data: Mapping[str, object], received_at: datetime) -> dict[str, object]:
@@ -9292,6 +9332,11 @@ def start_task_auto_start_scheduler() -> tuple[threading.Event, threading.Thread
                 run_due_task_auto_starts()
             except Exception as exc:
                 print(f"[task-auto-start] scan deferred error={type(exc).__name__}", flush=True)
+            if auto_repair.enabled():
+                try:
+                    auto_repair.store_at(artifacts_dir).snapshot()
+                except (OSError, sqlite3.Error):
+                    app.logger.warning("Auto Repair storage unavailable")
             current = time.monotonic()
             if current >= next_diagnostic_cleanup:
                 next_diagnostic_cleanup = current + 3600

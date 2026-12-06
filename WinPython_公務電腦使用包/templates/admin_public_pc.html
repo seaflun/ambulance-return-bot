@@ -10,7 +10,10 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='sinposmart-admin.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='admin-system-status.css') }}">
 {% endblock %}
-{% block header_actions %}<a class="button secondary header-navigation-button" href="/">返回首頁</a>{% endblock %}
+{% block header_actions %}
+  {% if auto_repair_enabled %}<a class="button secondary header-navigation-button" href="{{ url_for('auto_repair.dashboard') }}">AI 修復</a>{% endif %}
+  <a class="button secondary header-navigation-button" href="/">返回首頁</a>
+{% endblock %}
 
 <!doctype html>
 <html lang="zh-Hant">

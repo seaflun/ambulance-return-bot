@@ -10,26 +10,44 @@
 {% endblock %}
 
 {% block content %}
+  {% set entry_locked = desk_online is sameas false %}
+  {% set card_tag = "div" if entry_locked else "a" %}
+  {% if desk_online is not none %}
+  <section class="duty-desk-status" aria-labelledby="duty-desk-status-title"
+           data-worker-state="{{ 'online' if desk_online else 'offline' }}">
+    <div class="duty-desk-status__heading">
+      <h2 id="duty-desk-status-title">公務電腦狀態</h2>
+      <span class="duty-desk-status__badge">{{ "在線" if desk_online else "離線" }}</span>
+    </div>
+    {% if entry_locked %}
+    <p>請值班人員開啟 SinpoSmart 值班台，等救護 Worker 上線後重新整理本頁。</p>
+    {% endif %}
+  </section>
+  {% endif %}
   <div class="page-intro">
     <h2 class="page-intro__title">請選擇勤務類型</h2>
     <p class="page-intro__description">進入對應的登打流程，建立本次勤務紀錄。</p>
   </div>
   <nav class="choice-grid" aria-label="登打類型">
-    <a class="choice-card portal-card choice-card--disaster" href="/app/disaster" aria-labelledby="disaster-entry-title">
+    <{{ card_tag }} class="choice-card portal-card choice-card--disaster"
+       {% if entry_locked %}role="link" aria-disabled="true"{% else %}href="{{ url_for('disaster_task') }}"{% endif %}
+       aria-labelledby="disaster-entry-title">
       <span class="choice-card__icon" aria-hidden="true">救災</span>
       <span class="choice-card__content">
         <strong class="choice-card__title" id="disaster-entry-title">救災登打</strong>
         <span class="choice-card__description">工作紀錄、車輛里程、加油紀錄、NAS 資料夾建立</span>
       </span>
-      <span class="choice-card__chevron" aria-hidden="true">›</span>
-    </a>
-    <a class="choice-card portal-card choice-card--ems" href="/app" aria-labelledby="ems-entry-title">
+      {% if not entry_locked %}<span class="choice-card__chevron" aria-hidden="true">›</span>{% endif %}
+    </{{ card_tag }}>
+    <{{ card_tag }} class="choice-card portal-card choice-card--ems"
+       {% if entry_locked %}role="link" aria-disabled="true"{% else %}href="{{ url_for('new_task') }}"{% endif %}
+       aria-labelledby="ems-entry-title">
       <span class="choice-card__icon" aria-hidden="true">救護</span>
       <span class="choice-card__content">
         <strong class="choice-card__title" id="ems-entry-title">救護登打</strong>
         <span class="choice-card__description">工作紀錄、車輛里程、加油紀錄、消毒記錄、救護耗材、民力系統、NAS 資料夾建立</span>
       </span>
-      <span class="choice-card__chevron" aria-hidden="true">›</span>
-    </a>
+      {% if not entry_locked %}<span class="choice-card__chevron" aria-hidden="true">›</span>{% endif %}
+    </{{ card_tag }}>
   </nav>
 {% endblock %}

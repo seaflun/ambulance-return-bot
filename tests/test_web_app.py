@@ -2317,6 +2317,62 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
         self.assertEqual(2, body.count('class="choice-card portal-card'))
 
+    @mock.patch.dict(os.environ, {"NAS_RECORD_FOLDERS_ENABLED": "true", "TASK_ENTRY_PORT": "8091"})
+    def test_nas_task_entry_blocks_forms_until_the_duty_desk_is_online(self):
+        nas = "http://10.18.65.30:8091"
+        backup = {"worker_id": "backup-duty-desk", "state": "idle"}
+        primary = {"worker_id": "sinposmart-duty-desk", "state": "busy"}
+        with app_module._public_pc_report_lock:
+            app_module._upsert_worker_heartbeat_unlocked(backup, datetime.now())
+            app_module._upsert_worker_heartbeat_unlocked(
+                primary, datetime.now(timezone.utc) - timedelta(seconds=46)
+            )
+
+        landing = self.client.get("/task-entry", base_url=nas)
+        body = landing.get_data(as_text=True)
+        self.assertEqual(200, landing.status_code)
+        self.assertEqual("no-store", landing.headers["Cache-Control"])
+        self.assertLess(body.index("公務電腦狀態"), body.index("請選擇勤務類型"))
+        self.assertIn('data-worker-state="offline"', body)
+        self.assertIn("請值班人員開啟 SinpoSmart 值班台", body)
+        self.assertEqual(2, body.count('aria-disabled="true"'))
+        self.assertNotIn('href="/app"', body)
+        self.assertNotIn('href="/app/disaster"', body)
+
+        for origin in (nas, "http://10.18.65.30:8080", "http://localhost:8080"):
+            for method, path in (("GET", "/app"), ("GET", "/app/disaster"),
+                                 ("POST", "/tasks"), ("POST", "/tasks/disaster")):
+                with self.subTest(origin=origin, method=method, path=path):
+                    blocked = self.client.open(path, base_url=origin, method=method)
+                    self.assertEqual(303, blocked.status_code)
+                    self.assertEqual("/task-entry", blocked.headers["Location"])
+
+        with app_module._public_pc_report_lock:
+            app_module._upsert_worker_heartbeat_unlocked(primary, datetime.now(timezone.utc))
+
+        body = self.client.get("/task-entry", base_url=nas).get_data(as_text=True)
+        self.assertIn('data-worker-state="online"', body)
+        self.assertNotIn("請值班人員開啟 SinpoSmart 值班台", body)
+        self.assertNotIn('aria-disabled="true"', body)
+        self.assertIn('href="/app"', body)
+        self.assertIn('href="/app/disaster"', body)
+        for path in ("/app", "/app/disaster"):
+            self.assertEqual(200, self.client.get(path, base_url=nas).status_code)
+
+    @mock.patch.dict(os.environ, {"NAS_RECORD_FOLDERS_ENABLED": "true", "TASK_ENTRY_PORT": "8091"})
+    def test_nas_task_entry_refuses_missing_or_stopping_duty_desk(self):
+        nas = "http://10.18.65.30:8091"
+        stopping = {"worker_id": "sinposmart-duty-desk", "state": "stopping"}
+        self.assertIn('data-worker-state="offline"', self.client.get("/task-entry", base_url=nas).get_data(as_text=True))
+        with app_module._public_pc_report_lock:
+            app_module._upsert_worker_heartbeat_unlocked(stopping, datetime.now())
+        self.assertEqual(303, self.client.get("/app", base_url=nas).status_code)
+        app_module.worker_heartbeat_file().write_bytes(bytes([255]))
+        self.assertEqual(303, self.client.get("/app/disaster", base_url=nas).status_code)
+        self.assertEqual({"ok": True, "mode": "task_entry"}, self.client.get(
+            "/task-entry/health", base_url=nas,
+        ).get_json())
+
     def test_shared_ui_stylesheet_supports_touch_and_accessibility_states(self):
         response = self.client.get("/static/sinposmart-ui.css")
         try:

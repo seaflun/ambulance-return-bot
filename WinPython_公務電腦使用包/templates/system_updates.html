@@ -148,6 +148,21 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.07.0007">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.07.0007') }}</p>
+          <h3>新增 Auto Repair 合成驗收流程</h3>
+        </div>
+        <span class="update-card__versions">2026.12.07.0007</span>
+      </header>
+      <ul>
+        <li>救災救護任務中心加入合成異常的修復佇列，提供去重、超時處理、進度與候選審核。</li>
+        <li>Windows Repair Worker 在隔離環境修正合成案例，候選須通過固定測試與獨立唯讀審查。</li>
+        <li>AI 修復頁與派工端點由合成測試模式啟用，涵蓋救災救護六站的驗收。</li>
+        <li>NAS 登打入口依值班台 Worker 的即時心跳開放，離線時暫停新單。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.02.0226">
       <header class="update-card__header">
         <div>
