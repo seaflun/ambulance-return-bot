@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.07.1957">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.07.1957') }}</p>
+          <h3>勤務紀錄登出後自動恢復</h3>
+        </div>
+        <span class="update-card__versions">2026.12.07.1957</span>
+      </header>
+      <ul>
+        <li>勤務網站顯示已被登出且沒有 token 時，Worker 會重新開啟查詢頁，必要時重新登入，再查詢既有工作紀錄。</li>
+        <li>儲存後若遇到登出，Worker 會回查正式紀錄。無法確認時回報失敗，避免重複送出。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.07.0007">
       <header class="update-card__header">
         <div>

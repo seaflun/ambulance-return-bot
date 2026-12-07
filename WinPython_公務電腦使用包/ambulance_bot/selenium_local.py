@@ -1655,7 +1655,14 @@ def _prepare_duty_work_log_form(
     elif _save_duty_work_log_enabled():
         expected = _duty_work_log_snapshot(driver)
         _report_progress(progress, "儲存")
-        save_result = _click_duty_work_log_save(driver, cancel_check=cancel_check)
+        signed_out_after_save = False
+        try:
+            save_result = _click_duty_work_log_save(driver, cancel_check=cancel_check)
+        except UnexpectedAlertPresentException as exc:
+            if not _duty_work_log_login_interrupted(driver, exc):
+                raise
+            signed_out_after_save = True
+            save_result = {}
         time.sleep(1.5)
         _save_artifacts(driver, output_dir, request.task_id, "duty_work_log_saved")
         confirmation_messages = [
@@ -1664,8 +1671,20 @@ def _prepare_duty_work_log_form(
             if str(save_result.get(key) or "").strip()
         ]
         confirmation = _save_confirmation_state(*confirmation_messages)
+        signed_out_after_save = signed_out_after_save or any(
+            _duty_work_log_logout_notice(message) for message in confirmation_messages
+        )
+        if not signed_out_after_save:
+            try:
+                signed_out_after_save = _duty_work_log_page_signed_out(driver)
+            except UnexpectedAlertPresentException as exc:
+                signed_out_after_save = _duty_work_log_login_interrupted(driver, exc)
+                if not signed_out_after_save:
+                    raise
+            except WebDriverException:
+                pass
         _report_progress(progress, "確認勤務紀錄")
-        if save_result.get("ok") and confirmation != "failure":
+        if signed_out_after_save or (save_result.get("ok") and confirmation != "failure"):
             try:
                 detail = _verify_entry_readback(
                     "勤務紀錄",
@@ -1677,6 +1696,8 @@ def _prepare_duty_work_log_form(
                 raise
             except (WebDriverException, RuntimeError, ValueError) as exc:
                 detail = str(exc)
+                if signed_out_after_save or isinstance(exc, _DutyWorkLogSessionRecoveryError):
+                    detail = f"勤務網站登入失效。已嘗試儲存，但未能回查確認：{detail}。未再次送出。"
                 status = "duty_work_log_failed"
         else:
             reason = save_result.get("reason") or save_result.get("alert") or "unknown"
@@ -1819,7 +1840,81 @@ def _manual_work_log_matches_request(record: dict[str, str], request: AmbulanceR
     raise RuntimeError("同地址與出勤時間有人工工作紀錄，但駕駛或完整出勤人員無法確認；請人工核對")
 
 
+class _DutyWorkLogSessionRecoveryError(WebDriverException):
+    """The portal login needed recovery and the read-only query could not finish."""
+
+
+class _DutyWorkLogSignedOut(WebDriverException):
+    """The work log page was replaced by the portal logout notice or login form."""
+
+
+def _duty_work_log_logout_notice(text: object) -> bool:
+    compact = re.sub(r"\s+", "", str(text or "")).casefold()
+    return ("被登出系統" in compact and "沒有token" in compact) or bool(
+        re.search(r"token[:：]?(?:已被|被|已|遭)?清除|登入狀態(?:已被|被|已)清除", compact)
+    )
+
+
+def _duty_work_log_page_signed_out(driver: webdriver.Chrome) -> bool:
+    page = driver.execute_script(
+        "return {login: !!document.getElementById('_txtUsername') "
+        "&& !!document.getElementById('_txtPassword'), "
+        "text: document.body ? document.body.innerText : ''};"
+    )
+    return isinstance(page, dict) and (page.get("login") is True or _duty_work_log_logout_notice(page.get("text")))
+
+
+def _duty_work_log_login_interrupted(driver: webdriver.Chrome, error: WebDriverException) -> bool:
+    if isinstance(error, _DutyWorkLogSignedOut):
+        return True
+    if not isinstance(error, UnexpectedAlertPresentException):
+        try:
+            return _duty_work_log_page_signed_out(driver)
+        except UnexpectedAlertPresentException as alert_error:
+            error = alert_error
+        except WebDriverException:
+            return False
+    try:
+        alert = driver.switch_to.alert
+        if not _duty_work_log_logout_notice(alert.text):
+            return False
+        alert.accept()
+    except NoAlertPresentException:
+        return _duty_work_log_logout_notice(error.alert_text)
+    return True
+
+
 def _query_duty_work_logs(
+    driver: webdriver.Chrome, request: AmbulanceReturnRequest,
+    cancel_check: Callable[[], None] | None = None,
+    *, query_range: tuple[datetime, datetime] | None = None,
+) -> list[dict[str, str]]:
+    attempt = 0
+    while True:
+        try:
+            return _query_duty_work_logs_once(driver, request, cancel_check=cancel_check, query_range=query_range)
+        except (TimeoutException, UnexpectedAlertPresentException, _DutyWorkLogSignedOut) as exc:
+            if cancel_check:
+                cancel_check()
+            if not _duty_work_log_login_interrupted(driver, exc):
+                if attempt and isinstance(exc, TimeoutException):
+                    raise _DutyWorkLogSessionRecoveryError(
+                        f"勤務網站登入狀態復原後，工作紀錄查詢仍逾時：{exc.msg or '查詢未完成'}"
+                    ) from exc
+                raise
+            if attempt == 2:
+                raise _DutyWorkLogSessionRecoveryError("重新載入並登入後，勤務網站仍未恢復登入狀態。") from exc
+            if attempt == 1:
+                try:
+                    logged_in = _ensure_duty_login(driver, request)
+                except (TimeoutException, UnexpectedAlertPresentException) as login_error:
+                    raise _DutyWorkLogSessionRecoveryError("勤務網站重新登入未完成，已停止工作紀錄查詢。") from login_error
+                if not logged_in:
+                    raise _DutyWorkLogSessionRecoveryError("勤務網站無法重新登入，已停止工作紀錄查詢。") from exc
+            attempt += 1
+
+
+def _query_duty_work_logs_once(
     driver: webdriver.Chrome, request: AmbulanceReturnRequest,
     cancel_check: Callable[[], None] | None = None,
     *, query_range: tuple[datetime, datetime] | None = None,
@@ -1842,9 +1937,15 @@ def _query_duty_work_logs(
         driver.get(_ap_url(DUTY_WORK_LOG_AP))
     except TimeoutException as exc:
         raise TimeoutException("開啟工作紀錄查詢頁逾時") from exc
-    WebDriverWait(driver, 12).until(
-        lambda d: bool(d.find_elements(By.ID, "_btnQuery")), "工作紀錄查詢頁載入逾時（等待查詢按鈕 _btnQuery）",
-    )
+
+    def query_form_ready(d: webdriver.Chrome) -> bool:
+        if d.find_elements(By.ID, "_btnQuery"):
+            return True
+        if _duty_work_log_page_signed_out(d):
+            raise _DutyWorkLogSignedOut("勤務網站顯示已登出或要求重新登入。")
+        return False
+
+    WebDriverWait(driver, 12).until(query_form_ready, "工作紀錄查詢頁載入逾時（等待查詢按鈕 _btnQuery）")
     ready = driver.execute_script(
         """
         const values = {_txtSDATE: arguments[0], _txtEDATE: arguments[1] || arguments[0],
@@ -1865,10 +1966,22 @@ def _query_duty_work_logs(
     except TimeoutException as exc:
         raise TimeoutException("送出工作紀錄查詢逾時（點選 _btnQuery）") from exc
     WebDriverWait(driver, 12).until(EC.staleness_of(query_button), "工作紀錄查詢送出後頁面更新逾時（等待原查詢按鈕 _btnQuery 失效）")
-    WebDriverWait(driver, 30).until(lambda d: d.execute_script(
-        "return document.readyState === 'complete' && !!document.getElementById('_btnQuery') "
-        "&& (/QUY-000/.test(document.body.innerText) || /QUY-(?:300|500)\\s*[:：]\\s*查無資料/.test(document.body.innerText));"
-    ), "工作紀錄查詢結果確認逾時（文件未載入完成或未取得查詢完成／查無資料回覆）")
+
+    def query_result_ready(d: webdriver.Chrome) -> bool:
+        page = d.execute_script(
+            "if (document.readyState !== 'complete' || !document.body) return false; "
+            "const text = document.body.innerText; "
+            "if (!!document.getElementById('_btnQuery') "
+            "&& (/QUY-000/.test(text) || /QUY-(?:300|500)\\s*[:：]\\s*查無資料/.test(text))) return true; "
+            "return text || false;"
+        )
+        if isinstance(page, str) and _duty_work_log_logout_notice(page):
+            raise _DutyWorkLogSignedOut("查詢工作紀錄時，勤務網站顯示已登出或要求重新登入。")
+        return page is True
+
+    WebDriverWait(driver, 30).until(
+        query_result_ready, "工作紀錄查詢結果確認逾時（文件未載入完成或未取得查詢完成／查無資料回覆）",
+    )
     payload = driver.execute_script(
         """
         const page = document.getElementById('pageSelect');
@@ -4739,7 +4852,7 @@ def _verify_entry_readback(
         except TimeoutException:
             _report_progress(progress, f"{site_label}回查逾時，重新查詢一次")
             verify()
-    except TaskCancellationError:
+    except (TaskCancellationError, _DutyWorkLogSessionRecoveryError):
         raise
     except (WebDriverException, RuntimeError, ValueError) as exc:
         reason = (exc.msg or "重新查詢後仍逾時") if isinstance(exc, TimeoutException) else str(exc)

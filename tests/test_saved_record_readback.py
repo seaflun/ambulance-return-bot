@@ -13,6 +13,9 @@ from ambulance_bot.models import AmbulanceReturnRequest, VehicleEntry
 from tests.test_vehicle_mileage_backfill import ScriptDriver
 
 
+DUTY_PORTAL_LOGOUT_NOTICE = "不好意思,您已經被登出系統,請關掉視窗重新登入(沒有token)"
+
+
 class FormScriptDriver:
     def __init__(self, elements):
         self.elements = elements
@@ -32,20 +35,22 @@ class FormScriptDriver:
 
 
 class DutyQueryScriptDriver:
-    def __init__(self, text, *, state="complete", pages=1, rows=None, query_button=True):
+    def __init__(self, text, *, state="complete", pages=1, rows=None, query_button=True, login_form=False):
         self.get = Mock()
         self.find_elements = Mock(return_value=[Mock()])
         self.find_element = Mock()
         self.find_element.return_value.is_enabled.side_effect = runtime.StaleElementReferenceException("reloaded")
-        self.page = dict(text=text, state=state, pages=pages, rows=rows or [], query_button=query_button)
+        self.page = dict(text=text, state=state, pages=pages, rows=rows or [],
+                         query_button=query_button, login_form=login_form)
 
     def execute_script(self, script, *args):
         harness = """
         const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
         global.document = {
           readyState: input.page.state, body: {innerText: input.page.text},
-          getElementById: id => id === '_btnQuery' && !input.page.query_button ? null :
-            {value: '', options: Array(input.page.pages)},
+          getElementById: id => (id === '_btnQuery' && !input.page.query_button)
+            || (['_txtUsername', '_txtPassword'].includes(id) && !input.page.login_form)
+            ? null : {value: '', options: Array(input.page.pages)},
           querySelectorAll: () => input.page.rows.map(action => ({getAttribute: () => action}))
         };
         process.stdout.write(JSON.stringify(new Function(input.script)(...input.args)));
@@ -68,6 +73,90 @@ class SavedRecordReadbackTests(unittest.TestCase):
                  patch.object(runtime, "_click_by_text_or_id"):
                 driver = DutyQueryScriptDriver(text, pages=pages)
                 self.assertEqual([], runtime._query_duty_work_logs(driver, self.request()))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
+    def test_duty_token_notice_reopens_query_without_relogging_when_refresh_recovers(self):
+        driver = DutyQueryScriptDriver(DUTY_PORTAL_LOGOUT_NOTICE, query_button=False)
+        driver.find_elements.side_effect = lambda *_args: [Mock()] if driver.page["query_button"] else []
+        def navigate(_url):
+            if driver.get.call_count == 2:
+                driver.page.update(text="QUY-500:查無資料 共0筆", query_button=True)
+        driver.get.side_effect = navigate
+        real_wait = runtime.WebDriverWait
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 0.15, poll_frequency=0.001)), \
+             patch.object(runtime, "_ensure_duty_login") as login, \
+             patch.object(runtime, "_click_by_text_or_id") as click:
+            self.assertEqual([], runtime._query_duty_work_logs(driver, self.request()))
+        self.assertEqual(driver.get.call_count, 2)
+        login.assert_not_called()
+        click.assert_called_once_with(driver, ["_btnQuery"], ["查詢"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
+    def test_duty_token_alert_reloads_then_relogs_if_the_login_form_remains(self):
+        driver = DutyQueryScriptDriver("登入", query_button=False, login_form=True)
+        driver.find_elements.side_effect = lambda *_args: [Mock()] if driver.page["query_button"] else []
+        alert = Mock(text="token被清除")
+        driver.switch_to = Mock(alert=alert)
+        def navigate(_url):
+            if driver.get.call_count == 1:
+                raise runtime.UnexpectedAlertPresentException("browser alert", alert_text=alert.text)
+            if driver.get.call_count == 3:
+                driver.page.update(text="QUY-500:查無資料 共0筆", query_button=True, login_form=False)
+        driver.get.side_effect = navigate
+        real_wait = runtime.WebDriverWait
+        request = self.request()
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 0.15, poll_frequency=0.001)), \
+             patch.object(runtime, "_ensure_duty_login", return_value=True) as login, \
+             patch.object(runtime, "_click_by_text_or_id") as click:
+            self.assertEqual([], runtime._query_duty_work_logs(driver, request))
+        self.assertEqual(driver.get.call_count, 3)
+        alert.accept.assert_called_once()
+        login.assert_called_once_with(driver, request)
+        click.assert_called_once_with(driver, ["_btnQuery"], ["查詢"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
+    def test_duty_logout_notice_stops_before_query_when_relogin_fails(self):
+        driver = DutyQueryScriptDriver(DUTY_PORTAL_LOGOUT_NOTICE, query_button=False)
+        driver.find_elements.return_value = []
+        request = self.request()
+        real_wait = runtime.WebDriverWait
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 0.15, poll_frequency=0.001)), \
+             patch.object(runtime, "_ensure_duty_login", return_value=False) as login, \
+             patch.object(runtime, "_click_by_text_or_id") as click:
+            with self.assertRaisesRegex(runtime.WebDriverException, "重新登入"):
+                runtime._query_duty_work_logs(driver, request)
+        self.assertEqual(driver.get.call_count, 2)
+        login.assert_called_once_with(driver, request)
+        click.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
+    def test_duty_logout_notice_after_query_retries_only_the_read(self):
+        driver = DutyQueryScriptDriver("工作紀錄查詢")
+        def query(*_args):
+            if click.call_count == 1:
+                driver.page.update(text=DUTY_PORTAL_LOGOUT_NOTICE, query_button=False)
+            else:
+                driver.page.update(text="QUY-500:查無資料 共0筆", query_button=True)
+
+        driver.get.side_effect = lambda _url: driver.page.update(text="工作紀錄查詢", query_button=True)
+        real_wait = runtime.WebDriverWait
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 0.15, poll_frequency=0.001)), \
+             patch.object(runtime, "_ensure_duty_login") as login, \
+             patch.object(runtime, "_click_by_text_or_id", side_effect=query) as click:
+            self.assertEqual([], runtime._query_duty_work_logs(driver, self.request()))
+        self.assertEqual(2, driver.get.call_count)
+        login.assert_not_called()
+        self.assertEqual([(["_btnQuery"], ["查詢"])] * 2, [call.args[1:] for call in click.call_args_list])
+
+    def test_duty_unknown_query_alert_is_not_accepted(self):
+        driver = Mock()
+        alert = Mock(text="請確認是否刪除")
+        driver.switch_to.alert = alert
+        driver.get.side_effect = runtime.UnexpectedAlertPresentException("browser alert", alert_text=alert.text)
+        with self.assertRaises(runtime.UnexpectedAlertPresentException):
+            runtime._query_duty_work_logs(driver, self.request())
+        alert.accept.assert_not_called()
+        self.assertEqual(driver.get.call_count, 1)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
     def test_duty_no_records_does_not_accept_unready_or_contradictory_page(self):
@@ -621,15 +710,16 @@ class SavedRecordReadbackTests(unittest.TestCase):
                 ))
             driver.get.assert_not_called()
 
-    def duty_entry(self, rows, readback_error=None):
+    def duty_entry(self, rows, readback_error=None, *, save_alert="儲存成功", save_ok=True, save_page=""):
         driver = Mock()
+        driver.execute_script.return_value = {"login": False, "text": save_page}
         with ExitStack() as stack:
             for name, value in {"_ensure_duty_login": True, "_query_duty_work_logs": rows,
                                 "_duty_work_log_snapshot": {"case_id": self.request().case_id},
                                 "_extract_all_emergency_cases": [{"case_id": self.request().case_id}],
                                 "_click_case_choose": True, "_fill_duty_work_log_values": [],
                                 "_save_duty_work_log_enabled": True,
-                                "_click_duty_work_log_save": {"ok": True, "alert": "儲存成功"}}.items():
+                                "_click_duty_work_log_save": {"ok": save_ok, "alert": save_alert}}.items():
                 stack.enter_context(patch.object(runtime, name, return_value=value, create=True))
             for name in ["_click_by_text_or_id", "_switch_to_window_containing", "_set_case_query_date_range",
                          "_click_query_if_present", "_switch_to_work_log_form_for_case", "_save_artifacts"]:
@@ -650,6 +740,19 @@ class SavedRecordReadbackTests(unittest.TestCase):
         result, saves, reads = self.duty_entry([])
         self.assertEqual("duty_work_log_saved", result.status)
         self.assertEqual((1, 1), (saves, reads))
+
+    def test_duty_token_cleared_after_save_requires_readback_without_saving_again(self):
+        for error, status in ((None, "duty_work_log_saved"),
+                              (RuntimeError("回查沒有紀錄"), "duty_work_log_failed")):
+            with self.subTest(status=status):
+                for response in ({"save_alert": DUTY_PORTAL_LOGOUT_NOTICE}, {"save_page": DUTY_PORTAL_LOGOUT_NOTICE}):
+                    result, saves, reads = self.duty_entry([], error, save_ok=False, **response)
+                    self.assertEqual(status, result.status)
+                    self.assertEqual(error is None, result.ok)
+                    self.assertEqual((1, 1), (saves, reads))
+                    if error:
+                        self.assertIn("登入失效", result.detail)
+                        self.assertIn("未再次送出", result.detail)
 
     def test_duty_retry_existing_candidate_never_adds_another_record(self):
         result, saves, reads = self.duty_entry([{"record_id": "1"}], RuntimeError("內容尚未吻合"))

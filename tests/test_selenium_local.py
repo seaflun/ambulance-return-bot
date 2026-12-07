@@ -887,6 +887,9 @@ class SeleniumLocalTests(unittest.TestCase):
             def get(self, _url):
                 pass
 
+            def execute_script(self, _script):
+                return {"login": False, "text": ""}
+
         query_calls = []
         with patch.object(selenium_local_module, "_ensure_duty_login", return_value=True), patch.object(
             selenium_local_module, "_click_by_text_or_id"
@@ -942,6 +945,9 @@ class SeleniumLocalTests(unittest.TestCase):
         class FakeDriver:
             def get(self, _url):
                 pass
+
+            def execute_script(self, _script):
+                return {"login": False, "text": ""}
 
         with patch.object(selenium_local_module, "_ensure_duty_login", return_value=True), patch.object(
             selenium_local_module, "_click_by_text_or_id"
