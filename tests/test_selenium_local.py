@@ -4151,10 +4151,12 @@ class SeleniumLocalTests(unittest.TestCase):
 
     def test_daily_vehicle_mileage_period_switch_uses_live_kendo_period_picker(self):
         class FakeDriver:
-            def execute_script(self, script, target_month):
+            def execute_script(self, script, *args):
+                if not args:
+                    return True
                 self.script = script
-                self.target_month = target_month
-                return {"ok": True, "value": target_month}
+                self.target_month = args[0]
+                return {"ok": True, "value": self.target_month}
 
         driver = FakeDriver()
 

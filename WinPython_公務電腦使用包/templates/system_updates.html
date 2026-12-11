@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.11.2126">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.11.2126') }}</p>
+          <h3>修正車輛里程跨月查詢</h3>
+        </div>
+        <span class="update-card__versions">2026.12.11.2126</span>
+      </header>
+      <ul>
+        <li>車輛里程登打及每日里程查詢會等網站還原查詢條件並載入車輛清單，再切換查詢月份。</li>
+        <li>若登打頁月份仍不一致，會停止處理並顯示預期與實際月份，避免錯誤登打。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.07.1957">
       <header class="update-card__header">
         <div>

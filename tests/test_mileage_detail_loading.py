@@ -90,6 +90,166 @@ class MileageDetailLoadingTests(unittest.TestCase):
                 self.load([phase])
 
 
+class MileageMonthRestoreTests(unittest.TestCase):
+    class Driver:
+        def __init__(self, *, never_ready=False):
+            self.current_url = ""
+            self.period = "2026/12"
+            self.restore_pending = True
+            self.never_ready = never_ready
+            self.query_clicks = 0
+            self.vehicle_clicks = 0
+
+        def get(self, url):
+            self.current_url = url
+
+        def finish_restore(self):
+            if self.restore_pending and not self.never_ready:
+                self.period = "2026/12"
+                self.restore_pending = False
+
+        def execute_script(self, script, *args):
+            if "targetMonth" in script:
+                self.period = args[0]
+                return {"ok": True, "value": self.period}
+            if "recordList" in script:
+                return {"rows": []}
+            if "readyState" in script:
+                if self.restore_pending:
+                    self.finish_restore()
+                    return False
+                return True
+            if "return Boolean" in script:
+                return True
+            raise AssertionError("unexpected browser script")
+
+        def find_element(self, by, selector):
+            if by != runtime.By.CSS_SELECTOR or selector != "#QueryForm button[onclick='Query()']":
+                raise AssertionError("unexpected query button")
+            driver = self
+
+            class QueryButton:
+                def is_displayed(self):
+                    return True
+
+                def is_enabled(self):
+                    return True
+
+                def click(self):
+                    driver.finish_restore()
+                    driver.query_clicks += 1
+
+            return QueryButton()
+
+        def find_elements(self, by, selector):
+            if selector == "#grid tbody":
+                return []
+            if by != runtime.By.XPATH or "TEST-1234" not in selector:
+                return []
+            driver = self
+
+            class VehicleButton:
+                def click(self):
+                    driver.finish_restore()
+                    driver.vehicle_clicks += 1
+                    driver.current_url = (
+                        "https://ppe.tyfd.gov.tw/CarRecord/Edit?id=1&period=" + driver.period
+                    )
+
+            return [VehicleButton()]
+
+    def run_with_page(self, driver, action):
+        real_wait = runtime.WebDriverWait
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 0.03, poll_frequency=0.001)), \
+             patch.object(runtime, "_wait_for_ppe_vehicle_mileage_page", return_value=True), \
+             patch.object(runtime, "vehicle_mileage_record_label", return_value="TEST-1234"):
+            return action()
+
+    def test_entry_history_selects_requested_month_after_delayed_restore(self):
+        driver = self.Driver()
+        rows = self.run_with_page(driver, lambda: runtime._load_vehicle_mileage_month(
+            driver, backfill.MileageBackfillTests().request(), "2026/11"
+        ))
+        self.assertEqual([], rows)
+        self.assertEqual(["2026/11"], runtime.parse_qs(runtime.urlsplit(driver.current_url).query)["period"])
+
+    def test_daily_mileage_selects_requested_month_after_delayed_restore(self):
+        driver = self.Driver()
+        with patch.object(runtime, "_extract_latest_vehicle_mileage_record", return_value={"mileage": "10020"}):
+            result = self.run_with_page(driver, lambda: runtime._read_daily_vehicle_mileage_for_month(
+                driver, {"ppe_name": "TEST-1234"}, "2026/11"
+            ))
+        self.assertEqual("10020", result["mileage"])
+        self.assertEqual(["2026/11"], runtime.parse_qs(runtime.urlsplit(driver.current_url).query)["period"])
+
+    def test_unfinished_initial_query_never_opens_or_changes_a_record(self):
+        driver = self.Driver(never_ready=True)
+        with self.assertRaises(TimeoutException):
+            self.run_with_page(driver, lambda: runtime._load_vehicle_mileage_month(
+                driver, backfill.MileageBackfillTests().request(), "2026/11"
+            ))
+        self.assertEqual(0, driver.query_clicks)
+        self.assertEqual(0, driver.vehicle_clicks)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
+    def test_month_switch_requires_loaded_page_idle_requests_and_initial_grid(self):
+        phases = [
+            {"ready": "loading", "jquery": True, "active": 0, "grid": True},
+            {"ready": "complete", "jquery": False, "active": 0, "grid": True},
+            {"ready": "complete", "jquery": True, "active": 1, "grid": True},
+            {"ready": "complete", "jquery": True, "active": 0, "grid": False},
+            {"ready": "complete", "jquery": True, "active": 0, "grid": True},
+        ]
+
+        class Driver:
+            def __init__(self):
+                self.checks = 0
+                self.selected = ""
+
+            def execute_script(self, script, *args):
+                if args:
+                    self.selected = args[0]
+                    return {"ok": True, "value": self.selected}
+                phase = phases[min(self.checks, len(phases) - 1)]
+                self.checks += 1
+                harness = """
+                const input = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+                global.document = {readyState: input.phase.ready};
+                global.jQuery = () => ({data: () => input.phase.grid ? {} : null});
+                jQuery.active = input.phase.active;
+                global.window = {jQuery: input.phase.jquery ? jQuery : null};
+                const value = new Function(input.script)();
+                process.stdout.write(JSON.stringify({value: Boolean(value)}));
+                """
+                result = subprocess.run([shutil.which("node"), "-e", harness],
+                                        input=json.dumps(dict(script=script, phase=phase)),
+                                        text=True, capture_output=True, encoding="utf-8", check=True)
+                return json.loads(result.stdout)["value"]
+
+        driver = Driver()
+        real_wait = runtime.WebDriverWait
+        with patch.object(runtime, "WebDriverWait", side_effect=lambda d, t: real_wait(d, 2, poll_frequency=0.001)):
+            runtime._select_daily_vehicle_mileage_month(driver, "2026/11")
+        self.assertEqual(len(phases), driver.checks)
+        self.assertEqual("2026/11", driver.selected)
+
+    def test_month_mismatch_reports_expected_and_actual_months(self):
+        driver = self.Driver()
+        driver.current_url = "https://ppe.tyfd.gov.tw/CarRecord/Edit?id=1&period=2026/12"
+        with self.assertRaises(runtime.WebDriverException) as caught:
+            runtime._wait_for_vehicle_mileage_detail(driver, "2026/11")
+        self.assertIn("2026/11", str(caught.exception))
+        self.assertIn("2026/12", str(caught.exception))
+
+    def test_month_mismatch_does_not_include_unexpected_url_data(self):
+        driver = self.Driver()
+        driver.current_url = "https://ppe.tyfd.gov.tw/CarRecord/Edit?id=private&period=private"
+        with self.assertRaises(runtime.WebDriverException) as caught:
+            runtime._wait_for_vehicle_mileage_detail(driver, "2026/11")
+        self.assertIn("格式不符", str(caught.exception))
+        self.assertNotIn("private", str(caught.exception))
+
+
 class MileageHistoryRecoveryTests(unittest.TestCase):
     def conflict_request(self):
         request = backfill.MileageBackfillTests().request()

@@ -596,6 +596,17 @@ def _daily_vehicle_mileage_record_matches_month(record: dict[str, str], target_m
 
 
 def _select_daily_vehicle_mileage_month(driver: webdriver.Chrome, target_month: str) -> None:
+    # PPE restores the previous form state before completing its initial query.
+    # Wait for that query so the delayed restore cannot overwrite the chosen month.
+    WebDriverWait(driver, 20).until(
+        lambda current: current.execute_script(
+            """
+            return document.readyState === 'complete' && window.jQuery && jQuery.active === 0
+              && !!jQuery('#grid').data('kendoGrid');
+            """
+        ),
+        "車輛里程查詢頁的初始查詢尚未完成。",
+    )
     result = dict(
         driver.execute_script(
             r"""
@@ -3842,8 +3853,13 @@ def _wait_for_vehicle_mileage_detail(driver: webdriver.Chrome, month: str) -> li
         lambda current: "/CarRecord/Edit" in current.current_url,
         "車輛里程明細頁未開啟。",
     )
-    if parse_qs(urlsplit(driver.current_url).query).get("period") != [month]:
-        raise WebDriverException("登打頁月份與案件查詢月份不一致。")
+    actual_periods = parse_qs(urlsplit(driver.current_url).query).get("period", [])
+    if actual_periods != [month]:
+        actual = ", ".join(
+            value if re.fullmatch(r"\d{4}/\d{2}", value) else "格式不符"
+            for value in actual_periods
+        ) or "未提供"
+        raise WebDriverException(f"登打頁月份與案件查詢月份不一致。預期：{month}；實際：{actual}。")
     def completed_history(current):
         return current.execute_script(
             """
