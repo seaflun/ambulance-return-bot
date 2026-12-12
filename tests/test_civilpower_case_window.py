@@ -49,6 +49,59 @@ class CivilpowerCaseWindowQueryTests(unittest.TestCase):
         self.assertEqual(datetime(2026, 8, 18), start)
         self.assertEqual(datetime(2026, 8, 20), end)
 
+    def test_fire_support_uses_the_ambulance_work_log_in_a_shared_case(self):
+        request = self.request()
+        request.duty_item = "火警"
+        request.vehicle, request.driver = "新坡95", "測試甲"
+        request.case_address = "測試路1號"
+        plan = civilpower.build_civilpower_task_plan(request)
+
+        def action(record_id, status):
+            fields = [record_id, request.case_id, "1150819 12:32", "第三大隊", "新坡分隊", "火警", "住宅",
+                      "119案件<BR>火災<BR>返隊時間:2026/08/19 14:28:10<BR>地點:測試路1號", status, "測試甲,測試乙"]
+            return "Submit_SetSelectedRowData(frm,'wap119.RPS04060U','" + "(^w^)".join(fields) + "');"
+
+        engine = action("501", "1.新坡12司機:測試乙<BR>2.滅火")
+        ambulance = action("502", "新坡95:測試甲<BR>3.救護義消協勤:測試義消")
+        driver = mock.Mock()
+        driver.find_element.return_value.is_enabled.side_effect = selenium_local.StaleElementReferenceException()
+        with mock.patch.object(selenium_local, "_create_driver", return_value=driver), \
+             mock.patch.object(selenium_local, "_ensure_duty_login", return_value=True), \
+             mock.patch.object(selenium_local, "_click_by_text_or_id"):
+            for rows in ([ambulance], [engine, ambulance]):
+                with self.subTest(rows=len(rows)):
+                    driver.execute_script.side_effect = [True, True, {"pages": 1, "total": len(rows), "rows": rows}]
+                    resolved, window = civilpower._resolve_official_case_plan(request, plan, Path("unused"))
+                    self.assertEqual("502", window.source_record_id)
+                    self.assertEqual("火警", window.source_duty_item)
+                    self.assertEqual(("1232", "1428"), (resolved.out_time, resolved.in_time))
+
+    def test_fire_support_query_requires_an_ems_task_with_volunteer_assist(self):
+        request = self.request()
+        request.duty_item = "火警"
+        for service, enabled in (("disaster", True), ("ems", False)):
+            request.service_type, request.volunteer_assist = service, enabled
+            with self.subTest(service=service), mock.patch.object(selenium_local, "_create_driver") as create:
+                with self.assertRaisesRegex(RuntimeError, "未啟用"):
+                    selenium_local.query_duty_case_for_civilpower(request, Path("unused"))
+                create.assert_not_called()
+
+    def test_fire_support_still_requires_the_right_item_vehicle_and_volunteer(self):
+        request = self.request()
+        record = dict(self.source_record(request), item="火警")
+        for duty_item, change, error in [
+            ("救護", {}, "唯一"),
+            ("火警", {"item": "救護"}, "唯一"),
+            ("火警", {"status": "新坡12:測試甲\n3.救護義消協勤:測試義消"}, "唯一"),
+            ("火警", {"status": "新坡92:測試甲\n3.救護義消協勤:其他義消"}, "協勤人員"),
+        ]:
+            request.duty_item = duty_item
+            with self.subTest(change=change), mock.patch.object(selenium_local, "_create_driver"), \
+                 mock.patch.object(selenium_local, "_ensure_duty_login", return_value=True), \
+                 mock.patch.object(selenium_local, "_query_duty_work_logs", return_value=[dict(record, **change)]):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    selenium_local.query_duty_case_for_civilpower(request, Path("unused"))
+
     def test_missing_or_multiple_case_matches_do_not_use_another_case(self):
         request = self.request()
         record = self.source_record(request)

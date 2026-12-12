@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
 from unittest import mock
 
 import civilpower
@@ -56,6 +58,22 @@ class CivilpowerWorkSubmissionTests(unittest.TestCase):
         self.assertEqual("101", self.select.call_args.kwargs["record_id"])
         self.assertEqual("1233", self.select.call_args.args[2].out_time)
         self.assertEqual(1, sum(call.args[1] == "#btn_WorkLogAdd" for call in self.click.call_args_list))
+
+    def test_fire_support_verifies_the_saved_record_and_does_not_submit_it_twice(self):
+        f = self.fixture
+        f.request.vehicle, f.request.duty_item = "新坡95", "火警"
+        case = {"case_id": f.plan.case_id, "record_id": "501", "item": "火警", "work_at": "1150819 12:32",
+                "description": "119案件\n火災\n返隊時間:2026/08/19 14:33:40\n地點:測試路1號"}
+        with mock.patch("ambulance_bot.selenium_local.query_duty_case_for_civilpower", return_value=case):
+            f.plan, f.window = civilpower._resolve_official_case_plan(f.request, f.plan, Path("unused"))
+        self.controls["#txt_AddStat"] = "新坡95:測試甲\n3.救護義消協勤:測試義消"
+        for kind in ("火災", "火警", "緊急救護"):
+            with self.subTest(kind=kind), self.context():
+                self.saved = False
+                f.work = replace(f.work, kind=kind, handling=self.controls["#txt_AddStat"], summary="地點:測試路1號")
+                self.assertEqual(f.work, self.submit())
+                self.assertEqual(f.work, self.submit())
+                self.assertEqual(1, sum(call.args[1] == "#btn_WorkLogAdd" for call in self.click.call_args_list))
 
     def test_another_person_completing_the_case_before_save_prevents_a_duplicate(self):
         with self.context():

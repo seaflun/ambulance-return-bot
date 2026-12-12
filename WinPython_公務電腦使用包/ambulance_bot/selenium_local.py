@@ -1006,6 +1006,8 @@ def query_duty_case_for_civilpower(
     """Read the saved duty record used by civil-power case import, without submitting."""
     from .civilpower_records import volunteer_in_status
 
+    if request.service_type != "ems" or not request.volunteer_assist:
+        raise RuntimeError("此任務未啟用救護義消協勤，尚未新增民力資料。")
     if not re.fullmatch(r"\d{17}", request.case_id):
         raise RuntimeError("缺少正式案件編號，無法唯一查核民力案件時段。")
     if not request.vehicle:
@@ -1033,10 +1035,12 @@ def query_duty_case_for_civilpower(
         if cancel_check is not None:
             cancel_check()
         unit = re.sub(r"\d+$", "", request.vehicle) + "分隊"
+        # A supporting ambulance and a fire engine can share the same fire case.
+        expected_items = {"火警"} if request.duty_item == "火警" else {"救護", "緊急救護"}
         matches = [record for record in records
                    if record.get("case_id", "") in {"", request.case_id}
                    and record.get("unit") == unit
-                   and record.get("item") in {"救護", "緊急救護"}
+                   and record.get("item") in expected_items
                    and request.vehicle in _work_log_vehicle_labels(record.get("status", ""), {request.vehicle}, unit)]
         if len(matches) != 1:
             raise RuntimeError("第一站正式工作紀錄尚未完成或無法唯一對應本案與車輛，尚未新增民力資料。")

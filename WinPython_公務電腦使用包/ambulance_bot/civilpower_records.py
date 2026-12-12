@@ -32,6 +32,7 @@ class CivilpowerCaseWindow:
     dispatch_at: datetime
     return_at: datetime
     source_record_id: str = ""
+    source_duty_item: str = ""
 
     def __post_init__(self):
         object.__setattr__(self, "dispatch_at", taipei_datetime(self.dispatch_at))
@@ -125,8 +126,9 @@ def find_civilpower_work_record(
             continue
         if row.case_id and row.case_id != window.case_id:
             continue
-        if row.kind not in {"緊急救護", "救護"}:
-            raise CivilpowerRecordConflict("既有工作紀錄的服勤項目不是緊急救護，尚未重複新增。")
+        fire_support = window.source_duty_item == "火警" and row.kind in {"火災", "火警"}
+        if row.kind not in {"緊急救護", "救護"} and not fire_support:
+            raise CivilpowerRecordConflict("既有工作紀錄的服勤項目與本案不符，尚未重複新增。")
         if not row.case_id:
             if not address:
                 raise CivilpowerRecordConflict("工作紀錄未提供案件編號且缺少可核對地址，尚未重複新增。")

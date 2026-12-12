@@ -663,7 +663,8 @@ def _resolve_official_case_plan(
     if returned_at is None:
         raise CivilpowerRecordConflict("第一站正式工作紀錄未提供有效返隊時間，尚未新增民力資料。")
     window = CivilpowerCaseWindow(plan.case_id, _record_datetime(str(case.get("work_at") or "")), returned_at,
-                                  source_record_id=str(case.get("record_id") or ""))
+                                  source_record_id=str(case.get("record_id") or ""),
+                                  source_duty_item=str(case.get("item") or ""))
     address = re.search(r"(?:^|\n)地點\s*[:：]\s*([^\n]+)", description)
     return replace(
         plan,
