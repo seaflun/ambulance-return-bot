@@ -1,0 +1,305 @@
+"""NAS-only overtime queue. No portal credentials or browser sessions cross this boundary."""
+from contextlib import contextmanager, closing
+from datetime import datetime, timedelta, timezone
+import calendar
+import hmac
+import json
+import re
+import secrets
+import sqlite3
+import time
+
+from flask import abort, jsonify, render_template, request
+from itsdangerous import BadData, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash, generate_password_hash
+
+
+def due_months(now):
+    local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
+    if local.hour < 2:
+        return []
+    dates = [local]
+    if local.day <= 5:
+        dates.append(local.replace(day=1)-timedelta(days=1))
+    return [(local.date().isoformat(), f"{d.year-1911:03}-{d.month:02}") for d in dates]
+
+
+def schedule_query(db, now, names):
+    config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
+    if not config or config[0] not in names:
+        return None
+    for day, month in due_months(now):
+        if db.execute("SELECT 1 FROM runs WHERE month=? AND day=?", (month,day)).fetchone():
+            continue
+        job = secrets.token_hex(16)
+        command = dict(action="query", leader=config[0], month=month, scheduled=True)
+        db.execute("INSERT INTO runs VALUES(?,?) ON CONFLICT(month) DO UPDATE SET day=excluded.day", (month,day))
+        enqueue(db, command, now, job)
+        return db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+    return None
+
+
+def enqueue(db, command, now, job):
+    db.execute("INSERT INTO months VALUES(?,?,'queued','',?,?,'null',0,'等待公務機接收') "
+               "ON CONFLICT(month) DO UPDATE SET job=excluded.job,state='queued',lease='',"
+               "updated=excluded.updated,command=excluded.command,info=excluded.info",
+               (command["month"], job, now, json.dumps(command, ensure_ascii=False)))
+
+
+def install_overtime(app, storage, admin_secret, gui_authorized):
+    @contextmanager
+    def transaction():
+        root = storage() / "overtime"
+        root.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(root / "audit.sqlite", timeout=5)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
+                       "secret TEXT, failures INTEGER, retry INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS months (month TEXT PRIMARY KEY, job TEXT, state TEXT, "
+                       "lease TEXT, updated INTEGER, command TEXT, result TEXT, stamp INTEGER, info TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS officers (id INTEGER PRIMARY KEY, names TEXT, updated INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS timing (month TEXT PRIMARY KEY, started INTEGER, elapsed INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS daily (id INTEGER PRIMARY KEY, leader TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS runs (month TEXT PRIMARY KEY, day TEXT)")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def permitted(row):
+        if not row or not row['secret'] or not row['digest']:
+            return False
+        try:
+            return URLSafeTimedSerializer(row["secret"], salt="ot").loads(
+                request.cookies.get("ot_session", ""), max_age=1800) == "authorized"
+        except BadData:
+            return False
+
+    def response(**values):
+        data = jsonify(ok=True, **values)
+        data.headers["Cache-Control"] = "private, no-store"
+        return data
+
+    def browser():
+        if (request.headers.get("X-Sinpo-Overtime") != "1" or not request.is_json
+                or request.headers.get("Sec-Fetch-Site", "same-origin") not in ("none","same-origin")):
+            abort(403)
+        return body(32768)
+
+    def body(limit):
+        raw = request.stream.read(limit+1)
+        if not request.is_json or len(raw) > limit:
+            abort(413)
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError):
+            abort(400)
+        if not isinstance(data, dict):
+            abort(400)
+        return data
+
+    @app.get("/admin/overtime")
+    def overtime_page():
+        return render_template("overtime.html")
+
+    @app.post("/admin/overtime/access")
+    def overtime_access():
+        data = browser()
+        action = data.get("action")
+        now = int(time.time())
+        with transaction() as db:
+            row = db.execute("SELECT * FROM access WHERE id=1").fetchone()
+            if action == "status":
+                return response(configured=bool(row and row["digest"]), unlocked=permitted(row))
+            if action == "lock":
+                resp = response()
+                resp.delete_cookie("ot_session", path="/admin/overtime")
+                return resp
+            if row and row["retry"] > now:
+                abort(429)
+            password = data.get("password")
+            if not isinstance(password, str) or not 1 <= len(password) <= 256:
+                abort(400)
+            if action == "setup":
+                admin = admin_secret()
+                if len(password) < 10 or not password.strip() or password == admin:
+                    abort(400)
+                valid = admin and hmac.compare_digest(admin.encode(), str(data.get("admin","")).encode())
+            elif action == "login":
+                valid = row and row["digest"] and check_password_hash(row["digest"], password)
+            else:
+                abort(400)
+            if not valid:
+                failures = (row["failures"] if row else 0) + 1
+                db.execute("INSERT INTO access VALUES(1,'','',?,?) ON CONFLICT(id) DO UPDATE "
+                           "SET failures=excluded.failures,retry=excluded.retry",
+                           (failures, now+60 if failures % 5 == 0 else 0))
+                return jsonify(ok=False), 403
+            if action == "setup":
+                secret = secrets.token_hex(32)
+                db.execute("INSERT OR REPLACE INTO access VALUES(1,?,?,0,0)",
+                           (generate_password_hash(password), secret))
+            else:
+                secret = row["secret"]
+                db.execute("UPDATE access SET failures=0,retry=0")
+            resp = response(unlocked=True)
+            resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps("authorized"),
+                            max_age=1800, secure=request.is_secure, httponly=True,
+                            samesite="Strict", path="/admin/overtime")
+            return resp
+
+    def expire(db, now):
+        db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
+                   "WHERE (state='queued' AND updated<?) OR (state='running' AND updated<?)",
+                   (now-600, now-1200))
+
+    @app.post("/admin/overtime/month")
+    def overtime_month():
+        data = browser()
+        month = data.get("month")
+        if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
+            abort(400)
+        now = int(time.time())
+        with transaction() as db:
+            auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
+            if not permitted(auth):
+                abort(403)
+            expire(db, now)
+            row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+            action = data.get("action")
+            if action in ("leaders","schedule"):
+                record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
+                names = json.loads(record[0]) if record else []
+                if action == "schedule":
+                    leader = data.get("leader")
+                    if leader != "" and leader not in names:
+                        abort(409)
+                    db.execute("INSERT OR REPLACE INTO daily VALUES(1,?)", (leader,))
+                config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
+                return response(leaders=names, daily=config[0] if config else "",
+                                current_job=row["job"] if row else None)
+            if action == "read":
+                if not row:
+                    return response(state="empty")
+                timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
+                return response(state=row["state"], info=row["info"], stamp=row["stamp"],
+                                seconds=timing[0] if timing else None,
+                                job=row["job"], result=json.loads(row["result"]))
+            if action == "cancel":
+                if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
+                    abort(409)
+                db.execute("UPDATE months SET state='cancelled',lease='',info='已取消' WHERE month=?", (month,))
+                return response()
+            if action not in ("query","verify","missing","review"):
+                abort(400)
+            if row and (row["state"] in ("queued","running") or row["job"] != data.get("job")):
+                abort(409)
+            previous = json.loads(row["result"]) if row else None
+            if action != "query" and not previous:
+                abort(409)
+            command = {"action":action, "month":month}
+            if action == "query":
+                record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
+                if not record or data.get("leader") not in json.loads(record[0]):
+                    abort(409)
+                command["leader"] = data["leader"]
+            if action in ("verify","review"):
+                index = data.get("index")
+                if type(index) is not int or not 0 <= index < len(previous["people"]):
+                    abort(400)
+                command["index"] = index
+            if action == "review":
+                rule = data.get("rule")
+                if (not isinstance(rule,dict) or set(rule) != {"member","officer","extra","low","mid","high","first","second"}
+                        or any(type(x) is not int or not 0 <= x <= 31 for x in rule.values())
+                        or rule["first"] >= rule["second"] or not rule["member"] or not rule["officer"]):
+                    abort(400)
+                days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
+                active, moves = data.get("active"), data.get("moves")
+                if active is not None and (type(active) is not int or not 0 <= active <= days):
+                    abort(400)
+                if not isinstance(moves,list) or len(moves)>64:
+                    abort(400)
+                for move in moves:
+                    if (not isinstance(move,list) or len(move)!=4 or any(type(x) is not int for x in move[:3])
+                            or not 1 <= move[0] < move[1] <= days or not 1 <= move[2] <= 24
+                            or not isinstance(move[3],str) or len(move[3])>80):
+                        abort(400)
+                command.update(rule=rule, active=active, moves=moves)
+            job = secrets.token_hex(16)
+            enqueue(db, command, now, job)
+            return response(job=job, state="queued")
+
+    @app.post("/api/sinposmart/overtime")
+    def overtime_worker():
+        if not gui_authorized():
+            abort(403)
+        data = body(1048576)
+        now = int(time.time())
+        with transaction() as db:
+            expire(db, now)
+            if data.get("action") == "claim":
+                names = data.get("leaders", [])
+                if (not isinstance(names,list) or len(names)>40 or any(
+                        not isinstance(n,str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z·・]{1,20}",n) for n in names)
+                        or len(set(names))!=len(names)):
+                    abort(400)
+                db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
+                if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
+                    return response(task=None)
+                row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
+                if not row and data.get("daily") is True:
+                    row = schedule_query(db, now, names)
+                if not row:
+                    return response(task=None)
+                if json.loads(row["command"])["action"] == "query":
+                    db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
+                               "DO UPDATE SET started=excluded.started", (row["month"], now))
+                lease = secrets.token_hex(24)
+                db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
+                           (now,lease,row["month"]))
+                return response(task=dict(json.loads(row["command"]), job=row["job"], lease=lease,
+                                          previous=json.loads(row["result"])))
+            job, lease = data.get("job"), data.get("lease")
+            if not isinstance(job,str) or not isinstance(lease,str) or not lease:
+                abort(400)
+            row = db.execute("SELECT * FROM months WHERE job=? AND lease=? AND state='running'",(job,lease)).fetchone()
+            if not row:
+                abort(409)
+            phase = data.get("action")
+            if phase in ("progress","failed"):
+                messages = {"base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
+                            "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
+                            "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
+                            "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
+                code = data.get("code")
+                if not isinstance(code,str) or code not in messages:
+                    abort(400)
+                db.execute("UPDATE months SET updated=?,state=?,info=? WHERE job=?",
+                           (now,"running" if phase=="progress" else "failed",messages[code],job))
+            elif phase == "done":
+                result = data.get("result")
+                if not valid_result(result,row["month"]):
+                    abort(400)
+                if json.loads(row["command"])["action"] == "query":
+                    db.execute("UPDATE timing SET elapsed=max(0,?-started) WHERE month=?", (now,row["month"]))
+                info = "每日更新完成" if json.loads(row["command"]).get("scheduled") else "核對完成"
+                if any(p["pending"] for p in result["people"]):
+                    info += "，仍有停休待查"
+                db.execute("UPDATE months SET result=?,stamp=?,updated=?,state='done',lease='',info=? WHERE job=?",
+                           (json.dumps(result,ensure_ascii=False),now,now,info,job))
+            else:
+                abort(400)
+            return response()
+
+
+def valid_result(result, month):
+    if not isinstance(result,dict) or set(result) != {"month","people","rule","queried"} or result["month"] != month:
+        return False
+    people = result["people"]
+    if not isinstance(people,list) or not 1 <= len(people) <= 100:
+        return False
+    allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
+               "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
+    days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
+    return all(isinstance(p,dict) and set(p) == allowed and isinstance(p["name"],str) and p["name"]
+               and all(isinstance(p[field],list) and len(p[field])==n
+                       for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)

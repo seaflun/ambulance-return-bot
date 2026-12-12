@@ -3663,6 +3663,99 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_daily_taipei(self):
+        from ambulance_bot.overtime_web import due_months
+        def stamp(day, hour, minute=0):
+            return datetime(2027,1,day,hour,minute,tzinfo=timezone(timedelta(hours=8))).timestamp()
+
+        self.assertEqual(due_months(stamp(1,1,59)), [])
+        self.assertEqual([m for _,m in due_months(stamp(5,2))], ["116-01","115-12"])
+        self.assertEqual([m for _,m in due_months(stamp(6,2))], ["116-01"])
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
+        page = "/admin/overtime"
+        browser = {"X-Sinpo-Overtime":"1"}
+
+        def schedule(name):
+            return self.client.post(page+"/month",headers=browser,
+                                    json=dict(action="schedule",month="115-11",leader=name))
+
+        def worker(action="claim", names=("甲",), **values):
+            return self.client.post("/api/sinposmart/overtime", headers={"X-Credential-Sync-Token":"gui-test"},
+                                    json=dict(action=action,leaders=list(names),daily=True,**values)).json
+
+        with mock.patch("ambulance_bot.overtime_web.time") as clock:
+            clock.time.return_value = stamp(1,1,59)
+            self.assertEqual(schedule("甲").status_code,403)
+            self.client.post(page+"/access",headers=browser,
+                             json=dict(action="setup",admin="admin-test",password="synthetic-test"))
+            self.assertIsNone(worker()["task"])
+            self.assertEqual(schedule("乙").status_code,409)
+            self.assertEqual(schedule("甲").status_code,200)
+            self.assertIsNone(worker()["task"])
+            clock.time.return_value = stamp(1,2)
+            self.assertIsNone(worker(names=("乙",))["task"])
+            for month in ("116-01","115-12"):
+                task=worker()["task"]
+                self.assertEqual((task["month"],task["leader"],task["scheduled"]),(month,"甲",True))
+                self.assertIsNone(worker()["task"])
+                worker("failed",job=task["job"],lease=task["lease"],code="unavailable")
+            self.assertIsNone(worker()["task"])
+            clock.time.return_value = stamp(6,12)
+            task=worker()["task"]
+            self.assertEqual(task["month"],"116-01")
+            worker("failed",job=task["job"],lease=task["lease"],code="closed")
+            self.assertIsNone(worker()["task"])
+            self.assertEqual(schedule("").status_code,200)
+            clock.time.return_value = stamp(7,2)
+            self.assertIsNone(worker()["task"])
+
+    def test_overtime_separate_password_and_job_lease(self):
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
+        browser = {"X-Sinpo-Overtime":"1"}
+        agent = {"X-Credential-Sync-Token":"gui-test"}
+        page = "/admin/overtime"
+        client = self.client
+        def month(action, **values):
+            return client.post(page+"/month", headers=browser,
+                               json=dict(month="115-11", action=action, **({"leader":"甲"} | values)))
+        def worker(action, **values):
+            return client.post("/api/sinposmart/overtime", headers=agent, json=dict(action=action, **values))
+
+        self.assertEqual(client.get(page).status_code,200)
+        self.assertEqual(month("read").status_code,403)
+        setup = dict(action="setup", password="synthetic-test", admin="wrong")
+        self.assertEqual(client.post(page+"/access",headers=browser,json=setup).status_code,403)
+        self.assertEqual(month("query").status_code,403)
+        setup["admin"]="admin-test"
+        self.assertEqual(client.post(page+"/access",headers=browser,json=setup).status_code,200)
+        self.assertEqual(client.post(page+"/month",headers=dict(browser,Origin="https://untrusted.invalid"),
+                                     json={"action":"query","month":"115-11"}).status_code,403)
+        self.assertEqual(client.post("/api/sinposmart/overtime",json={"action":"claim"}).status_code,403)
+        self.assertEqual(month("query").status_code,409)
+        self.assertEqual(worker("claim",leaders=["甲","乙"]).status_code,200)
+        self.assertEqual(month("leaders").json["leaders"],["甲","乙"])
+        self.assertEqual(month("query",leader="丙").status_code,409)
+        job = month("query").json["job"]
+        self.assertEqual(month("query",job=job).status_code,409)
+        first = worker("claim",leaders=["甲","乙"]).json["task"]
+        self.assertEqual(first["leader"],"甲")
+        self.assertIsNone(worker("claim",leaders=["甲"]).json["task"])
+        self.assertEqual(worker("failed",job=job,lease="wrong",code="closed").status_code,409)
+        self.assertEqual(month("cancel",job=job).status_code,200)
+        self.assertEqual(worker("failed",job=job,lease=first["lease"],code="closed").status_code,409)
+        job = month("query",job=job).json["job"]
+        task = worker("claim").json["task"]
+        self.assertEqual(worker("done",job=job,lease=task["lease"],result={"password":"test"}).status_code,400)
+        self.assertEqual(worker("failed",job=job,lease=task["lease"],code="account").status_code,200)
+        self.assertEqual(month("read").json["state"],"failed")
+        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"lock"}).status_code,200)
+        self.assertEqual(month("read").status_code,403)
+        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"admin-test"}).status_code,403)
+        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"synthetic-test"}).status_code,200)
+        self.assertEqual(month("read").status_code,200)
+
     def test_nas_index_shows_entry_buttons_only(self):
         response = self.client.get("/", headers={"Host": "100.114.126.58:8080"})
 
@@ -3673,7 +3766,8 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn("<h1>SinpoSmart</h1>", body)
         self.assertIn('href="/static/sinposmart-ui.css"', body)
         self.assertIn('class="portal-grid"', body)
-        self.assertEqual(6, body.count('class="choice-card portal-card'))
+        self.assertEqual(7, body.count('class="choice-card portal-card'))
+        self.assertGreater(body.index('href="/admin/overtime"'), body.index('href="/updates"'))
         self.assertIn("系統更新項目", body)
         self.assertIn('href="/updates"', body)
         self.assertNotIn("<style>", body)

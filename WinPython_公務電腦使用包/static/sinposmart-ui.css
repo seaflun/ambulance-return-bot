@@ -390,6 +390,10 @@ h1 {
   --choice-glow: rgba(180, 107, 0, .14);
 }
 
+.portal-card--overtime {
+  --choice-color: #116b74;
+}
+
 .portal-card--updates {
   --choice-color: #984267;
   --choice-soft: #fff0f6;

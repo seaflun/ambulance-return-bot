@@ -155,6 +155,7 @@ from ambulance_bot.site_diagnostics import (
     merge_diagnostic_fields,
     site_stage_from_detail,
 )
+from ambulance_bot.overtime_web import install_overtime
 from ambulance_bot.sinposmart_backend import (
     DutyGuiHeartbeatStore,
     SinpoSmartBackendStore,
@@ -465,6 +466,7 @@ def reject_cross_site_browser_mutations():
         "complete_site", "abort_task", "save_disaster_vehicle_option",
         "delete_disaster_vehicle_option", "request_disaster_vehicle_mileage_query",
         "save_disaster_action_package_options", "admin_public_pc_remote_update",
+        "overtime_month", "overtime_access",
         "admin_sinposmart_cancel_unreturned", "admin_sinposmart_remote_update", "admin_sinposmart_notice_credentials",
         "create_vehicle_option", "delete_vehicle_option", "request_vehicle_mileage_query",
         "save_civilpower_preferences", "request_civilpower_roster_query",
@@ -1740,6 +1742,9 @@ def render_disaster_vehicle_settings(
         form_values=dict(form_values or {}),
         refresh_manual_queries=any(manual_refresh_command_is_active(command) for command in commands),
     )
+
+
+install_overtime(app, lambda: artifacts_dir, lambda: remote_update_admin_token(), lambda: credential_sync_authorized())
 
 
 @app.get("/admin/public-pc")
