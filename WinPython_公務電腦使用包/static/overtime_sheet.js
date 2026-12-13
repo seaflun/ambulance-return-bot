@@ -30,10 +30,10 @@ function sheetPreview(people, tab, month) {
       for(const {kind,why,h,t} of grouped.values()){
         const pub=kind.includes("公假");
         found ||= pub;
-        record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||"事由待補"),pub?leave:notes);
+        record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||(pub?"事由待補":"")),pub?leave:notes);
       }
       if(!found && /[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
-      if(!grouped.size && /[^公停休○⊙□●路連\d\s]/.test(lower||upper))record(d,clean(lower||upper)+" 假別或事由待核",notes);
+      if(!grouped.size && (lower||upper).trim() && !/^(?:連?(?:差假|[○⊙△補停病事公外榮喪產婚特差出●生家娩流陪前休其□安勤延路❤原器災疫消]\ufe0f?)\d*\s*)+$/.test((lower||upper).trim()))record(d,clean(lower||upper)+" 假別或事由待核",notes);
       const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
       if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
       const pending=p.pending.includes(d);

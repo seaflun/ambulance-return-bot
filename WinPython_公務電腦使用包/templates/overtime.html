@@ -41,7 +41,7 @@
     <section class="row panel" id="schedule">
       <div><strong>每日 02:00 更新</strong><div id="dailyState" role="status"></div>
         <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small></div>
-      <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
+      <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
     </section>
     <div class="row" id="state"><span id="status" role="status"></span><button id="cancel" hidden>取消查詢</button></div>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
@@ -49,7 +49,7 @@
     <div id="results" hidden>
       <section id="metrics" class="panel"></section>
       <div class="row tools"><div class="segments" id="filters"><button data-filter="all">全部人員</button><button data-filter="pending">停休待查</button><button data-filter="gaps">休息待補</button></div>
-        <button id="missing">補查缺漏</button><button id="rules"><svg><use href="#sliders"/></svg>查核規則</button></div>
+        <button id="missing">補查缺漏</button></div>
       <section class="panel split">
         <aside><input type="search" id="search" placeholder="搜尋番號或姓名" aria-label="搜尋番號或姓名"><div id="list"></div></aside>
         <article id="detail">
@@ -71,8 +71,7 @@
 </main>
 <dialog id="editor"><form id="changes">
   <div class="row"><h2 id="editTitle"></h2><button type="button" class="plain" id="close">取消</button></div>
-  <div id="settings"><p>規則只套用到所選月份。月加休是每日應休之外的時數。</p><div id="fields"></div>
-    <label id="activeLabel">本員外勤在職日<input id="active" type="number" min="0" max="31" placeholder="尚未確認"></label></div>
+  <div id="settings"><p>套用至同年度所有月份及全隊人員。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div></div>
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>

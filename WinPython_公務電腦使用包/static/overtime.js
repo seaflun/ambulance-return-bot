@@ -37,6 +37,7 @@ $("disableDaily").onclick=()=>schedule("");
 function queryState(){
   dailyState();
   const busy=["queued","running"].includes(current.state);
+  $("rules").disabled=busy||working||!current.state;
   $("leader").disabled=busy||working||!$("leader").options.length;
   $("query").disabled=busy||working||!$("leader").value||!current.state;
 }
@@ -96,7 +97,7 @@ function gate(initial) {
   $("preview").replaceChildren();$("destination").textContent="";
   current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;
   for(const id of ["list","days","warnings","text","name","role","summary","status","pairs","candidates","metrics","time","editTitle"]) $(id).replaceChildren();
-  $("search").value=""; $("active").value=""; $("whole").checked=false; $("gate").reset();
+  $("search").value=""; $("whole").checked=false; $("gate").reset();
   setup=initial;
   $("gate").hidden=false;
   $("adminGroup").hidden=$("confirmGroup").hidden=!setup;
@@ -148,11 +149,12 @@ async function reload(){
     if(seq!==version)return;
     current=next;
     const busy=["queued","running"].includes(current.state);
+    $("empty").querySelector("h2").textContent=current.state==="invalid"?"已隱藏舊查詢結果":"這個月尚未查詢";
     $("status").textContent=(current.info||"")+(data() && current.state!=="done"?" · 下方保留上次成功結果":"");
     $("state").classList.toggle("busy",busy);
     $("cancel").hidden=!busy;
     queryState();
-    for(const id of ["missing","verify","rules","transfer"])$(id).disabled=busy;
+    for(const id of ["missing","verify","transfer"])$(id).disabled=busy||!data();
     $("empty").hidden=!!data()||busy;
     $("results").hidden=!data();
     if(data()){
@@ -170,8 +172,9 @@ async function submit(action,fields={}){
   const seq=++version;
   $("year").disabled=$("month").disabled=true;
   try{
-    await api("month",{action,month:month(),index:selected,job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
-    if(seq===version){$("editor").close();await reload();}
+    const response=await api("month",{action,month:month(),...(action==="verify"||action==="review"?{index:selected}:{}),job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
+    if(seq===version){$("editor").close();await reload();
+      if(response.saved)$("status").textContent="已儲存全隊年度規則。";}
   }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
   finally{working=false;queryState();$("year").disabled=$("month").disabled=false;}
 }
@@ -195,7 +198,7 @@ function list(){
     (p.name.includes(needle)||String(p.number).includes(needle)));
   if(!items.some(entry=>entry.i===selected)&&items.length)selected=items[0].i;
   $("list").replaceChildren(...items.map(({p,i})=>{
-    const btn=el("button",(p.number?p.number+"　":"")+p.name);
+    const btn=el("button",p.name+(p.number?"（"+p.number+" 番）":""));
     const tag=el("span",p.pending.length?"待查 "+p.pending.length:outstanding(p)>0?"待補 "+outstanding(p)+"h":p.warnings.length?"待核":"");
     btn.append(tag);btn.setAttribute("aria-pressed",String(i===selected));
     btn.onclick=()=>{selected=i;list();$("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});};
@@ -211,7 +214,7 @@ $("tabs").onclick=e=>{if(e.target.dataset.page){tab=e.target.dataset.page;render
 $("whole").onchange=render;
 function render(){
   const p=person();
-  $("name").textContent=(p.number?p.number+" 番　":"")+p.name;
+  $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
   $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
   $("summary").textContent=p.summary;
   $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
@@ -267,7 +270,7 @@ $("copy").onclick=async()=>{
   }
   $("copy").textContent="已複製";setTimeout(()=>$("copy").textContent="複製表格",1800);
 };
-const labels={member:"隊員每日休息（時）",officer:"幹部每日休息（時）",extra:"每月另加（時）",first:"中段起算（日）",second:"高段起算（日）",low:"低段月補（日）",mid:"中段月補（日）",high:"高段月補（日）"};
+const labels={monthly:"⊙ 月輪休（天／月）",extra:"每月加休（小時）",member:"隊員每日休息（小時）",officer:"幹部每日休息（小時）"};
 function field(label,value,min,max){
   const box=el("label",label), input=el("input");
   input.type="number";input.required=true;input.min=min;input.max=max;input.value=value;
@@ -275,15 +278,28 @@ function field(label,value,min,max){
 }
 function edit(mode){
   error();$("editError").textContent="";
-  const p=person();editing=mode;
-  $("editTitle").textContent=p.name+" · "+(mode==="rules"?"全隊月規則":"休息遞補");
+  const p=mode==="rules"?null:person();editing=mode;
+  $("editTitle").textContent=mode==="rules"?$("year").value+" 年 · 全隊查核規則":p.name+" · 休息遞補";
   $("settings").hidden=mode!=="rules";$("moves").hidden=mode==="rules";
-  $("fields").replaceChildren(...Object.entries(labels).map(([key,label])=>{
-    const box=field(label,data().rule[key],["member","officer"].includes(key)?1:0,31);
-    box.lastChild.name=key;return box;
-  }));
-  $("active").value=p.active??"";$("active").max=p.top.length;
-  $("pairs").replaceChildren();p.moves.forEach(addPair);
+  $("fields").replaceChildren();
+  if(mode==="rules"){
+    const year=Number($("year").value);
+    const rule=current.annual||{monthly:year>=116?3:2,extra:year>=116?0:2,member:2,officer:year>=116?4:2};
+    for(const [key,label] of Object.entries(labels)){
+      const box=field(label,rule[key],["member","officer"].includes(key)?1:0,key==="monthly"?31:24);
+      box.lastChild.name=key;
+      $("fields").append(box);
+    }
+  }
+  $("pairs").replaceChildren();
+  if(mode==="rules"){
+    $("candidates").textContent="";
+    $("save").textContent="儲存並重新核對全隊";
+    $("editor").showModal();
+    return;
+  }
+  $("save").textContent="儲存遞補並重新核對";
+  p.moves.forEach(addPair);
   $("candidates").textContent=p.reports[1].split("休息遞補").pop().trim()||"未見一般班休息缺額。";
   $("editor").showModal();
 }
@@ -300,9 +316,10 @@ $("close").onclick=()=>$("editor").close();$("add").onclick=()=>addPair();
 $("changes").onsubmit=e=>{
   e.preventDefault();
   const rule=Object.fromEntries([...$("fields").querySelectorAll("input")].map(x=>[x.name,+x.value]));
+  if(editing==="rules")return submit("rules",{rule});
   const moves=[...$("pairs").children].map(box=>[...box.querySelectorAll("input")].map(x=>x.type==="number"?+x.value:x.value.trim()));
-  if(rule.first>=rule.second||moves.some(m=>m[0]>=m[1]))return error("請核對級距及補回日期，補回日須晚於原日。");
-  submit("review",{rule,moves,active:$("active").value===""?null:+$("active").value});
+  if(moves.some(m=>m[0]>=m[1]))return error("補回日須晚於原日。");
+  submit("review",{moves});
 };
 window.addEventListener("pagehide",()=>gate(false));
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

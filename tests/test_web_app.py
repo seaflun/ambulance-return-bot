@@ -3734,6 +3734,12 @@ process.stdout.write(JSON.stringify(states));
                                      json={"action":"query","month":"115-11"}).status_code,403)
         self.assertEqual(client.post("/api/sinposmart/overtime",json={"action":"claim"}).status_code,403)
         self.assertEqual(month("query").status_code,409)
+        rule = dict(member=2, officer=2, monthly=2, extra=2)
+        self.assertEqual(month("rules", rule=dict(rule, monthly=-1)).status_code, 400)
+        self.assertTrue(month("rules", rule=rule).json["saved"])
+        for target, expected in [("115-12", rule), ("116-01", None)]:
+            reply = client.post(page+"/month", headers=browser, json=dict(action="read", month=target))
+            self.assertEqual(reply.json["annual"], expected)
         self.assertEqual(worker("claim",leaders=["甲","乙"]).status_code,200)
         self.assertEqual(month("leaders").json["leaders"],["甲","乙"])
         self.assertEqual(month("query",leader="丙").status_code,409)
@@ -3755,6 +3761,28 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"admin-test"}).status_code,403)
         self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"synthetic-test"}).status_code,200)
         self.assertEqual(month("read").status_code,200)
+
+        import sqlite3
+        fields = "role number plan details stats approvals moves active warnings workdays rest_total pending summary gaps capacity notes"
+        person = dict.fromkeys(fields.split(), [])
+        person.update(name="tyfd00000", top=[""]*30, lower=[""]*30, reports=[""]*3)
+        stored = dict(month="115-11", people=[person], rule={}, queried="")
+        from contextlib import closing
+        with closing(sqlite3.connect(app_module.artifacts_dir / "overtime/audit.sqlite")) as db, db:
+            db.execute("UPDATE months SET state='done',result=? WHERE month='115-11'", (json.dumps(stored),))
+        hidden = month("read").json
+        self.assertIsNone(hidden["result"])
+        self.assertNotIn("tyfd00000", str(hidden))
+        self.assertEqual(month("verify", job=job, index=0).status_code, 409)
+        worker("claim", leaders=["甲"])
+        self.assertNotEqual(hidden["job"], job)
+        self.assertEqual(month("leaders").json["current_job"], hidden["job"])
+        job = month("query", job=hidden["job"]).json["job"]
+        task = worker("claim").json["task"]
+        self.assertIsNone(task["previous"])
+        person.update(name="測試", reports=["tyfd00000", "", ""])
+        self.assertEqual(worker("done", job=job, lease=task["lease"], result=stored).status_code, 400)
+        self.assertEqual(month("read").json["state"], "failed")
 
     def test_nas_index_shows_entry_buttons_only(self):
         response = self.client.get("/", headers={"Host": "100.114.126.58:8080"})

@@ -46,6 +46,21 @@ def enqueue(db, command, now, job):
                (command["month"], job, now, json.dumps(command, ensure_ascii=False)))
 
 
+def annual_rule(db, month):
+    saved = db.execute("SELECT rule FROM annual_rules WHERE year=?", (month[:3],)).fetchone()
+    return json.loads(saved[0]) if saved else None
+
+
+def apply_annual_rule(db, month, rule, now):
+    db.execute("INSERT OR REPLACE INTO annual_rules VALUES(?,?)", (month[:3], json.dumps(rule)))
+    rows = db.execute("SELECT * FROM months WHERE month LIKE ? AND month<>?",
+                      (month[:3]+"-%", month)).fetchall()
+    for other in rows:
+        if other["state"] in ("queued", "running") or not safe_result(other):
+            continue
+        enqueue(db, dict(action="rules", month=other["month"], refresh=True), now, secrets.token_hex(16))
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
     @contextmanager
     def transaction():
@@ -61,6 +76,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS timing (month TEXT PRIMARY KEY, started INTEGER, elapsed INTEGER)")
             db.execute("CREATE TABLE IF NOT EXISTS daily (id INTEGER PRIMARY KEY, leader TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runs (month TEXT PRIMARY KEY, day TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -175,25 +191,29 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("INSERT OR REPLACE INTO daily VALUES(1,?)", (leader,))
                 config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
                 return response(leaders=names, daily=config[0] if config else "",
-                                current_job=row["job"] if row else None)
+                                current_job=visible_job(row))
             if action == "read":
                 if not row:
-                    return response(state="empty")
+                    return response(state="empty", annual=annual_rule(db, month))
                 timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
+                result = safe_result(row)
+                if row["state"] == "done" and not result:
+                    return response(state="invalid", job=visible_job(row), result=None, annual=annual_rule(db, month),
+                                    info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],
                                 seconds=timing[0] if timing else None,
-                                job=row["job"], result=json.loads(row["result"]))
+                                job=row["job"], annual=annual_rule(db, month), result=result)
             if action == "cancel":
                 if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
                     abort(409)
                 db.execute("UPDATE months SET state='cancelled',lease='',info='已取消' WHERE month=?", (month,))
                 return response()
-            if action not in ("query","verify","missing","review"):
+            if action not in ("query","verify","missing","review","rules"):
                 abort(400)
-            if row and (row["state"] in ("queued","running") or row["job"] != data.get("job")):
+            if row and (row["state"] in ("queued","running") or visible_job(row) != data.get("job")):
                 abort(409)
-            previous = json.loads(row["result"]) if row else None
-            if action != "query" and not previous:
+            previous = safe_result(row)
+            if action not in ("query", "rules") and not previous:
                 abort(409)
             command = {"action":action, "month":month}
             if action == "query":
@@ -206,16 +226,23 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
                     abort(400)
                 command["index"] = index
-            if action == "review":
+            if action == "rules":
                 rule = data.get("rule")
-                if (not isinstance(rule,dict) or set(rule) != {"member","officer","extra","low","mid","high","first","second"}
-                        or any(type(x) is not int or not 0 <= x <= 31 for x in rule.values())
-                        or rule["first"] >= rule["second"] or not rule["member"] or not rule["officer"]):
+                if (not isinstance(rule, dict) or set(rule) != {"member","officer","extra","monthly"}
+                        or any(type(x) is not int for x in rule.values())
+                        or not 0 <= rule["monthly"] <= 31 or not 0 <= rule["extra"] <= 24
+                        or not all(1 <= rule[k] <= 24 for k in ("member", "officer"))):
                     abort(400)
+                if db.execute("SELECT 1 FROM months WHERE month LIKE ? AND state IN ('queued','running')",
+                              (month[:3]+"-%",)).fetchone():
+                    abort(409)
+                if not previous:
+                    apply_annual_rule(db, month, rule, now)
+                    return response(saved=True)
+                command["rule"] = rule
+            if action == "review":
                 days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-                active, moves = data.get("active"), data.get("moves")
-                if active is not None and (type(active) is not int or not 0 <= active <= days):
-                    abort(400)
+                moves = data.get("moves")
                 if not isinstance(moves,list) or len(moves)>64:
                     abort(400)
                 for move in moves:
@@ -223,7 +250,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             or not 1 <= move[0] < move[1] <= days or not 1 <= move[2] <= 24
                             or not isinstance(move[3],str) or len(move[3])>80):
                         abort(400)
-                command.update(rule=rule, active=active, moves=moves)
+                command["moves"] = moves
             job = secrets.token_hex(16)
             enqueue(db, command, now, job)
             return response(job=job, state="queued")
@@ -256,8 +283,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 lease = secrets.token_hex(24)
                 db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
                            (now,lease,row["month"]))
-                return response(task=dict(json.loads(row["command"]), job=row["job"], lease=lease,
-                                          previous=json.loads(row["result"])))
+                command = json.loads(row["command"])
+                command.setdefault("rule", annual_rule(db, row["month"]))
+                return response(task=dict(command, job=row["job"], lease=lease,
+                                          previous=safe_result(row)))
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
                 abort(400)
@@ -278,10 +307,25 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             elif phase == "done":
                 result = data.get("result")
                 if not valid_result(result,row["month"]):
+                    if isinstance(result, dict) and "people" in result:
+                        db.execute("UPDATE months SET updated=?,state='failed',lease='',info=? WHERE job=?",
+                                   (now, "資料格式或姓名異常，已阻擋。請確認值班台版本。", job))
+                        return response(), 400
                     abort(400)
                 if json.loads(row["command"])["action"] == "query":
                     db.execute("UPDATE timing SET elapsed=max(0,?-started) WHERE month=?", (now,row["month"]))
-                info = "每日更新完成" if json.loads(row["command"]).get("scheduled") else "核對完成"
+                command = json.loads(row["command"])
+                expected = command.get("rule") or annual_rule(db, row["month"])
+                if expected and result["rule"] != expected:
+                    db.execute("UPDATE months SET updated=?,state='failed',lease='',info=? WHERE job=?",
+                               (now, "年度規則不符，請確認值班台版本後重查", job))
+                    return response(), 409
+                info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command["action"] == "rules" and not command.get("refresh"):
+                    apply_annual_rule(db, row["month"], command["rule"], now)
+                    info = "全隊年度規則已儲存，其他有效月份依序重算"
+                if any(not p["number"] for p in result["people"]):
+                    info += "，部分或全部人員未比對 Excel"
                 if any(p["pending"] for p in result["people"]):
                     info += "，仍有停休待查"
                 db.execute("UPDATE months SET result=?,stamp=?,updated=?,state='done',lease='',info=? WHERE job=?",
@@ -291,15 +335,41 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             return response()
 
 
+def visible_job(row):
+    if not row:
+        return None
+    if row["state"] == "done" and safe_result(row) is None:
+        return "hidden-" + row["job"]
+    return row["job"]
+
+
+def safe_result(row):
+    if row:
+        try:
+            result = json.loads(row["result"])
+            if valid_result(result, row["month"]):
+                result["people"].sort(key=lambda p: (
+                    int(p["number"]) if str(p["number"]).isdigit() and int(p["number"]) > 0 else 99999,
+                    p["name"]))
+                return result
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
 def valid_result(result, month):
     if not isinstance(result,dict) or set(result) != {"month","people","rule","queried"} or result["month"] != month:
         return False
     people = result["people"]
     if not isinstance(people,list) or not 1 <= len(people) <= 100:
         return False
+    if re.search(r"[a-z][1289]\d{8}|tyfd\d+", json.dumps(result, ensure_ascii=False), re.I):
+        return False
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-    return all(isinstance(p,dict) and set(p) == allowed and isinstance(p["name"],str) and p["name"]
+    return all(isinstance(p,dict) and (set(p) | {"active"}) == allowed and isinstance(p["name"],str)
+               and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
+               and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(isinstance(p[field],list) and len(p[field])==n
                        for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)
