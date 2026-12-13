@@ -3663,6 +3663,55 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_workbook(self):
+        import tempfile, openpyxl, base64, hashlib
+        from pathlib import Path
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
+        def web(action, month="115-12", **fields):
+            return self.client.post("/admin/overtime/month", headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action, month=month, **fields))
+        def worker(action, **fields):
+            return self.client.post("/api/sinposmart/overtime", headers={"X-Credential-Sync-Token":"gui-test"},
+                                    json=dict(action=action, **fields))
+        self.assertEqual(web("books").status_code, 403)
+        self.client.post("/admin/overtime/access", headers={"X-Sinpo-Overtime":"1"},
+                         json=dict(action="setup", password="synthetic-test", admin="admin-test"))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("ambulance_bot.overtime_web.BOOK_ROOT", Path(tmp)):
+            folder = Path(tmp)/"115"/"12月"
+            folder.mkdir(parents=True)
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "輪休"
+            ws["D2"], ws["E2"], ws["G2"] = 115, 12, 31
+            ws.append(["番號","姓名","班表欄位"])
+            ws.append([2,"甲","A班"])
+            ws.append([3,"乙","實習生"])
+            main = "新坡勤務表115年12月.xlsm"
+            copy = "複本 "+main
+            for name in (copy, main, "~$"+main):
+                wb.save(folder/name)
+            data = web("books").json
+            self.assertEqual(data["selected"], main)
+            self.assertEqual(len(data["files"]), 2)
+            self.assertEqual(web("selectBook", name="../"+main).status_code,400)
+            self.assertEqual(web("selectBook", name=copy).json["selected"], copy)
+            self.assertEqual(web("books").json["selected"], copy)
+            self.assertFalse(web("books", "115-11").json["selected"])
+            self.assertEqual(web("roster", name=copy).json["members"], [[2,"甲","A班"],[3,"乙","實習生"]])
+            worker("claim", leaders=["甲"])
+            self.assertEqual(web("query", leader="甲").status_code,200)
+            self.assertIsNone(worker("claim", leaders=["甲"]).json["task"])
+            task = worker("claim", leaders=["甲"], books=True).json["task"]
+            ticket = dict(job=task["job"],lease=task["lease"],offset=0)
+            self.assertEqual(worker("book", **dict(ticket,lease="x")).status_code,409)
+            result = worker("book", **ticket).json
+            raw = (folder/copy).read_bytes()
+            self.assertEqual(base64.b64decode(result["chunk"]),raw)
+            self.assertEqual(result["digest"], hashlib.sha256(raw).hexdigest())
+            (folder/copy).rename(folder/"changed.xlsm")
+            self.assertEqual(worker("book", **ticket).status_code,409)
+
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months
         def stamp(day, hour, minute=0):

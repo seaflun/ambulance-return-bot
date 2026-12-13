@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1354') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1354') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1354') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1438') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1438') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1438') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -38,6 +38,17 @@
         <button disabled id="query" class="primary">查詢全隊</button>
       </div>
     </div>
+    <section class="row panel" id="bookCard">
+      <div><label for="bookPick"><strong>NAS 勤務表</strong></label><div id="bookState" role="status"></div></div>
+      <div class="row">
+        <select id="bookPick" disabled></select>
+        <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button>
+      </div>
+    </section>
+    <dialog id="bookDialog" aria-labelledby="bookTitle">
+      <div class="row"><h2 id="bookTitle">名冊預覽</h2><button id="bookClose">關閉</button></div>
+      <p id="bookCaption"></p><ol id="bookMembers"></ol>
+    </dialog>
     <section class="row panel" id="schedule">
       <div><strong>每日 02:00 更新</strong><div id="dailyState" role="status"></div>
         <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small></div>

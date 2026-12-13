@@ -1,4 +1,6 @@
 Flask>=3.0,<4
+openpyxl>=3.1.5,<4
+defusedxml>=0.7,<1
 customtkinter>=5.2,<6
 python-dotenv>=1.0,<2
 selenium>=4.21,<5

@@ -7,6 +7,53 @@ const el = (tag, value) => {
 };
 let current = {}, selected = 0, lastReport = "1", tab = "1", filter = "all", editing, setup, configured;
 let timer, expiry, version = 0, working = false, officerTimer, rosterVersion=0, exportText="";
+let bookSeq=0, bookBusy=false, bookReady=false;
+function clearBooks(){
+  ++bookSeq;
+  bookBusy=bookReady=false;
+  $("bookDialog").close();
+  for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
+  $("bookRefresh").disabled=false;
+}
+async function books(action="books"){
+  const seq=++bookSeq, requested=month(), name=$("bookPick").value;
+  bookBusy=true;
+  queryState();
+  $("bookState").textContent=action==="books"?"正在搜尋勤務表…":"正在核對工作表月份與名冊…";
+  try{
+    const result=await api("month",{month:requested,action,name});
+    if(seq!==bookSeq)return;
+    if(action==="roster"){
+      $("bookMembers").replaceChildren(...result.members.map(([no,person,kind])=>
+        el("li",no+" 番　"+person+"　"+(kind==="實習生"?"實習生（排除）":kind))));
+      const count=result.members.filter(row=>row[2]!=="實習生").length;
+      $("bookCaption").textContent=name+" · 共 "+result.members.length+" 人，扣除實習生後 "+count+" 人";
+      $("bookState").textContent="名冊已核對 · 每日更新與全隊作業共用";
+      $("bookDialog").showModal();
+      return;
+    }
+    const options=result.files.map(f=>new Option(f.name+"　·　"+new Date(f.mtime*1000).toLocaleString("zh-TW",
+      {timeZone:"Asia/Taipei",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false}),f.name));
+    if(!result.selected)options.unshift(new Option("請選擇當月勤務表",""));
+    $("bookPick").replaceChildren(...options);
+    $("bookPick").value=result.selected;
+    bookReady=!!result.selected||!result.mounted;
+    $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
+      result.selected?(action==="selectBook"?"已儲存 · ":"")+"每日更新與全隊作業共用 · 切換檔案後請重新查詢":
+      result.files.length?"找不到指定檔案，請選擇勤務表":"本月資料夾查無勤務表";
+  }catch(e){
+    if(seq!==bookSeq)return;
+    bookReady=false;
+    $("bookPick").replaceChildren();
+    $("bookState").textContent=e.message+" 請重新搜尋。";
+  }finally{
+    if(seq===bookSeq){bookBusy=false;queryState();}
+  }
+}
+$("bookRefresh").onclick=()=>books();
+$("bookPick").onchange=()=>books($("bookPick").value?"selectBook":"books");
+$("bookPreview").onclick=()=>books("roster");
+$("bookClose").onclick=()=>$("bookDialog").close();
 let assigned="",savingDaily=false;
 function dailyState(){
   const chosen=$("leader").value;
@@ -39,7 +86,11 @@ function queryState(){
   const busy=["queued","running"].includes(current.state);
   $("rules").disabled=busy||working||!current.state;
   $("leader").disabled=busy||working||!$("leader").options.length;
-  $("query").disabled=busy||working||!$("leader").value||!current.state;
+  $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
+  $("bookRefresh").disabled=bookBusy;
+  $("bookPreview").disabled=bookBusy||!$("bookPick").value;
+  $("teamOpen").disabled=$("cleanupOpen").disabled=bookBusy||!bookReady;
+  $("query").disabled=busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
 async function officers(){
   const seq=++rosterVersion;
@@ -86,6 +137,7 @@ async function api(path, payload) {
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1"},body:JSON.stringify(payload)});
   if (!r.ok) {
     if ((path==="month"||path==="team") && r.status===403) gate(false);
+    if(r.status===422)throw new Error("勤務表月份、天數或名冊格式不符。");
     throw new Error(code[r.status] || "無法連線至超勤服務，請稍後再試。");
   }
   return r.json();
@@ -168,6 +220,7 @@ $("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
 $("teamPreview").onclick=()=>teamRequest("preview");
 $("teamConfirm").onclick=()=>{if(reviewed)teamRequest("confirm");};
 function gate(initial) {
+  clearBooks();
   resetTeam();$("teamDialog").close();
   version++;
   clearTimeout(timer);
@@ -222,7 +275,7 @@ function openMonth(){
   current={};selected=0;filter="all";tab=lastReport="1";$("search").value="";$("editor").close();error();
   $("results").hidden=$("empty").hidden=true;$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
-  reload();
+  clearBooks();books();reload();
 }
 async function reload(){
   const seq=++version;

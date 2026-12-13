@@ -21,6 +21,12 @@ services:
     ports:
       - "8080:8080"
     volumes:
+      - type: bind
+        source: /volume1/nas/公務同仁用資料夾/☆★勤務表家★☆
+        target: /data/duty-books
+        read_only: true
+        bind:
+          create_host_path: false
       - ./:/app
       - type: bind
         source: /volume1/nas/救護硬碟/救護密錄器及行車紀錄器

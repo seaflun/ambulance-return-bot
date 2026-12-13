@@ -1,6 +1,10 @@
 """NAS-only overtime queue. No portal credentials or browser sessions cross this boundary."""
 from contextlib import contextmanager, closing
 from datetime import datetime, timedelta, timezone
+import base64
+import hashlib
+import io
+from pathlib import Path
 import calendar
 import hmac
 import json
@@ -12,6 +16,66 @@ import time
 from flask import abort, jsonify, render_template, request
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
+
+
+BOOK_ROOT = Path("/data/duty-books")
+
+
+def book_list(db, month):
+    year, number = map(int, month.split("-"))
+    folder = BOOK_ROOT / str(year) / f"{number}月"
+    official = f"新坡勤務表{year}年{number}月.xlsm"
+    saved = db.execute("SELECT name FROM books WHERE month=?", (month,)).fetchone()
+    selected = saved[0] if saved else official
+    files = {}
+    if folder.parent.is_symlink() or folder.is_symlink():
+        abort(409)
+    if folder.is_dir():
+        for path in folder.iterdir():
+            if (not path.name.startswith(("~$", ".")) and path.suffix.lower() in (".xlsx", ".xlsm")
+                    and not path.is_symlink() and path.is_file()):
+                files[path.name] = int(path.stat().st_mtime)
+    return selected, files, folder
+
+
+def book_bytes(folder, name):
+    path = folder / name
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16*1024*1024:
+        abort(409)
+    before = path.stat()
+    raw = path.read_bytes()
+    if not raw or len(raw) != before.st_size or before.st_mtime_ns != path.stat().st_mtime_ns:
+        abort(409)
+    return raw
+
+
+def book_roster(raw, month):
+    import openpyxl
+    year, number = map(int, month.split("-"))
+    book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+    try:
+        first = book.worksheets[0]
+        if tuple(int(first.cell(2, i).value) for i in (4, 5, 7)) != (
+                year, number, calendar.monthrange(year+1911, number)[1]):
+            raise ValueError
+        sheet, = [s for s in book if "輪休" in s.title]
+        columns = None
+        members = []
+        for row in sheet.values:
+            values = ["".join(str(v or "").split()) for v in row]
+            if columns is None:
+                labels = ("番號","姓名","班表欄位")
+                if set(labels) <= set(values):
+                    columns = [values.index(k) for k in labels]
+                continue
+            no, name, role = (values[i] for i in columns)
+            if no.isdigit() and int(no) and name:
+                members.append((int(no),name,role))
+        if not members:
+            raise ValueError
+        return sorted(members)
+    finally:
+        book.close()
 
 
 def due_months(now):
@@ -103,6 +167,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
                        "targets TEXT, expires INTEGER, state TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -266,6 +331,29 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             expire(db, now)
             row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             action = data.get("action")
+            if action in ("books","selectBook","roster"):
+                selected, files, folder = book_list(db, month)
+                name = data.get("name")
+                if action != "books":
+                    if not isinstance(name, str) or name not in files:
+                        abort(400)
+                    try:
+                        members = book_roster(book_bytes(folder, name), month)
+                    except Exception:
+                        abort(422)
+                    if action == "roster":
+                        return response(members=members)
+                    active = team_row(db, now)
+                    if ((row and row["state"] in ("queued","running")) or
+                            (active and active["month"] == month and active["state"] in
+                             ("queued","previewing","confirmed","writing"))):
+                        abort(409)
+                    if active and active["month"] == month and active["state"] == "ready" and name != selected:
+                        db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
+                    selected = name
+                    db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
+                return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
+                                selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
             if action in ("leaders","schedule"):
                 record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
                 names = json.loads(record[0]) if record else []
@@ -360,12 +448,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=None)
                 if team and team["state"] in ("previewing","writing"):
                     return response(task=None)
+                mounted = BOOK_ROOT.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
+                if mounted and data.get("books") is not True:
+                    return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
                     cleanup = team["mode"] == "cleanup"
                     if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
                         return response(task=None)
                     preview = team["state"] == "queued"
-                    extra = {}
+                    extra = dict(nasBook=mounted)
                     if cleanup and not preview:
                         selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
                         if not selection or not selection[0]:
@@ -392,11 +483,34 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            (now,lease,row["month"]))
                 command = json.loads(row["command"])
                 command.setdefault("rule", annual_rule(db, row["month"]))
-                return response(task=dict(command, job=row["job"], lease=lease,
+                return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                                           previous=safe_result(row)))
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
                 abort(400)
+            if data.get("action") == "book":
+                if team and team["job"] == job and team["lease"] == lease and team["state"] in ("previewing","writing"):
+                    month = team["month"]
+                else:
+                    item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
+                                      (job,lease)).fetchone()
+                    if not item or json.loads(item["command"])["action"] != "query":
+                        abort(409)
+                    month = item["month"]
+                name, files, folder = book_list(db, month)
+                if name not in files:
+                    abort(409)
+                raw = book_bytes(folder, name)
+                offset = data.get("offset")
+                if type(offset) is not int or not 0 <= offset < len(raw):
+                    abort(400)
+                if not offset:
+                    try:
+                        book_roster(raw, month)
+                    except Exception:
+                        abort(422)
+                return response(size=len(raw), digest=hashlib.sha256(raw).hexdigest(),
+                                chunk=base64.b64encode(raw[offset:offset+786432]).decode())
             if team and team["job"] == job:
                 if team["state"] not in ("previewing","writing") or team["lease"] != lease:
                     abort(409)
@@ -426,7 +540,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(409)
             phase = data.get("action")
             if phase in ("progress","failed"):
-                messages = {"base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
+                messages = {"book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
                             "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}

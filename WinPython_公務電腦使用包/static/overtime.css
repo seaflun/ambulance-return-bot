@@ -147,3 +147,12 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 .split aside{background:var(--bg)}
 .split #list button:not([aria-pressed=true]){background:transparent}
 .split #list button:hover{background:var(--tint)}
+
+#bookCard{padding:16px 20px;margin-bottom:14px;justify-content:space-between;flex-wrap:wrap;gap:12px}
+#bookCard .row{gap:10px;flex-wrap:wrap}
+#bookState,#bookCaption{color:var(--muted);font-size:14px;margin-top:4px}
+#bookPick{border:1px solid var(--line);padding-inline:12px;max-width:min(560px,80vw);font-variant-numeric:tabular-nums}
+#bookDialog{width:min(820px,92vw);max-height:82vh;overflow:auto}
+#bookDialog .row{justify-content:space-between}
+#bookMembers{list-style:none;padding:0;columns:2 280px;column-gap:32px;font-variant-numeric:tabular-nums}
+#bookMembers li{padding:10px 0;border-bottom:1px solid var(--line);break-inside:avoid}
