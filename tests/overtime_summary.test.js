@@ -19,6 +19,8 @@ test("future dates are not overdue, due gaps still matter",()=>{
   assert.equal(run(x,2).state,"future");
   assert.equal(run(x,3).state,"review");
   assert.equal(run({top:["⊙","休0","⊙"],gaps:{2:2}},2).gap,2);
+  assert.deepEqual(run({},0).later,["待勤務日確認"]);
+  assert.deepEqual(run({gaps:{2:2}},1).later,["休息時數"]);
   assert.equal(run({top:["○","休2","⊙"]},2).state,"future");
   assert.equal(run({top:["○","休2","⊙"]}).state,"review");
 });

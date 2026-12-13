@@ -114,7 +114,7 @@ function auditRow(p,rule,month,through,plan={}){
     const moved=invalid?0:p.moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
     if(missing){
-      if(day>through)later.add("休息未到期");
+      if(day>through)later.add("休息時數");
       else gap+=missing;
     }else if(plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
@@ -155,7 +155,7 @@ function auditRow(p,rule,month,through,plan={}){
     const dated=warning.match(/^(\d+)日/);
     when(dated?+dated[1]:0,"來源待核");
   }
-  if(through===0)later.add("尚未到期");
+  if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
   return {p,state,events,leave,stops,evidence,hours,expected,monthly,monthIssue,gap,restIssue,rotationDays,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};

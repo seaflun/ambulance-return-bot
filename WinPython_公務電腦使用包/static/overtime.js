@@ -558,7 +558,11 @@ async function submit(action,fields={}){
 }
 for(const id of ["query","missing","duty","verify","cancel"])$(id).onclick=()=>submit(id);
 let audits=[],through=0;
-const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"尚未到期",done:"已完成"};
+const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"待勤務日確認",done:"已完成"};
+function futureNotes(row){
+  if(row.state==="future")return row.later.filter(s=>s!==states.future);
+  return row.later.map(s=>s===states.future?s:states.future+" · "+s);
+}
 const business={
   all:["全部業務",()=>true],public:["公假紀錄",r=>r.leave.length],
   notices:["公假通報待確認",r=>r.evidence.some(e=>e.ref.state!=="符合")],
@@ -760,7 +764,7 @@ function teamReport(group){
     const status=el("div"),tag=el("strong",states[r.state]);
     tag.className="badge "+r.state;status.append(tag);
     const reasons=r.issues.flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
-      .concat(r.later.map(s=>"未到期 · "+s));
+      .concat(futureNotes(r));
     if(reasons.length)status.append(el("small",reasons.join("\n")));
     for(const {d,ref} of r.evidence){
       const line=noticeLine(ref,true);
@@ -901,7 +905,7 @@ function render(){
   $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
   $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
   const audit=audits[selected];
-  $("summary").textContent=[states[audit.state],...audit.issues,...audit.later.map(s=>"未到期 · "+s),
+  $("summary").textContent=[states[audit.state],...audit.issues,...futureNotes(audit),
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時",
     ...(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效")?["已補足"]:[])].join("　");
   $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
@@ -915,9 +919,9 @@ function render(){
     const reason=current.restReasons?.[selected]?.[d]||"";
     const linked=p.moves.filter(([from])=>from===d);
     const delayed=reason&&!audit.rotationDays.has(d);
-    if(p.pending.includes(d))msg.push(d>through?"停休尚未到期":"停休待查");
+    if(p.pending.includes(d))msg.push(d>through?"停休 · "+states.future:"停休待查");
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
-    if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息尚未到期":remaining>0?"尚缺 "+remaining+" 小時":"已補足");
+    if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息 · "+states.future:remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
     else if(plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of p.moves){
