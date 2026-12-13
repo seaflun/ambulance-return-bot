@@ -108,6 +108,20 @@ function queryState(){
   $("teamOpen").disabled=$("cleanupOpen").disabled=bookBusy||!bookReady;
   $("query").disabled=busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
+$("restartWorker").onclick=async()=>{
+  $("restartWorker").disabled=true;
+  try{
+    await api("month",{action:"restartWorker",month:month()});
+  }catch(e){error(e.message);}
+  officers();
+};
+function showWorker(w){
+  const label={idle:"待命",busy:"查詢中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
+  $("workerState").textContent=w?"超勤 "+w.version+" · "+label[w.state]+
+    (w.target>w.version?" · 待更新至 "+w.target:"")+
+    (w.pending?(w.state==="busy"?" · 查完後重啟":" · 等待重啟"):""):"等待公務機啟動超勤 Worker";
+  $("restartWorker").disabled=!w||w.pending||w.state==="offline";
+}
 async function officers(){
   const seq=++rosterVersion;
   clearTimeout(officerTimer);
@@ -120,6 +134,7 @@ async function officers(){
   }catch(e){if(seq===rosterVersion)error(e.message);}
   if(seq!==rosterVersion)return;
   if(response){
+    showWorker(response.worker);
     assigned=response.daily;
     if(!working&&!$("editor").open&&requested===month()&&current.state&&
        response.current_job!==(current.job||null))reload();

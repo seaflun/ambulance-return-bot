@@ -3663,6 +3663,43 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_independent_worker(self):
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
+        def web(action, **values):
+            return self.client.post("/admin/overtime/month", headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,month="115-12",**values))
+        def agent(action="claim", **values):
+            return self.client.post("/api/sinposmart/overtime", headers={"X-Credential-Sync-Token":"gui-test"},
+                                    json=dict(action=action,leaders=["甲"],books=True,**values))
+        self.assertEqual(web("restartWorker").status_code,403)
+        self.client.post("/admin/overtime/access", headers={"X-Sinpo-Overtime":"1"},
+                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        agent("worker",pid=10,version="2026.12.13.1645",state="waiting")
+        agent(channel="desk",team=True)
+        self.assertEqual(web("query",leader="甲").status_code,200)
+        self.assertIsNone(agent(channel="desk",team=True).json["task"])
+        self.assertIsNone(agent().json["task"])
+        task = agent(channel="query").json["task"]
+        self.assertEqual(task["action"],"query")
+        self.assertIsNone(agent(channel="query").json["task"])
+        agent("failed",job=task["job"],lease=task["lease"],code="closed")
+        def beat(pid,seen=""):
+            return agent("worker",pid=pid,version="2026.12.13.1645",state="idle",seen=seen).json
+        self.assertEqual(beat(10)["restart"],"")
+        self.assertEqual(web("leaders").json["worker"]["pid"],10)
+        web("restartWorker")
+        token=beat(10)["restart"]
+        self.assertTrue(token)
+        self.assertEqual(beat(10)["restart"],token)
+        self.assertEqual(beat(11,token)["restart"],"")
+        self.assertFalse(web("leaders").json["worker"]["pending"])
+        self.assertEqual(agent(channel="unknown").status_code,400)
+        self.client.post("/admin/overtime/team",headers={"X-Sinpo-Overtime":"1"},
+                         json=dict(action="preview",month="115-12",leader="甲",mode="initial"))
+        self.assertIsNone(agent(channel="query",team=True).json["task"])
+        self.assertEqual(agent(channel="desk",team=True).json["task"]["action"],"preview")
+
     def test_overtime_workbook(self):
         import tempfile, openpyxl, base64, hashlib
         from pathlib import Path

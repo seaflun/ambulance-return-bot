@@ -200,8 +200,20 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
                        "targets TEXT, expires INTEGER, state TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS query_worker (id INTEGER PRIMARY KEY, pid INTEGER, "
+                       "version TEXT, state TEXT, updated INTEGER, restart TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
+
+    def worker_release():
+        try:
+            info = json.loads((storage() / "overtime" / "worker_release.json").read_text("utf-8-sig"))
+            if (re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}", info["version"])
+                    and re.fullmatch("[a-f0-9]{64}", info["sha256"])):
+                return {k:info[k] for k in ("version","sha256")}
+        except (OSError,ValueError,TypeError,KeyError):
+            pass
+        return {}
 
     def permitted(row):
         if not row or not row['secret'] or not row['digest']:
@@ -398,6 +410,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
                 return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
                                 selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
+            if action == "restartWorker":
+                record = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+                if not record or record["updated"] < now-90:
+                    abort(409)
+                if not record["restart"]:
+                    db.execute("UPDATE query_worker SET restart=? WHERE id=1", (secrets.token_hex(16),))
+                return response()
             if action in ("leaders","schedule"):
                 record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
                 names = json.loads(record[0]) if record else []
@@ -407,7 +426,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         abort(409)
                     db.execute("INSERT OR REPLACE INTO daily VALUES(1,?)", (leader,))
                 config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
-                return response(leaders=names, daily=config[0] if config else "",
+                runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+                worker = None
+                if runner:
+                    worker = dict(version=runner["version"],pid=runner["pid"],pending=bool(runner["restart"]),
+                                  state=runner["state"] if runner["updated"]>=now-90 else "offline",
+                                  target=worker_release().get("version",""))
+                return response(leaders=names, daily=config[0] if config else "",worker=worker,
                                 current_job=visible_job(row))
             if action == "read":
                 if not row:
@@ -481,7 +506,25 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         with transaction() as db:
             expire(db, now)
             team = team_row(db, now)
+            if data.get("action") == "worker":
+                pid, version, state = (data.get(k) for k in ("pid","version","state"))
+                if (type(pid) is not int or not 0 < pid <= 4294967295 or not isinstance(version,str)
+                        or not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",version)
+                        or state not in ("idle","busy","waiting","failed","updating")):
+                    abort(400)
+                old = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+                restart = old["restart"] if old else ""
+                if restart and restart == data.get("seen"):
+                    restart = ""
+                db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,?,?,?,?,?)",
+                           (pid,version,state,now,restart))
+                return response(restart=restart,release=worker_release())
             if data.get("action") == "claim":
+                channel = data.get("channel","legacy")
+                if channel not in ("desk","query","legacy"):
+                    abort(400)
+                if channel == "legacy" and db.execute("SELECT 1 FROM query_worker").fetchone():
+                    return response(task=None)
                 names = data.get("leaders", [])
                 if (not isinstance(names,list) or len(names)>40 or any(
                         not isinstance(n,str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z·・]{1,20}",n) for n in names)
@@ -494,6 +537,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=None)
                 mounted = BOOK_ROOT.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
                 if mounted and data.get("books") is not True:
+                    return response(task=None)
+                if team and team["state"] in ("queued","confirmed") and channel=="query":
                     return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
                     cleanup = team["mode"] == "cleanup"
@@ -512,6 +557,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 "公務機正在預覽" if preview else "公務機正在核對刪除" if cleanup else "公務機正在逐人登打"))
                     return response(task=dict(action="preview" if preview else "confirm", lease=lease, **extra,
                                               **{k:team[k] for k in ("job","month","leader","mode")}))
+                if channel=="desk":
+                    return response(task=None)
                 row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
                 if not row and data.get("completedList") is True:
                     row = claim_person_checks(db, now)
