@@ -480,8 +480,19 @@ function restText(hours){
     if(last&&last[1]===h)last[1]++;
     else ranges.push([h,h+1]);
   }
-  const clock=h=>String(h%24).padStart(2,"0")+":00";
-  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"–"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
+  const clock=h=>String(h%24).padStart(2,"0");
+  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"-"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
+}
+function attendanceText(p,d){
+  const raw=p.lower[d-1]||"";
+  const periods=p.public_leave?.[d]||[];
+  const labels=raw.match(/公假?\d*/g)||[];
+  if(!labels.length)return raw||"—";
+  let index=0;
+  return raw.replace(/公假?\d*/g,label=>{
+    const time=labels.length===1?periods.join("、"):periods.length===labels.length?periods[index++]:"";
+    return label+" ("+(time||"時段待核")+")";
+  });
 }
 function actualRest(p,d){
   const entries=(p.details[d]||[]).filter(([kind])=>kind==="休息");
@@ -531,7 +542,7 @@ function render(){
       if(a===d)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
     }
-    for(const [kind,time,h,why] of p.details[d]||[])if(!["休息","輪休","月輪休"].includes(kind))msg.push(kind+" "+time+" "+why);
+    for(const [kind,time,h,why] of p.details[d]||[])if(!["休息","輪休","月輪休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
     for(const [h,use,t,why] of p.approvals[d]||[])msg.push("本人核准 "+use+h+" 小時 "+t+" "+why);
     for(const [h,paid] of p.stats[d]||[])msg.push("停休 "+h+"，統計報支 "+(paid??"待核"));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
@@ -542,7 +553,7 @@ function render(){
     else if(actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
     const planned=restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
-    for(const v of [d,upper||"—",p.lower[i]||"—",planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     if(different)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));

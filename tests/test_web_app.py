@@ -3888,6 +3888,12 @@ process.stdout.write(JSON.stringify(states));
 
         stored["rule"] = rule
         person.update(number="28",reports=["","",""])
+        from ambulance_bot.overtime_web import valid_result
+        self.assertTrue(valid_result(stored,"115-11"))
+        person["public_leave"]={"1":["08-18"],"2":["18-翌日 08"]}
+        self.assertTrue(valid_result(stored,"115-11"))
+        self.assertFalse(valid_result(dict(stored,people=[dict(person,public_leave={"31":["08-18"]})]),"115-11"))
+        self.assertFalse(valid_result(dict(stored,people=[dict(person,public_leave={"1":["其他文字"]})]),"115-11"))
         with closing(sqlite3.connect(app_module.artifacts_dir / "overtime/audit.sqlite")) as db, db:
             db.execute("UPDATE months SET state='done',result=? WHERE month='115-11'", (json.dumps(stored),))
             db.execute("INSERT INTO person_checks VALUES ('once','115-11',?,4102444800,'waiting')",

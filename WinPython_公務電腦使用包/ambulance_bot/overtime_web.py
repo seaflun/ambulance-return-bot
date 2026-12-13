@@ -664,8 +664,13 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-    return all(isinstance(p,dict) and (set(p) | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"public_leave"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
+               and isinstance(p.get("public_leave",{}),dict)
+               and all(str(day) in {str(i) for i in range(1,days+1)} and isinstance(periods,list)
+                       and 1 <= len(periods) <= 24 and all(isinstance(t,str) and re.fullmatch(
+                           r"(?:[01]\d|2[0-3])(?::[0-5]\d)?-(?:翌日 )?(?:[01]\d|2[0-4])(?::[0-5]\d)?",t)
+                           for t in periods) for day,periods in p.get("public_leave",{}).items())
                and all(isinstance(p[field],list) and len(p[field])==n
                        for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)
