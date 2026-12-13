@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1216') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1216') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1216') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1254') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1254') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1254') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -68,13 +68,16 @@
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
       <p>選擇幹部與月份後按「查詢全隊」。公務機會比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
     <div id="results" hidden>
-      <section id="metrics" class="panel"></section>
-      <div class="row tools"><div class="segments" id="filters"><button data-filter="all">全部人員</button><button data-filter="pending">停休待查</button><button data-filter="gaps">休息待補</button></div>
-        <button id="missing">補查缺漏</button></div>
       <section class="panel split">
-        <aside><h2>人員</h2><input type="search" id="search" placeholder="搜尋番號或姓名" aria-label="搜尋番號或姓名"><div id="list"></div></aside>
+        <aside>
+          <div class="row"><h2>人員</h2><button id="resetFilter" class="plain" type="button">清除篩選</button></div>
+          <input type="search" id="search" placeholder="搜尋番號或姓名" aria-label="搜尋番號或姓名">
+          <div id="metrics" role="group" aria-label="人員篩選"></div>
+          <div class="row rosterCount"><span id="resultCount" role="status"></span><button id="missing" title="補查全隊缺漏">全隊補查缺漏</button></div>
+          <div id="list"></div>
+        </aside>
         <div class="workspacePane">
-          <div id="tabs" class="segments"><button data-page="1">基準表完成度</button><button data-page="2">停休事由</button><button data-page="0">備註</button><button data-page="daily">人員</button></div>
+          <div id="tabs" class="segments"><button data-page="1">基準表完成度</button><button data-page="2">停休事由</button><button data-page="0">備註</button></div>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary">複製表格</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
