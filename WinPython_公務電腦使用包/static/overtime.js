@@ -418,7 +418,7 @@ $("teamConfirm").onclick=()=>{
 function gate(initial) {
   clearBooks();
   resetTeam();$("teamDialog").close();
-  $("restReason").close();
+  $("restReason").close();$("repay").close();
   showTeamLive(null);
   version++;
   clearTimeout(timer);
@@ -822,7 +822,7 @@ function editRestReason(day,previous){
   reasonTarget={month:month(),job:current.job,index:selected,day,previous};
   $("reasonDate").textContent=person().name+" · "+month().replace("-"," 年 ")+" 月 "+day+" 日";
   $("reasonValue").value=previous;
-  $("reasonClear").hidden=!previous;
+  $("reasonClear").hidden=!previous||person().moves.some(([from])=>from===day);
   $("reasonError").textContent="";
   $("restReason").showModal();
   $("reasonValue").focus();
@@ -855,6 +855,34 @@ async function saveRestReason(reason){
     if(target===reasonTarget)$("reasonError").textContent=e.message+" 請關閉並重新整理後再試。";
   }finally{form.inert=false;}
 }
+function chooseRepayment(day,reason){
+  const p=person(), job=current.job, index=selected;
+  const hours=p.gaps[day]||0;
+  const options=repaymentDays(p,day,hours,data().rule.extra,personPlan(p));
+  const prior=p.moves.find(([from])=>from===day);
+  const list=$("repayDay");
+  list.replaceChildren(new Option(prior?"取消這天的補回紀錄":"選擇補回日期",""));
+  for(const d of options)list.add(new Option($("month").value+"/"+String(d).padStart(2,"0"),d));
+  if(prior&&options.includes(prior[1]))list.value=prior[1];
+  $("repayText").textContent=delayText($("month").value,day,reason);
+  $("repayNote").textContent=options.length?"本次補回 "+hours+" 小時，已保留每月固定加休。":
+    "目前沒有可用的補回日。請先確認實際加休和每月固定加休。";
+  list.onchange=()=>{$("repaySave").disabled=(!prior&&!list.value)||Number(list.value)===prior?.[1];};
+  $("repaySave").disabled=true;
+  $("repaySave").onclick=()=>{
+    $("repay").close();
+    if(current.job!==job||index!==selected)return error("資料已更新，請重新選擇日期。");
+    const moves=p.moves.filter(([from])=>from!==day);
+    if(list.value)moves.push([day,Number(list.value),hours,reason]);
+    submit("review",{moves,restDay:day,reason});
+  };
+  $("repay").showModal();
+}
+$("repayCancel").onclick=()=>$("repay").close();
+$("repay").onclose=()=>{
+  $("repayText").textContent="";
+  $("repaySave").onclick=null;
+};
 function personPlan(p){
   return restCache?.plans?.find(([no,name])=>no===Number(p.number)&&name===p.name)?.[2];
 }
@@ -884,13 +912,16 @@ function render(){
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[];
+    const reason=current.restReasons?.[selected]?.[d]||"";
+    const linked=p.moves.filter(([from])=>from===d);
+    const delayed=reason&&!audit.rotationDays.has(d);
     if(p.pending.includes(d))msg.push(d>through?"停休尚未到期":"停休待查");
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息尚未到期":remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
     else if(plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of p.moves){
-      if(a===d)msg.push("補於 "+b+" 日 "+h+" 小時");
+      if(a===d&&!delayed)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
     }
     for(const [kind,time,h,why] of p.details[d]||[])if(!["休息","輪休","月輪休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
@@ -900,15 +931,16 @@ function render(){
     const publicDay=plan?.[d]==="公假";
     const expected=publicDay?null:plan?.[d], actual=actualRest(p,d);
     const different=expected&&actual&&expected.join(",")!==actual.join(",");
-    if(different)msg.unshift("休息時段不同");
+    if(different&&!delayed)msg.unshift("休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!publicDay&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
     const planned=publicDay?"公假":restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
-    if(recorded==="未休"){
-      const reason=current.restReasons?.[selected]?.[d]||"";
-      const button=el("button",reason?"未休（"+reason+"）":"未休");
+    const short=actual?.length===1||(!actual&&/^\s*休\s*1\s*$/.test(upper));
+    if(recorded==="未休"||short){
+      const label=short&&!actual?"休1":recorded;
+      const button=el("button",label+(reason?"（"+reason+"）":""));
       button.type="button";
       button.className="restReasonLink";
       button.title="設定未休原因";
@@ -917,7 +949,18 @@ function render(){
       row.cells[4].replaceChildren(button);
     }
     for(const e of audit.evidence)if(e.d===d)row.cells[5].append(noticeLine(e.ref));
-    if(different)for(const i of [3,4])row.cells[i].className="different";
+    if(delayed){
+      const note=el("button",linked.length?linked.map(([,to])=>delayText($("month").value,d,reason,to)).join("\n"):
+        delayText($("month").value,d,reason));
+      note.className="restReasonLink";
+      note.type="button";
+      note.title="選擇補回日期";
+      note.disabled=["queued","running"].includes(current.state);
+      note.onclick=()=>linked.length>1?edit("transfer"):chooseRepayment(d,reason);
+      if(row.cells[5].textContent==="—")row.cells[5].replaceChildren();
+      row.cells[5].prepend(note,el("br"));
+    }
+    if(different&&!delayed)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));
 }

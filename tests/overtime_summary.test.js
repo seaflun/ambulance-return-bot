@@ -80,3 +80,13 @@ test("only the Excel public leave marker skips roster differences",()=>{
   assert.ok(r.issues.includes("公假通報待確認"));
   assert.equal(auditRow({...p,...x,gaps:{2:2}},rule,12,3,{2:"公假"}).gap,2);
 });
+
+test("rest delays use available later dates and reserve fixed extra",()=>{
+  const {delayText,repaymentDays}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  assert.equal(delayText("12",6,"火警出勤"),"12/06休息時間因火警出勤延誤。");
+  assert.equal(delayText("12",6,"救護出勤",8),"12/06休息時間因救護出勤延誤，補於12/08");
+  const person={capacity:{5:1,7:2,8:1,9:1},moves:[[3,9,1,"勤務"]]};
+  assert.deepEqual(repaymentDays(person,6,1,2,{}),[8]);
+  assert.deepEqual(repaymentDays(person,6,1,2,{8:"公假"}),[]);
+  assert.deepEqual(repaymentDays(person,6,2,2,{}),[]);
+});

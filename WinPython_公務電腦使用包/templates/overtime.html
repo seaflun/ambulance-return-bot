@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2344') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2344') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2344') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2354') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2354') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -154,6 +154,13 @@
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>
+<dialog id="repay" aria-labelledby="repayTitle">
+  <h2 id="repayTitle">選擇補回日期</h2>
+  <p id="repayText"></p>
+  <label>補回日期 <select id="repayDay"></select></label>
+  <p id="repayNote"></p>
+  <div class="row"><button id="repayCancel">取消</button><button class="primary" id="repaySave">儲存遞補</button></div>
+</dialog>
 <dialog id="restReason" aria-labelledby="reasonTitle">
   <form id="reasonForm">
     <h2 id="reasonTitle">未休原因</h2>

@@ -3768,6 +3768,13 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(**caps).json["task"])
         self.assertEqual(web("leaders").json["teamStatus"]["state"],"failed")
 
+    def test_one_hour_missed_rest(self):
+        from ambulance_bot.overtime_web import missed_rest
+        p=dict(top=["休1","休10","休1","休1","休1"],details={
+            "1":[["休息","23–00","1",""]],"3":[["休息","08–09","1",""],["休息","14–15","1",""]],
+            "4":[["休息","08–10","1",""]]})
+        self.assertEqual([missed_rest(p,d) for d in range(1,6)],[True,False,False,False,True])
+
     def test_excel_leave_overrides_only_the_matching_roster_day(self):
         import openpyxl
         from ambulance_bot.overtime_web import rest_plans, correction_items

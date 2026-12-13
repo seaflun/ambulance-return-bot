@@ -1,5 +1,19 @@
 "use strict";
 
+function delayText(month,day,reason,to){
+  const date=d=>String(month).padStart(2,"0")+"/"+String(d).padStart(2,"0");
+  return date(day)+"休息時間因"+reason+"延誤"+(to?"，補於"+date(to):"。");
+}
+function repaymentDays(p,day,hours,extra,plan){
+  if(!(hours>0))return [];
+  const spare={...p.capacity};
+  for(const [from,to,h] of p.moves){
+    if(from!==day)spare[to]=(spare[to]||0)-h;
+  }
+  return Object.keys(spare).map(Number).filter(d=>d>day&&spare[d]>=hours&&plan?.[d]!=="公假"&&
+    (!extra||Object.keys(spare).some(k=>plan?.[k]!=="公假"&&spare[k]-(+k===d?hours:0)>=extra)));
+}
+
 function monthlyEvents(p,month){
   const two=n=>String(n).padStart(2,"0"), date=d=>two(month)+"/"+two(d);
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
@@ -53,7 +67,7 @@ function monthlyEvents(p,month){
     }
   });
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
-    record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to)+(h===2?"":"（"+h+"小時）"));
+    record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
   events.sort((a,b)=>a[0]-b[0]);
   return {events,leave,stops};
 }
@@ -180,4 +194,4 @@ function restGroups(choices, by, person="", day=""){
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups};
+if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups,delayText,repaymentDays};

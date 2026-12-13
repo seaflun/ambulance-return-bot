@@ -730,6 +730,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             or not 1 <= move[0] < move[1] <= days or not 1 <= move[2] <= 24
                             or not isinstance(move[3],str) or len(move[3])>80):
                         abort(400)
+                if "restDay" in data:
+                    day = data["restDay"]
+                    reason = rest_reasons(db,month,previous).get(str(index),{}).get(str(day))
+                    if not reason or reason!=data.get("reason"):
+                        abort(409)
                 command["moves"] = moves
             job = secrets.token_hex(16)
             enqueue(db, command, now, job)
@@ -1084,15 +1089,19 @@ def missed_rest(person, day):
         return False
     rests = [r for r in rows if r[0]=="休息"]
     if not rests:
-        return bool(re.search(r"休\s*0(?!\d)", str(person["top"][day-1])))
+        return bool(re.fullmatch(r"\s*休\s*1\s*", str(person["top"][day-1]))
+                    or re.search(r"休\s*0(?!\d)", str(person["top"][day-1])))
+    total = 0
     for _, period, hours, *_ in rests:
         m = re.fullmatch(r"(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?", str(period))
-        if not m or not re.fullmatch(r"0+(?:\.0+)?", str(hours).strip()):
+        if not m or not re.fullmatch(r"[01](?:\.0+)?", str(hours).strip()):
             return False
         start, end = map(int, m.groups())
-        if start>23 or end>24 or start!=end%24:
+        duration = int(float(hours))
+        if start>23 or end>24 or (start+duration)%24!=end%24:
             return False
-    return True
+        total += duration
+    return total<=1
 
 
 def rest_reasons(db, month, result, edit=None):
@@ -1114,6 +1123,14 @@ def rest_reasons(db, month, result, edit=None):
         abort(400)
     if reasons.get(str(i),{}).get(str(day),"") != edit.get("previous"):
         abort(409)
+    if any(move[0]==day for move in people[i]["moves"]):
+        # Keep the existing transfer date and its reason in sync, including exports.
+        if not reason.strip():
+            abort(409)
+        for move in people[i]["moves"]:
+            if move[0]==day:
+                move[3] = reason.strip()
+        db.execute("UPDATE months SET result=? WHERE month=?", (json.dumps(result,ensure_ascii=False),month))
     db.execute("INSERT OR REPLACE INTO rest_reasons VALUES (?,?,?,?,?)",
                (month,*keys[i],day,reason.strip()))
 
