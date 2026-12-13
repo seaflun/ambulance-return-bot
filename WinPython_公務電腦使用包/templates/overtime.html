@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1813') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2119') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1813') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1950') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2119') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -70,9 +70,8 @@
       <p id="teamTarget"></p>
       <label>作業方式<select id="teamMode">
         <option value="initial">月初預排 · Google 輪休基準表</option>
-        <option value="cleanup">輪休錯誤修正 · 刪除誤登休息</option>
-        <option value="correct">校正休息 · Excel 勤務表</option>
-        <option value="manual">人工暫排 08–10 · 勾選校正</option>
+        <option value="rest">休息時間校正 · Excel 勤務表</option>
+        <option value="rotation">輪休錯誤修正 · 只刪誤登休息</option>
       </select></label>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>

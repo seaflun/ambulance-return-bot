@@ -110,6 +110,50 @@ def book_roster(raw, month, *, with_hours=False):
         book.close()
 
 
+def correction_items(people, plans, mode, year):
+    """Only the server snapshot and selected book can provide review candidates."""
+    items = {}
+    by_person = {(str(no),name):days for no,name,days in plans}
+    for p in people:
+        no, name = str(p["number"]),p["name"]
+        plan = by_person.get((no,name))
+        if plan is None or "實習" in p["role"]:
+            continue
+        protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
+        earlier_zero = False
+        for day,(top,lower) in enumerate(zip(p["top"],p["lower"]),1):
+            top, lower = "".join(top.split()), "".join(lower.split())
+            earlier_zero |= "休0" in top
+            rows = [r for r in p["details"].get(str(day),[]) if r[0]=="休息"]
+            if len(rows)!=1 or not str(rows[0][2]).isdigit():
+                continue
+            old = int(rows[0][2])
+            time_range = rows[0][1].replace(":00","").replace("-","–")
+            hours = plan.get(day,[])
+            if mode=="rotation":
+                if not re.fullmatch(r"連?[○⊙](?:停\d+)*休"+str(old)+r"(?:停\d+)*",top):
+                    continue
+                label = f"{top} → {re.sub('休[0-9]+','',top)}（只刪休息）"
+            else:
+                if (lower or day in protected or top!=f"休{old}" or old not in (2,4)
+                        or old==4 and (year<116 or p["role"]=="隊員")
+                        or time_range!=f"08–{8+old:02}" or len(hours) not in (2,3,4)
+                        or earlier_zero and len(hours)>2 or hours==list(range(8,8+old))):
+                    continue
+                ranges = []
+                for h in hours:
+                    if ranges and ranges[-1][1]==h:
+                        ranges[-1][1] += 1
+                    else:
+                        ranges.append([h,h+1])
+                def fmt(h):
+                    return ("翌日 " if h>=24 else "")+f"{h%24:02}"
+                label = time_range+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
+            items[secrets.token_hex(16)] = dict(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
+                hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
+    return items
+
+
 def due_months(now):
     local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
     if local.hour < 2:
@@ -196,6 +240,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
                        "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS team_review (id INTEGER PRIMARY KEY,job TEXT,source TEXT,digest TEXT,items TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
                        "targets TEXT, expires INTEGER, state TEXT)")
@@ -338,7 +383,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 can_confirm=row["state"] == "ready" and row["owner"] == owner)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
-                    or mode not in ("initial","correct","cleanup","manual")):
+                    or mode not in ("initial","correct","cleanup","manual","rest","rotation")):
                 abort(400)
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
@@ -347,6 +392,29 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if row and row["state"] in ("queued","confirmed","previewing","writing"):
                     abort(409)
                 job = secrets.token_hex(16)
+                if mode in ("rest","rotation"):
+                    prior = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+                    saved = safe_result(prior)
+                    if not saved or prior["state"]!="done":
+                        abort(409)
+                    filename, files, folder = book_list(db,month)
+                    if filename not in files or filename!=payload.get("book"):
+                        abort(409)
+                    raw = book_bytes(folder,filename)
+                    try:
+                        items = correction_items(saved["people"],book_roster(raw,month,with_hours=True),
+                                                 mode,int(month[:3]))
+                    except (ValueError,KeyError,TypeError,IndexError):
+                        abort(422)
+                    choices = {k:v["label"] for k,v in items.items()}
+                    db.execute("INSERT OR REPLACE INTO team_review VALUES(1,?,?,?,?)",
+                               (job,prior["job"],hashlib.sha256(raw).hexdigest(),json.dumps(items,ensure_ascii=False)))
+                    db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
+                               (job,json.dumps(choices,ensure_ascii=False)))
+                    info = f"依 {saved['queried']} 查核結果及 {filename} 預覽，共 {len(items)} 筆候選。確認後逐筆核對，變動即跳過。"
+                    db.execute("INSERT OR REPLACE INTO team VALUES(1,?,?,?,?,?,?,'',?,?)",
+                               (job,"ready" if items else "done",month,leader,mode,owner,now,info))
+                    return response(job=job)
                 db.execute("INSERT OR REPLACE INTO team VALUES(1,?,'queued',?,?,?,?,'',?,'等待公務機預覽')",
                            (job, month, leader, mode, owner, now))
                 return response(job=job)
@@ -355,14 +423,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if (not row or row["state"] != "ready" or row["owner"] != owner or
                     any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
                 abort(409)
-            if mode in ("cleanup","manual"):
+            if mode in ("rest","rotation"):
+                review = db.execute("SELECT * FROM team_review WHERE job=?",(row["job"],)).fetchone()
+                if not review or not db.execute("SELECT 1 FROM months WHERE month=? AND job=? AND state='done'",
+                                               (month,review["source"])).fetchone():
+                    abort(409)
+            if mode in ("cleanup","manual","rest","rotation"):
                 ids = payload.get("selected")
                 if (not selection or not isinstance(ids,list) or not ids or len(ids)>1240 or
                         not all(isinstance(k,str) for k in ids) or len(ids)!=len(set(ids)) or
                         not set(ids).issubset(json.loads(selection["choices"]))):
                     abort(400)
                 db.execute("UPDATE team_selection SET selected=? WHERE job=?", (json.dumps(ids),row["job"]))
-            info = "已確認，等待公務機逐筆核對刪除" if mode == "cleanup" else "已確認，等待公務機逐人登打"
+            info = "已確認，等待公務機逐筆核對刪除" if mode in ("cleanup","rotation") else "已確認，等待公務機逐人登打"
             db.execute("UPDATE team SET state='confirmed', updated=?, info=?", (now,info))
             return response()
 
@@ -583,7 +656,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if team and team["state"] in ("queued","confirmed") and channel=="query":
                     return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
-                    cleanup = team["mode"] == "cleanup"
+                    direct = team["mode"] in ("rest","rotation")
+                    if direct and (channel!="desk" or data.get("directReview") is not True or not mounted):
+                        return response(task=None)
+                    cleanup = team["mode"] in ("cleanup","rotation")
                     if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
                         return response(task=None)
                     preview = team["state"] == "queued"
@@ -591,18 +667,27 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     manual = team["mode"]=="manual"
                     if manual and (channel!="desk" or data.get("manualExcel") is not True or not mounted):
                         return response(task=None)
-                    if team["mode"] in ("manual","correct"):
+                    if team["mode"] in ("manual","correct","rest"):
                         prior = db.execute("SELECT * FROM months WHERE month=?", (team["month"],)).fetchone()
                         saved = safe_result(prior) if prior else None
                         if prior and prior["result"] and not saved:
                             return response(task=None)
                         extra["protected"] = {p["name"]:sorted({d for a,b,*_ in p["moves"] for d in (a,b)})
                                               for p in (saved or {}).get("people",[]) if p["moves"]}
-                    if (cleanup or manual) and not preview:
+                    if (direct or cleanup or manual) and not preview:
                         selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
                         if not selection or not selection[0]:
                             abort(409)
                         extra["selected"] = json.loads(selection[0])
+                        if direct:
+                            review = db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
+                            if not review or not db.execute("SELECT 1 FROM months WHERE month=? AND job=? AND state='done'",
+                                                           (team["month"],review["source"])).fetchone():
+                                db.execute("UPDATE team SET state='failed',info='總表已變動，請重新預覽'")
+                                return response(task=None)
+                            items = json.loads(review["items"])
+                            extra["review"] = [items[k] for k in extra["selected"]]
+                            extra["digest"] = review["digest"]
                     lease = secrets.token_hex(24)
                     db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
                                ("previewing" if preview else "writing", lease, now,
@@ -617,6 +702,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if not row and data.get("daily") is True:
                     row = schedule_query(db, now, names)
                 if not row:
+                    return response(task=None)
+                if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
                     return response(task=None)
                 if json.loads(row["command"])["action"] == "query":
                     db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
@@ -675,6 +762,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             abort(400)
                         db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
                                    (job,json.dumps(choices,ensure_ascii=False)))
+                    if team["state"]=="writing" and team["mode"] in ("rest","rotation"):
+                        review = db.execute("SELECT * FROM team_review WHERE job=?",(job,)).fetchone()
+                        prior = db.execute("SELECT * FROM months WHERE month=?",(team["month"],)).fetchone()
+                        if review and prior and prior["state"]=="done" and prior["job"]==review["source"]:
+                            items = json.loads(review["items"])
+                            ids = json.loads(db.execute("SELECT selected FROM team_selection WHERE job=?",(job,)).fetchone()[0])
+                            days = [[items[k]["no"],items[k]["name"],items[k]["day"]] for k in ids]
+                            enqueue(db,dict(action="query",month=team["month"],leader=team["leader"],teamDays=days),
+                                    now,secrets.token_hex(16))
+                            text += "\n網站正在更新勾選日期，請以查詢完成後的總表為準。"
+                        else:
+                            text += "\n總表已有其他任務，未覆蓋，請重查。"
                     db.execute("UPDATE team SET state=?,updated=?,lease='',info=?",
                                ("ready" if ready else "done", now,text))
                 else:
@@ -727,6 +826,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (now, "年度規則不符，請確認值班台版本後重查", job))
                     return response(), 409
                 info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command.get("teamDays"):
+                    info = "校正後已更新勾選日期"
                 if command.get("targets"):
                     info = "指定人員補查完成"
                     group = [p for p in result["people"] if [str(p["number"]),p["name"]] in command["targets"]]

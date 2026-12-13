@@ -180,6 +180,7 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 
 .noticeLine{font-size:13px;line-height:1.55;padding:6px 0;overflow-wrap:anywhere}
 .noticeLine a,#noticeContent a{display:block;color:#0562bf;text-decoration:underline;text-underline-offset:3px}
+#preview .noticeLine a{display:inline-block;margin-left:8px;white-space:nowrap}
 #noticeDialog{width:min(1080px,90vw);max-height:85vh}
 #noticeContent article{border-top:1px solid #9da8b55c;padding:16px 0;line-height:1.65;break-inside:avoid}
 #noticePrint{display:none}

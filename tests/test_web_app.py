@@ -3722,6 +3722,57 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(channel="query",team=True).json["task"])
         self.assertEqual(agent(channel="desk",team=True).json["task"]["action"],"preview")
 
+    def test_overtime_direct_preview(self):
+        from ambulance_bot.overtime_web import correction_items
+        person=dict(name="甲",number="2",role="隊員",moves=[[4,5,2]],top=["休2","○休0停2","休0","休2","休2"],
+                    lower=["","","","",""],details={str(i):[["休息","08–10","2",""]] for i in [1,4,5]})
+        person["details"]["2"]=[["休息","08–08","0",""],["停休","08–10","2",""]]
+        plans=[(2,"甲",{1:[12,13],3:[8,9],4:[10,11],5:[10,11]})]
+        for mode,day in [("rest",1),("rotation",2)]:
+            items=correction_items([person],plans,mode,115)
+            self.assertEqual([v["day"] for v in items.values()],[day])
+
+    def test_overtime_direct_confirmation_queues_scoped_refresh(self):
+        import sqlite3, json
+        from contextlib import closing
+        from pathlib import Path
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"]="gui-test"
+        browser={"X-Sinpo-Overtime":"1"}
+        self.client.post("/admin/overtime/access",headers=browser,
+                        json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        def team(action,**kw):
+            return self.client.post("/admin/overtime/team",headers=browser,
+                json=dict(action=action,month="115-12",mode="rest",leader="甲",book="sample",**kw))
+        def worker(action="claim",**kw):
+            return self.client.post("/api/sinposmart/overtime",headers={"X-Credential-Sync-Token":"gui-test"},
+                json=dict(action=action,team=True,books=True,leaders=["甲"],**kw)).json
+        with mock.patch("ambulance_bot.overtime_web.BOOK_ROOT",Path.cwd()), \
+                mock.patch("ambulance_bot.overtime_web.book_list",return_value=("sample",{"sample":1},Path.cwd())), \
+                mock.patch("ambulance_bot.overtime_web.book_bytes",return_value=b"abc"), \
+                mock.patch("ambulance_bot.overtime_web.book_roster",return_value=[(2,"甲",{1:[12,13],2:[14,15]})]):
+            worker()
+            self.assertEqual(team("preview").status_code,409)
+            p=dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
+            p.update(name="甲",role="隊員",number="2",top=["休2"]*31,lower=[""]*31,reports=[""]*3,
+                     details={str(i):[["休息","08–10","2",""]] for i in [1,2]})
+            saved=dict(month="115-12",people=[p],queried="test",rule={})
+            with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
+                db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
+            job=team("preview").json["job"]
+            choices=team("read").json["choices"]
+            self.assertEqual(len(choices),2)
+            token=next(k for k,v in choices.items() if "1 日" in v)
+            self.assertEqual(team("confirm",job=job,selected=["invalid"]).status_code,400)
+            self.assertEqual(team("confirm",job=job,selected=[token]).status_code,200)
+            self.assertIsNone(worker(channel="desk")["task"])
+            task=worker(channel="desk",directReview=True)["task"]
+            self.assertEqual([item["day"] for item in task["review"]],[1])
+            worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False)
+            self.assertIsNone(worker(channel="query")["task"])
+            refresh=worker(channel="query",teamRefresh=True)["task"]
+            self.assertEqual(refresh["teamDays"],[[2,"甲",1]])
+
     def test_overtime_manual_excel_confirmation(self):
         from pathlib import Path
         from ambulance_bot.overtime_web import valid_notices
