@@ -3,7 +3,7 @@
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei UI",sans-serif;font-variant-numeric:tabular-nums}
 [hidden],.symbols{display:none!important}
 svg{width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
-nav,main{width:min(1160px,94%);margin:auto}
+nav,main{width:96%;margin:auto}
 header{background:var(--panel);border-bottom:1px solid var(--line)}
 nav,.row,.picker,a,button,.segments{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 nav{height:62px;gap:18px}nav span{border-left:1px solid var(--line);padding-left:18px;color:var(--muted)}
@@ -87,7 +87,7 @@ summary{cursor:pointer}
 
 #teamCard{padding:14px 18px;margin-bottom:12px;justify-content:space-between}
 #teamHint,#teamHelp{font-size:14px;color:var(--muted)}
-#teamDialog{width:min(640px,94vw);max-height:90vh;overflow:auto}
+#teamDialog{width:min(900px,94vw);max-height:90vh;overflow:auto}
 #teamDialog .row{justify-content:space-between}
 #teamMode{width:100%;min-width:0}
 #teamOutput{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:36vh;overflow:auto;padding:14px;background:var(--bg);border-radius:12px}
@@ -99,3 +99,18 @@ summary{cursor:pointer}
 #cleanupList label:has(:checked){background:#007aff16}
 #cleanupList input{width:20px;height:20px;min-height:0;flex:none;accent-color:#0069cb}
 #teamConfirm.destructive:not(:disabled){background:#bd2525;color:white}
+
+#tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;margin:16px 0}
+#tabs button{min-height:44px;white-space:normal}
+#report{min-width:0}
+#report>.row{justify-content:space-between;margin-top:0}
+#results .scroll,#list{max-height:clamp(480px,65vh,960px)}
+#report{margin-bottom:32px}
+#preview th:first-child{width:12%}
+#days th:nth-child(1){width:6%}
+#days th:nth-child(2),#days th:nth-child(3){width:15%}
+#days th:nth-child(4){width:9%}
+
+#preview.stopLines td,#days td{white-space:pre-line;vertical-align:top}
+#preview.stopLines td[rowspan]{font-weight:600}
+#preview.stopLines tr:not(:has(td[rowspan])) td{border-top:1px solid #8895a62b}

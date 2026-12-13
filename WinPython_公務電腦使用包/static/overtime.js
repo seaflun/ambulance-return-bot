@@ -5,7 +5,7 @@ const el = (tag, value) => {
   if (value !== undefined) node.textContent = value;
   return node;
 };
-let current = {}, selected = 0, tab = "daily", filter = "all", editing, setup, configured;
+let current = {}, selected = 0, tab = "1", filter = "all", editing, setup, configured;
 let timer, expiry, version = 0, working = false, officerTimer, rosterVersion=0, exportText="";
 let assigned="",savingDaily=false;
 function dailyState(){
@@ -178,7 +178,7 @@ function gate(initial) {
   $("preview").replaceChildren();$("destination").textContent="";
   current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;
   for(const id of ["list","days","warnings","text","name","role","summary","status","pairs","candidates","metrics","time","editTitle"]) $(id).replaceChildren();
-  $("search").value=""; $("whole").checked=false; $("gate").reset();
+  $("search").value=""; tab="1"; $("gate").reset();
   setup=initial;
   $("gate").hidden=false;
   $("adminGroup").hidden=$("confirmGroup").hidden=!setup;
@@ -266,7 +266,7 @@ function overview(){
   const counts=[["查核人員",people.length+" 人"],["公假紀錄",people.filter(p=>[...p.top,...p.lower].some(s=>/[公□●路]/.test(s))).length+" 人"],
     ["停休待查",people.reduce((s,p)=>s+p.pending.length,0)+" 人日"],["休息待補",people.filter(p=>outstanding(p)>0).length+" 人"]];
   $("metrics").replaceChildren(...counts.map(([k,v])=>{const box=el("div");box.append(el("span",k),el("strong",v));return box;}));
-  list();
+  showPage();
 }
 function mark(id,key,value){
   for(const btn of $(id).querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.dataset[key]===value));
@@ -291,18 +291,17 @@ function list(){
 }
 $("search").oninput=list;
 $("filters").onclick=e=>{if(e.target.dataset.filter){filter=e.target.dataset.filter;list();}};
-$("tabs").onclick=e=>{if(e.target.dataset.page){tab=e.target.dataset.page;render();}};
-$("whole").onchange=render;
-function render(){
-  const p=person();
-  $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
-  $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
-  $("summary").textContent=p.summary;
-  $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
+$("tabs").onclick=e=>{if(e.target.dataset.page){tab=e.target.dataset.page;showPage();}};
+function showPage(){
   mark("tabs","page",tab);
-  $("daily").hidden=tab!=="daily"; $("report").hidden=tab==="daily";
-  if(tab!=="daily"){
-    const all=$("whole").checked, group=all?data().people:[p];
+  $("persons").hidden=tab!=="daily";
+  $("report").hidden=tab==="daily";
+  if(tab==="daily")list();
+  else teamReport();
+}
+function teamReport(){
+    const group=data().people;
+    $("reportTitle").textContent="全隊"+$("tabs").querySelector('[aria-pressed=true]').textContent;
     const out=sheetPreview(group,tab,$("month").value);
     exportText=out.tsv;
     const label=tab!=="0";
@@ -311,18 +310,34 @@ function render(){
     head.append(tr);
     out.rows.forEach((values,i)=>{
       const row=el("tr");
-      for(const value of [...(label?[out.labels[i]]:[]),...values])row.append(el("td",value));
-      body.append(row);
+      const lines=values.map(value=>value.split("\n"));
+      const count=tab==="2"?Math.max(...lines.map(col=>col.length)):1;
+      if(label){
+        const name=el("td",out.labels[i]);
+        name.rowSpan=count;row.append(name);
+      }
+      for(let j=0;j<count;j++){
+        const line=j?el("tr"):row;
+        values.forEach((value,k)=>line.append(el("td",tab==="2"?lines[k][j]||"":value)));
+        body.append(line);
+      }
     });
+    $("preview").classList.toggle("stopLines",tab==="2");
     $("preview").replaceChildren(head,body);
-    $("destination").textContent=!out.rows.length?"本月無紀錄":(all?"從 "+out.start+" 貼上":label?"貼到 "+p.name+" 所在列的 "+out.start[0]+" 欄":"從 A 欄貼上")+
-      " · "+out.rows.length+" 列 × 3 欄"+(label?" · 不複製對照欄，請先確認番號及排列":"");
+    $("destination").textContent=!out.rows.length?"本月無紀錄":"從 "+out.start+" 貼上"+
+      " · "+out.rows.length+" 列 × 3 欄"+(tab==="2"?" · 每人一列，儲存格內分行":"")+(label?" · 不複製對照欄，請先確認番號及排列":"");
     $("sheetWarning").hidden=!out.uncertain;
     $("sheetWarning").textContent="有暫列、待核或來源警示，請核對後再貼上。";
     $("copy").disabled=!exportText;
-    $("text").textContent=group.map(o=>o.reports[+tab]).filter(Boolean).join("\n\n")||"本月無紀錄";
-    return;
-  }
+    $("text").textContent=tab==="0"?out.rows.map(row=>row.join("　")).join("\n")||"本月無紀錄":
+      group.map(o=>o.reports[+tab]).filter(Boolean).join("\n\n")||"本月無紀錄";
+}
+function render(){
+  const p=person();
+  $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
+  $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
+  $("summary").textContent=p.summary;
+  $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[];
     if(p.pending.includes(d))msg.push("停休待查");

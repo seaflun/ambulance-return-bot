@@ -46,6 +46,27 @@ def enqueue(db, command, now, job):
                (command["month"], job, now, json.dumps(command, ensure_ascii=False)))
 
 
+def claim_person_checks(db, now):
+    # One-time requests wait separately so a pending desktop upgrade never blocks regular queries.
+    request_row = db.execute("SELECT * FROM person_checks WHERE state='waiting' ORDER BY expires LIMIT 1").fetchone()
+    if not request_row:
+        return None
+    month, job = request_row["month"], request_row["job"]
+    row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+    previous = safe_result(row)
+    targets = json.loads(request_row["targets"])
+    if (request_row["expires"] < now or not previous or not targets or
+            any(sum([str(p["number"]),p["name"]] == target for p in previous["people"]) != 1
+                for target in targets)):
+        db.execute("UPDATE person_checks SET state='expired' WHERE job=?", (job,))
+        return None
+    if row["state"] in ("queued","running"):
+        return None
+    db.execute("UPDATE person_checks SET state='dispatched' WHERE job=?", (job,))
+    enqueue(db, dict(action="missing", month=month, targets=targets), now, job)
+    return db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+
+
 def annual_rule(db, month):
     saved = db.execute("SELECT rule FROM annual_rules WHERE year=?", (month[:3],)).fetchone()
     return json.loads(saved[0]) if saved else None
@@ -80,6 +101,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
                        "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
+                       "targets TEXT, expires INTEGER, state TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -355,6 +378,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=dict(action="preview" if preview else "confirm", lease=lease, **extra,
                                               **{k:team[k] for k in ("job","month","leader","mode")}))
                 row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
+                if not row and data.get("completedList") is True:
+                    row = claim_person_checks(db, now)
                 if not row and data.get("daily") is True:
                     row = schedule_query(db, now, names)
                 if not row:
@@ -427,6 +452,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (now, "年度規則不符，請確認值班台版本後重查", job))
                     return response(), 409
                 info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command.get("targets"):
+                    info = "指定人員補查完成"
+                    group = [p for p in result["people"] if [str(p["number"]),p["name"]] in command["targets"]]
+                    if len(group) != len(command["targets"]) or any(
+                            p["pending"] or any(w.startswith("本人補查") for w in p["warnings"]) for p in group):
+                        info = "指定人員補查仍有未確認項目，請查看人員明細"
+                    db.execute("UPDATE person_checks SET state='finished' WHERE job=?", (job,))
                 if command["action"] == "rules" and not command.get("refresh"):
                     apply_annual_rule(db, row["month"], command["rule"], now)
                     info = "全隊年度規則已儲存，其他有效月份依序重算"

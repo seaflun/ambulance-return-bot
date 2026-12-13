@@ -3829,6 +3829,19 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(worker("done", job=job, lease=task["lease"], result=stored).status_code, 400)
         self.assertEqual(month("read").json["state"], "failed")
 
+        stored["rule"] = rule
+        person.update(number="28",reports=["","",""])
+        with closing(sqlite3.connect(app_module.artifacts_dir / "overtime/audit.sqlite")) as db, db:
+            db.execute("UPDATE months SET state='done',result=? WHERE month='115-11'", (json.dumps(stored),))
+            db.execute("INSERT INTO person_checks VALUES ('once','115-11',?,4102444800,'waiting')",
+                       (json.dumps([["28","測試"]]),))
+        self.assertIsNone(worker("claim",team=True).json["task"])
+        task = worker("claim",completedList=True).json["task"]
+        self.assertEqual(task["targets"],[["28","測試"]])
+        self.assertEqual(task["action"],"missing")
+        self.assertEqual(worker("done",job="once",lease=task["lease"],result=stored).status_code,200)
+        self.assertIsNone(worker("claim",completedList=True).json["task"])
+
     def test_nas_index_shows_entry_buttons_only(self):
         response = self.client.get("/", headers={"Host": "100.114.126.58:8080"})
 

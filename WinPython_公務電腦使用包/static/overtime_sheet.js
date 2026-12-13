@@ -4,6 +4,12 @@ function sheetPreview(people, tab, month) {
   const two=n=>String(n).padStart(2,"0"), date=d=>two(month)+"/"+two(d);
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
   const clean=v=>String(v??"").replace(/[\t\r\n]+/g," ").trim();
+  function stopReason(raw){
+    const text=clean(raw), rescue=text.includes("救護"), fire=/火警|火災/.test(text);
+    if(/訓練|講習|演練|宣導|課程|授課/.test(text))return text;
+    if(rescue&&fire)return "事由待核（"+text+"）";
+    return rescue?"救護出勤":fire?"火警出勤":text||"事由待補";
+  }
   const rows=[], labels=[], ordered=[...people].sort((a,b)=>(+a.number||999)-(+b.number||999));
   let uncertain=false;
   for(const p of ordered){
@@ -13,14 +19,14 @@ function sheetPreview(people, tab, month) {
       out.push(date(d)+space+body);
     }
     function stop(d,h,t,why,use){
-      const span="("+(t||"時段待核")+")", reason=clean(why)||"事由待補";
+      const span="("+(t||"時段待核")+")", reason=why||"事由待補";
       times.push(date(d)+span);reasons.push(reason);uses.push(use);
       record(d,"停休"+(h||"待核")+"小時"+span+"   "+reason+"("+use+")",stops);
     }
     p.top.forEach((upper,i)=>{
       const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
       for(const [kind,t,h,why] of details){
-        if(["休息","輪休","月輪休","停休"].includes(kind))continue;
+        if(!kind.includes("公假"))continue;
         const key=JSON.stringify([kind,why]);
         if(!grouped.has(key))grouped.set(key,{kind,why,h:0,t:[]});
         const entry=grouped.get(key);
@@ -33,20 +39,23 @@ function sheetPreview(people, tab, month) {
         record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||(pub?"事由待補":"")),pub?leave:notes);
       }
       if(!found && /[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
-      if(!grouped.size && (lower||upper).trim() && !/^(?:連?(?:差假|[○⊙△補停病事公外榮喪產婚特差出●生家娩流陪前休其□安勤延路❤原器災疫消]\ufe0f?)\d*\s*)+$/.test((lower||upper).trim()))record(d,clean(lower||upper)+" 假別或事由待核",notes);
       const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
       if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
       const pending=p.pending.includes(d);
       if(approved.length){
-        for(const [h,use,t,why] of approved)stop(d,h,period(t),why,pending?"用途待核":use+h+"小時");
+        for(const [h,use,t,why] of approved)stop(d,h,period(t),stopReason(why),pending?"用途待核":use+h+"小時");
       }else{
         const sum=s=>[...s.matchAll(/停(\d+)/g)].reduce((n,m)=>n+Number(m[1]),0);
         const h=sum(lower)||sum(upper), paid=stats[0]?.[1];
         const use=pending||!h||![0,h].includes(paid)?"用途待核":"暫列"+(paid?"超勤加班費":"補休")+h+"小時";
-        stop(d,h,entries.map(x=>period(x[1])).join("、"),entries.map(x=>clean(x[3])||"事由待補").join("、"),use);
+        if(entries.length>1){
+          const exact=entries.every(x=>Number(x[2])>0)&&entries.reduce((n,x)=>n+Number(x[2]),0)===h;
+          for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),
+            !exact||pending||![0,h].includes(paid)?"用途待核":"暫列"+(paid?"超勤加班費":"補休")+n+"小時");
+        }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use);
       }
     });
-    for(const [from,to,h,why] of p.moves)
+    for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
       record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to)+(h===2?"":"（"+h+"小時）"),notes,"");
     notes.sort();
     if(tab==="0"){
@@ -57,7 +66,7 @@ function sheetPreview(people, tab, month) {
       });
     }else{
       labels.push(name);
-      rows.push((tab==="1"?[leave,stops,notes]:[times,reasons,uses]).map(a=>a.join(tab==="1"?"\n":"、")));
+      rows.push((tab==="1"?[leave,stops,notes]:[times,reasons,uses]).map(a=>a.join("\n")));
     }
     uncertain ||= !p.number || p.pending.length>0 || p.warnings.length>0;
   }
