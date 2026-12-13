@@ -419,7 +419,7 @@ function showPage(){
 }
 function teamReport(group){
   const notes=tab==="0";
-  const headings=notes?["姓名","日期","備註","操作"]:
+  const headings=notes?["姓名","日期","備註"]:
     ["番號","姓名","月輪休","休息時數","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
   for(const title of headings)tr.append(el("th",title));
@@ -434,12 +434,6 @@ function teamReport(group){
         const row=el("tr");
         if(!i)append(row,personLink(r),r.events.length);
         append(row,date);append(row,bodyText);
-        if(!i){
-          const btn=el("button","複製個人備註");
-          btn.setAttribute("aria-label","複製"+r.p.name+"的備註");
-          btn.onclick=()=>copyNotes(notesText([r]),btn);
-          append(row,btn,r.events.length);
-        }
         body.append(row);
       });
       continue;
