@@ -487,8 +487,7 @@ function restText(hours){
     else ranges.push([h,h+1]);
   }
   const clock=h=>String(h%24).padStart(2,"0")+":00";
-  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"–"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n")
-    +"\n共 "+hours.length+" 小時";
+  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"–"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
 }
 function actualRest(p,d){
   const entries=(p.details[d]||[]).filter(([kind])=>kind==="休息");
@@ -533,7 +532,7 @@ function render(){
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息尚未到期":remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(p.notes[d])msg.push(p.notes[d]);
+    else if(p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of p.moves){
       if(a===d)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
@@ -544,10 +543,11 @@ function render(){
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
     const expected=plan?.[d], actual=actualRest(p,d);
     const different=expected&&actual&&expected.join(",")!==actual.join(",");
-    if(expected&&actual)msg.unshift(different?(expected.length===actual.length?"休息時段不同":"休息時數不同"):"休息時段一致");
+    if(expected&&actual)msg.unshift(different?"休息時段不同":"休息時段一致");
     else if(expected)msg.unshift("無登打時段可比對");
-    const planned=expected?restText(expected):!plan&&p.plan[d]!=null?"上次 "+p.plan[d]+" 小時（無時段）":"—";
-    const recorded=actual?(actual.length?restText(actual):"休 0（未休）"):/休\s*\d/.test(upper)?"時段待核":"—";
+    else if(actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
+    const planned=restText(expected);
+    const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",p.lower[i]||"—",planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     if(different)for(const i of [3,4])row.cells[i].className="different";
     return row;
