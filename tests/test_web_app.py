@@ -3720,7 +3720,17 @@ process.stdout.write(JSON.stringify(states));
         self.client.post("/admin/overtime/team",headers={"X-Sinpo-Overtime":"1"},
                          json=dict(action="preview",month="115-12",leader="甲",mode="initial"))
         self.assertIsNone(agent(channel="query",team=True).json["task"])
-        self.assertEqual(agent(channel="desk",team=True).json["task"]["action"],"preview")
+        self.assertIsNone(agent(channel="desk",team=True).json["task"])
+        runner = dict(pid=11,version="2026.12.13.2302")
+        agent("worker",state="waiting",**runner)
+        caps = dict(channel="independent",team=True,teamWriter=True,cleanup=True,directReview=True,**runner)
+        preview = agent(**caps).json["task"]
+        self.assertEqual(preview["action"],"preview")
+        self.assertEqual(web("restartWorker").status_code,409)
+        ticket = dict(job=preview["job"],lease=preview["lease"])
+        self.assertEqual(agent("failed",**ticket,code="stuck").status_code,200)
+        self.assertIsNone(agent(**caps).json["task"])
+        self.assertEqual(web("leaders").json["teamStatus"]["state"],"failed")
 
     def test_overtime_direct_preview(self):
         from ambulance_bot.overtime_web import correction_items
@@ -3765,8 +3775,14 @@ process.stdout.write(JSON.stringify(states));
             token=next(k for k,v in choices.items() if "1 日" in v)
             self.assertEqual(team("confirm",job=job,selected=["invalid"]).status_code,400)
             self.assertEqual(team("confirm",job=job,selected=[token]).status_code,200)
-            self.assertIsNone(worker(channel="desk")["task"])
-            task=worker(channel="desk",directReview=True)["task"]
+            self.assertEqual(team("read").json["count"], 1)
+            runner=dict(version="2026.12.13.2302",pid=345)
+            worker("worker",state="waiting",**runner)
+            self.assertIsNone(worker(channel="desk",directReview=True)["task"])
+            caps=dict(channel="independent",directReview=True,teamWriter=True,cleanup=True,**runner)
+            self.assertIsNone(worker(**dict(caps,pid=999))["task"])
+            task=worker(**caps)["task"]
+            self.assertIsNone(worker(**caps)["task"])
             self.assertEqual([item["day"] for item in task["review"]],[1])
             worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False)
             self.assertIsNone(worker(channel="query")["task"])
@@ -4028,6 +4044,8 @@ process.stdout.write(JSON.stringify(states));
 
         stored["rule"] = rule
         person.update(number="28",reports=["","",""])
+        person["top"][5:8] = ["休0","休0","休0"]
+        person["details"] = {"6":[["休息","08–08","0",""]],"7":[["休息","08–10","2",""]]}
         from ambulance_bot.overtime_web import valid_result
         self.assertTrue(valid_result(stored,"115-11"))
         person["public_leave"]={"1":["08-18"],"2":["18-翌日 08"]}
@@ -4039,6 +4057,13 @@ process.stdout.write(JSON.stringify(states));
             db.execute("INSERT INTO person_checks VALUES ('once','115-11',?,4102444800,'waiting')",
                        (json.dumps([["28","測試"]]),))
         self.assertIsNone(worker("claim",team=True).json["task"])
+        mark = dict(job=month("read").json["job"], index=0, day=6, previous="", reason="火警出勤")
+        for bad in [dict(day=7), dict(day=0), dict(day=1), dict(index=-1), dict(reason="字"*41)]:
+            self.assertEqual(month("restReason", **dict(mark, **bad)).status_code, 400)
+        self.assertEqual(month("restReason", **dict(mark, job="old")).status_code, 409)
+        self.assertEqual(month("restReason", **mark).status_code, 200)
+        self.assertEqual(month("restReason", **mark).status_code, 409)
+        self.assertEqual(month("read").json["restReasons"], {"0":{"6":"火警出勤"}})
         independent = dict(channel="independent",pid=456,version="2026.12.13.2141",completedList=True,books=True)
         self.assertIsNone(worker("claim",**independent).json["task"])
         worker("worker",pid=456,version=independent["version"],state="waiting")
@@ -4053,6 +4078,11 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(worker("claim",completedList=True).json["task"])
         worker("claim",**independent,leaders=["甲"])
         self.assertEqual(month("duty",index=1,job="once").status_code,400)
+        self.assertEqual(month("read").json["restReasons"], {"0":{"6":"火警出勤"}})
+        mark.update(job="once", previous="火警出勤", reason="")
+        self.assertEqual(month("restReason", **mark).status_code, 200)
+        self.assertEqual(month("read").json["restReasons"], {})
+        person.update(details={}, top=[""]*30)
         one = month("duty",index=0,job="once").json["job"]
         self.assertIsNone(worker("claim",**independent,leaders=["甲"]).json["task"])
         task=worker("claim",**independent,personDuty=True).json["task"]

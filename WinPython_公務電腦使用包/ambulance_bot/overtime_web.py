@@ -252,6 +252,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                        "updated INTEGER, detail TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
                        "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
+                       "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -357,7 +359,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                    (now-600, now-1200))
 
     def team_row(db, now):
-        db.execute("UPDATE team SET state='failed',lease='',info='逾時，請先回查，勿重送' "
+        db.execute("UPDATE team SET state='failed',lease='',info=CASE "
+                   "WHEN state='confirmed' THEN '等候接單逾時，未執行。請重新預覽。' "
+                   "WHEN state='ready' THEN '預覽已過期，請重新預覽。' "
+                   "ELSE '逾時，請先回查，勿重送' END "
                    "WHERE (state IN ('queued','confirmed','ready') AND updated<?) "
                    "OR (state IN ('previewing','writing') AND updated<?)", (now-600, now-1200))
         return db.execute("SELECT * FROM team WHERE id=1").fetchone()
@@ -377,7 +382,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action == "read":
                 if not row:
                     return response(state="empty")
-                return response(**{key:row[key] for key in ("job","state","month","leader","mode","info")},
+                return response(**team_status(db), job=row["job"], leader=row["leader"],
                                 choices=json.loads(selection["choices"]) if selection and row["state"] == "ready"
                                 and row["owner"] == owner else {},
                                 can_confirm=row["state"] == "ready" and row["owner"] == owner)
@@ -489,6 +494,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
                                 selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
             if action == "restartWorker":
+                active = team_row(db, now)
+                if active and active["state"] in ("previewing","writing"):
+                    abort(409)
                 record = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
                 if not record or record["updated"] < now-90:
                     abort(409)
@@ -520,8 +528,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     fault = db.execute("SELECT * FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
                     if fault:
                         worker["diagnostic"] = dict(json.loads(fault["detail"]),at=fault["updated"])
+                active = team_row(db, now)
+                if worker and active and active["state"] in ("previewing","writing"):
+                    worker["state"] = "busy"
                 return response(leaders=names, daily=config[0] if config else "",worker=worker,
-                                current_job=visible_job(row))
+                                current_job=visible_job(row), teamStatus=team_status(db))
             if action == "read":
                 if not row:
                     return response(state="empty", annual=annual_rule(db, month))
@@ -539,7 +550,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
-                                job=row["job"], annual=annual_rule(db, month), result=result)
+                                job=row["job"], annual=annual_rule(db, month), result=result,
+                                restReasons=rest_reasons(db, month, result))
+            if action == "restReason":
+                if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
+                    abort(409)
+                rest_reasons(db, month, safe_result(row), data)
+                return response()
             if action == "cancel":
                 if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
                     abort(409)
@@ -638,6 +655,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     restart = ""
                 db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,?,?,?,?,?)",
                            (pid,version,state,now,restart))
+                if team and team["state"] in ("previewing","writing"):
+                    return response(restart="",release={})
                 return response(restart=restart,release=worker_release())
             if data.get("action") == "claim":
                 channel = data.get("channel","legacy")
@@ -645,7 +664,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(400)
                 independent = channel=="independent"
                 if independent:
-                    if data.get("team") or data.get("cleanup") or data.get("directReview"):
+                    if (data.get("team") or data.get("cleanup") or data.get("directReview")) and not (
+                            data.get("teamWriter") is True and data.get("team") is True
+                            and data.get("directReview") is True and data.get("cleanup") is True
+                            and isinstance(data.get("version"),str) and data["version"]>="2026.12.13.2302"):
                         abort(400)
                     runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
                     if (not runner or runner["updated"]<now-90 or runner["restart"]
@@ -668,11 +690,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 mounted = BOOK_ROOT.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
                 if mounted and data.get("books") is not True:
                     return response(task=None)
-                if team and team["state"] in ("queued","confirmed") and channel in ("query","independent"):
-                    return response(task=None)
+                if team and team["state"] in ("queued","confirmed"):
+                    managed = team["mode"] in ("initial","rest","rotation")
+                    if channel=="query" or (independent and (not managed or data.get("team") is not True)):
+                        return response(task=None)
+                    if managed and not independent and db.execute("SELECT 1 FROM query_worker").fetchone():
+                        return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
                     direct = team["mode"] in ("rest","rotation")
-                    if direct and (channel!="desk" or data.get("directReview") is not True or not mounted):
+                    if direct and (channel not in ("desk","independent") or data.get("directReview") is not True or not mounted):
                         return response(task=None)
                     cleanup = team["mode"] in ("cleanup","rotation")
                     if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
@@ -769,11 +795,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if team and team["job"] == job:
                 if team["state"] not in ("previewing","writing") or team["lease"] != lease:
                     abort(409)
+                if data["action"]=="failed":
+                    db.execute("UPDATE team SET state='failed',lease='',updated=?,info=?",
+                               (now,"超勤 Worker 中斷，請先回查，勿重送"))
+                    return response()
                 text = data.get("text")
                 if not isinstance(text,str) or len(text)>80000 or re.search(r"[a-z][1289]\d{8}|tyfd\d+",text,re.I):
                     abort(400)
                 if data["action"] == "team_progress":
-                    db.execute("UPDATE team SET updated=?,info=?", (now,text))
+                    if text!="公務機核對中，請稍候":
+                        db.execute("UPDATE team SET updated=?,info=?", (now,text))
                 elif data["action"] == "team_result":
                     ready = team["state"] == "previewing" and data.get("ready") is True
                     if ready and team["mode"] in ("cleanup","manual"):
@@ -903,6 +934,58 @@ def visible_job(row):
     if row["state"] == "done" and safe_result(row) is None:
         return "hidden-" + row["job"]
     return row["job"]
+
+
+def missed_rest(person, day):
+    details = person.get("details") or {}
+    if not isinstance(details, dict):
+        return False
+    rows = details.get(str(day), [])
+    if not isinstance(rows, list) or any(not isinstance(r, list) or len(r)<3 for r in rows):
+        return False
+    rests = [r for r in rows if r[0]=="休息"]
+    if not rests:
+        return bool(re.search(r"休\s*0(?!\d)", str(person["top"][day-1])))
+    for _, period, hours, *_ in rests:
+        m = re.fullmatch(r"(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?", str(period))
+        if not m or not re.fullmatch(r"0+(?:\.0+)?", str(hours).strip()):
+            return False
+        start, end = map(int, m.groups())
+        if start>23 or end>24 or start!=end%24:
+            return False
+    return True
+
+
+def rest_reasons(db, month, result, edit=None):
+    people = result["people"] if result else []
+    keys = [(p["name"], str(p["number"])) for p in people]
+    unique = {key:i for i,key in enumerate(keys) if keys.count(key)==1}
+    reasons = {}
+    for name, number, day, reason in db.execute(
+            "SELECT name,number,day,reason FROM rest_reasons WHERE month=? AND reason!=''", (month,)):
+        i = unique.get((name,number))
+        if i is not None and missed_rest(people[i], day):
+            reasons.setdefault(str(i), {})[str(day)] = reason
+    if edit is None:
+        return reasons
+    i, day, reason = (edit.get(k) for k in ("index","day","reason"))
+    if (type(i)!=int or not 0<=i<len(people) or keys[i] not in unique
+            or type(day)!=int or not 1<=day<=len(people[i]["top"]) or not missed_rest(people[i],day)
+            or not isinstance(reason,str) or len(reason)>40 or (reason and not reason.isprintable())):
+        abort(400)
+    if reasons.get(str(i),{}).get(str(day),"") != edit.get("previous"):
+        abort(409)
+    db.execute("INSERT OR REPLACE INTO rest_reasons VALUES (?,?,?,?,?)",
+               (month,*keys[i],day,reason.strip()))
+
+
+def team_status(db):
+    row = db.execute("SELECT t.job,t.month,t.mode,t.state,t.updated,t.info,s.selected FROM team t "
+                     "LEFT JOIN team_selection s ON s.job=t.job WHERE t.id=1").fetchone()
+    if not row:
+        return None
+    return dict(month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],
+                count=len(json.loads(row["selected"] or "[]")), info=row["info"])
 
 
 def safe_result(row):

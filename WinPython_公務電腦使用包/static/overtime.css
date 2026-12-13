@@ -217,3 +217,10 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamDialog:has(#restTools:not([hidden])) #teamError:empty{display:none}
 #teamDialog:has(#restTools:not([hidden])) :is(p,#teamOutput,#teamMode){margin-block:5px}
 #teamDialog:has(#restTools:not([hidden])) #teamOutput{padding:6px 10px;font-size:14px}
+.restReasonLink{border:0;color:var(--accent);background:transparent;padding:3px 5px;min-height:0;font:inherit;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+#restReason{width:min(430px,94%)}
+#reasonClear{margin-right:auto}
+#reasonError,#teamLive.warn{color:var(--amber)}
+#teamLive{margin:10px 0;padding:12px 18px;border-left:4px solid var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}
+#teamLive.warn{border-left-color:currentColor}
+#teamSending:not(:empty){padding:10px 0;color:var(--accent)}
