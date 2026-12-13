@@ -3792,6 +3792,26 @@ process.stdout.write(JSON.stringify(states));
                     details={"1":[["休息","08–10","2",""]]})
         self.assertEqual(correction_items([person],plans,"rest",115),{})
 
+    def test_overtime_reduce_four(self):
+        from ambulance_bot import overtime_web as web
+        p=dict(name="甲",number="8",role="隊員",moves=[],top=["休4","休4","休2"],
+               lower=["","",""],workdays=3,rest_total=10,
+               details={"1":[["休息","04–08","4",""]],"2":[["休息","08–12","4",""]]})
+        def candidates():
+            return list(web.correction_items([p],[(8,"甲",{1:[30,31],2:[30,31]})],"rest",115).values())
+        items=candidates()
+        self.assertEqual([i["day"] for i in items],[1,2])
+        self.assertEqual(web.over_budget(items),8)
+        self.assertIsNone(web.over_budget(items[:1]))
+        p["moves"]=[[1,2,2,"勤務"]]
+        self.assertEqual(candidates(),[])
+        p.update(moves=[],rest_sheet=[[1,2,"勤務",2]])
+        self.assertEqual(candidates(),[])
+        p.update(rest_sheet=[],workdays=4)
+        self.assertEqual(candidates(),[])
+        p.update(workdays=3,lower=["公2","補8",""])
+        self.assertEqual(candidates(),[])
+
     def test_overtime_direct_preview(self):
         from ambulance_bot.overtime_web import correction_items
         person=dict(name="甲",number="2",role="隊員",moves=[[4,5,2]],top=["休2","○休0停2","休0","休2","休2"],

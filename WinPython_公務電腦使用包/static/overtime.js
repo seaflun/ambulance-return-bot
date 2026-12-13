@@ -207,7 +207,7 @@ function showTeamTarget(){
   $("teamConfirm").classList.toggle("destructive",cleanup);
   $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":manual?"確認校正 0 筆":"確認逐人登打";
   $("teamHelp").textContent=manual?
-    "合併程式暫排和人工 08–10。勾選後依 Excel 校正，保留休0、遞補與特殊假別。回查後自動更新總表。":cleanup?
+    "依 Excel 校正暫排及符合條件的休4。休4改休2須維持每月應休時數，保留休0、遞補與特殊假別。確認後逐人校正並回查。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
@@ -367,7 +367,14 @@ async function teamRequest(action){
       $("teamError").textContent="請先完成當月全隊查詢，再依查詢結果預覽。";
       return;
     }
-    if(action!=="read")await api("team",{...target,action,job,selected,book:$("bookPick").value});
+    if(action!=="read"){
+      const result=await api("team",{...target,action,job,selected,book:$("bookPick").value});
+      if(result.overBudget){
+        await teamRequest("read");
+        $("teamError").textContent=result.overBudget+" 番合併校正後低於本月應休時數，未送出。請減少勾選筆數。";
+        return;
+      }
+    }
     const r=await api("team",{action:"read"});
     if(seq!==teamSeq||!$("teamDialog").open)return;
     const busy=["queued","previewing","confirmed","writing"].includes(r.state);

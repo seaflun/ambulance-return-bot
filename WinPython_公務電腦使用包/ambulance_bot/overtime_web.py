@@ -124,7 +124,17 @@ def book_roster(raw, month, *, with_hours=False):
         book.close()
 
 
-def correction_items(people, plans, mode, year):
+def over_budget(items):
+    reductions = {}
+    for item in items:
+        if "floor" in item:
+            no = item["no"]
+            reductions[no] = reductions.get(no,0)+item["old"]-len(item["hours"])
+            if item["total"]-reductions[no]<item["floor"]:
+                return no
+
+
+def correction_items(people, plans, mode, year, rule=None):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
@@ -134,6 +144,16 @@ def correction_items(people, plans, mode, year):
         if plan is None or "實習" in p["role"]:
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
+        protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
+        base = (rule or {}).get("member" if p["role"]=="隊員" else "officer",
+                                4 if year>=116 and p["role"]!="隊員" else 2)
+        extra = (rule or {}).get("extra",0 if year>=116 else 2)
+        work,total = p.get("workdays"),p.get("rest_total")
+        counted = sum(int(h) for cell in p["top"] for h in re.findall(r"休\s*(\d+)",cell))
+        floor = None
+        if (type(work)==int and 0<work<=len(p["top"]) and type(total)==int and total==counted
+                and not any(re.search("[○⊙]",c) and re.search(r"休\s*\d",c) for c in p["top"])):
+            floor = work*base+extra
         earlier_zero = False
         for day,(top,lower) in enumerate(zip(p["top"],p["lower"]),1):
             top, lower = "".join(top.split()), "".join(lower.split())
@@ -144,15 +164,25 @@ def correction_items(people, plans, mode, year):
             old = int(rows[0][2])
             time_range = rows[0][1].replace(":00","").replace("-","–")
             hours = plan.get(day,[])
+            guard = {}
             if mode=="rotation":
                 if not re.fullmatch(r"連?[○⊙](?:停\d+)*休"+str(old)+r"(?:停\d+)*",top):
                     continue
                 label = f"{top} → {re.sub('休[0-9]+','',top)}（只刪休息）"
             else:
                 if (hours=="公假" or lower or day in protected or top!=f"休{old}" or old not in (2,4)
-                        or old==4 and (year<116 or p["role"]=="隊員")
-                        or time_range!=f"08–{8+old:02}" or len(hours) not in (2,3,4)
-                        or earlier_zero and len(hours)>2 or hours==list(range(8,8+old))):
+                        or len(hours) not in (2,3,4) or earlier_zero and len(hours)>2):
+                    continue
+                if old==4 and len(hours)<4:
+                    pair = re.fullmatch(r"([01]\d|2[0-3])–([01]\d|2[0-3])",time_range)
+                    if (len(hours)!=2 or base>2 or hours[1]!=hours[0]+1 or not pair or earlier_zero
+                            or (int(pair[2])-int(pair[1]))%24!=4 or len(p["details"][str(day)])!=1
+                            or any(str(x).strip() for x in rows[0][3:]) or floor is None or total-2<floor
+                            or any(int(k)<day and v for k,v in (p.get("gaps") or {}).items())):
+                        continue
+                    guard = dict(total=total,floor=floor,workdays=work)
+                elif (old==4 and (year<116 or p["role"]=="隊員")
+                      or time_range!=f"08–{8+old:02}" or hours==list(range(8,8+old))):
                     continue
                 ranges = []
                 for h in hours:
@@ -162,8 +192,11 @@ def correction_items(people, plans, mode, year):
                         ranges.append([h,h+1])
                 def fmt(h):
                     return ("翌日 " if h>=24 else "")+f"{h%24:02}"
-                label = time_range+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
-            items[secrets.token_hex(16)] = dict(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
+                before = ("翌日 " if guard and int(time_range[:2])<8 else "")+time_range
+                label = before+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
+                if guard:
+                    label += f"（休4改休2，單筆校正後 {total-2}／應休 {floor}）"
+            items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                 hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
     return items
 
@@ -292,9 +325,9 @@ def claim_readback(db,folder,now,names,version):
         if not result or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
             return None
         command = dict(month=prior["month"])
-        if request["action"]=="duty":
+        if request["action"] in ("verify","duty"):
             index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
-            command.update(action="duty",index=index)
+            command.update(action=request["action"],index=index)
         elif request["action"]=="query":
             leader = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
             if not leader or leader[0] not in names:
@@ -523,7 +556,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     raw = book_bytes(folder,filename)
                     try:
                         items = correction_items(saved["people"],book_roster(raw,month,with_hours=True),
-                                                 mode,int(month[:3]))
+                                                 mode,int(month[:3]),saved.get("rule"))
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
                     choices = {k:v["label"] for k,v in items.items()}
@@ -554,6 +587,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         not all(isinstance(k,str) for k in ids) or len(ids)!=len(set(ids)) or
                         not set(ids).issubset(json.loads(selection["choices"]))):
                     abort(400)
+                if mode=="rest":
+                    items = json.loads(review["items"])
+                    blocked = over_budget([items[k] for k in ids])
+                    if blocked is not None:
+                        return response(overBudget=blocked)
                 db.execute("UPDATE team_selection SET selected=? WHERE job=?", (json.dumps(ids),row["job"]))
             info = "已確認，等待公務機逐筆核對刪除" if mode in ("cleanup","rotation") else "已確認，等待公務機逐人登打"
             db.execute("UPDATE team SET state='confirmed', updated=?, info=?", (now,info))
@@ -912,7 +950,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 else:
                     item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
                                       (job,lease)).fetchone()
-                    if not item or json.loads(item["command"])["action"] not in ("query","duty"):
+                    if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing"):
                         abort(409)
                     month = item["month"]
                 name, files, folder = book_list(db, month)
@@ -1052,7 +1090,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     elif command["action"]=="verify" and not after["stats"] and not any(
                             "停" in a+b or "公" in b or re.search(r"[補△請]\s*\d",a+b) for a,b in zip(after["top"],after["lower"])):
                         info = f"{after['number']} 番 · 基準表無公假、小時假或停休，未登入差勤系統"
-                    elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
+                    elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核","小時假未見")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
                         info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
 
                 if command.get("teamDays"):
