@@ -73,6 +73,47 @@ function visibleWarning(warning){
 function travelPassed(p,d){
   return ["auto","confirmed"].includes(p.travel?.[d]);
 }
+function attendanceText(p,d){
+  const raw=p.lower[d-1]||"";
+  if(hourlyDay(p,d)||p.hourly_leave?.[d]?.length){
+    const times=p.hourly_leave?.[d]||[], labels=(raw||"小時假").trim().split(/\s*\n\s*/);
+    if(labels.length===1)return labels[0]+" ("+(times.join("、")||"時段待核")+")";
+    if(labels.length!==times.length)return raw+"\n時段待核"+(times.length?" ("+times.join("、")+")":"");
+    return labels.map((label,i)=>label+" ("+times[i]+")").join("\n");
+  }
+  const periods=p.public_leave?.[d]||[];
+  const labels=raw.match(/公假?\d*/g)||[];
+  if(!labels.length)return raw||"—";
+  let index=0;
+  return raw.replace(/公假?\d*/g,label=>{
+    const time=labels.length===1?periods.join("、"):periods.length===labels.length?periods[index++]:"";
+    return label+" ("+(time||"時段待核")+")";
+  });
+}
+function stopChecks(p,d,stops,through){
+  const approved=p.approvals[d]||[], stats=p.stats[d]||[], pending=p.pending.includes(d);
+  const checks=stops.filter(s=>s.day===d).map(s=>{
+    const time=s.time.slice(s.time.indexOf("(")+1,-1).replace(/(\d)-(?=\d)/g,"$1–");
+    const use=pending&&d>through?"待勤務日確認":s.use.replace(/(\d+)小時$/," $1 小時");
+    return "停休 "+time+"｜"+s.reason+"｜"+use;
+  });
+  if(!checks.length)return pending?[d>through?"停休 · 待勤務日確認":"停休待查"]:[];
+  if(approved.length){
+    const spans=(p.details[d]||[]).filter(x=>x[0]==="停休"&&x[1]).map(x=>x[1]);
+    const key=t=>String(t).replace(/:00\b|\s/g,"").replace(/[~～–—]/g,"-");
+    if(spans.length&&spans.map(key).sort().join(",")!==approved.map(x=>key(x[2])).sort().join(","))
+      checks[0]+="（基準表時段 "+spans.join("、")+"，與核准單不符）";
+    if(stats.length){
+      const total=stats.reduce((n,[h])=>n+Number(h),0);
+      const paid=stats.every(x=>x[1]!=null)?stats.reduce((n,x)=>n+Number(x[1]),0):null;
+      const hours=approved.reduce((n,[h])=>n+Number(h),0);
+      const cost=approved.reduce((n,[h,use])=>n+(use==="超勤加班費"?Number(h):0),0);
+      if(paid===null)checks[0]+="（統計報支待核）";
+      else if(total!==hours||paid!==cost)checks[0]+="（統計報支 "+paid+" 小時，合計 "+total+" 小時，與核准單不符）";
+    }
+  }
+  return checks;
+}
 function monthlyEvents(p,month){
   const two=n=>String(n).padStart(2,"0"), date=d=>two(month)+"/"+two(d);
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
@@ -108,9 +149,7 @@ function monthlyEvents(p,month){
       found ||= pub;
       record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||(pub?"事由待補":"")),leave);
     }
-    if(!found&&travelPassed(p,d)){
-      record(d,"公假路程（"+p.public_leave[d].join("、")+"）",leave);
-    }else if(!found && /[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
+    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);
@@ -291,4 +330,4 @@ function restGroups(choices, by, person="", day=""){
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

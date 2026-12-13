@@ -1,10 +1,29 @@
 "use strict";
 const test=require("node:test"), assert=require("node:assert/strict");
-const {auditRow,notesText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("one stop per period across duty, approval and statistics",()=>{
+  const base={top:["○停2","休2","⊙"],lower:["停2","",""],details:{1:[["停休","08–10","2","火警出勤"]]}};
+  const stats={1:[[2,2]]}, approvals={1:[[2,"超勤加班費","08:00–10:00","火警出勤"]]};
+  const checks=x=>stopChecks({...p,...base,...x},1,run({...base,...x}).stops,3);
+  const one=["停休 08–10｜火警出勤｜超勤加班費 2 小時"];
+  for(const x of [{stats,approvals},{stats},{approvals}])assert.deepEqual(checks(x),one);
+  assert.match(checks({stats:{1:[[2,0]]}})[0],/補休 2 小時/);
+  assert.match(checks({approvals,stats:{1:[[2,0]]}})[0],/統計報支 0 小時/);
+  assert.match(checks({approvals,details:{1:[["停休","09–11","2","火警出勤"]]}})[0],/基準表時段 09–11/);
+  assert.match(checks({pending:[1]})[0],/待核/);
+  assert.equal(checks({approvals:{1:[...approvals[1],[1,"補休","13:00–14:00","救護出勤"]]}}).length,2);
+});
+test("combined leave labels stay with their own approved intervals",()=>{
+  const show=(raw,t)=>attendanceText({...p,lower:[raw],hourly_leave:{1:t}},1);
+  assert.equal(show("補9\n補3",["08-17","17-20"]),"補9 (08-17)\n補3 (17-20)");
+  assert.equal(show("請5\n補3",["12-17","17-20"]),"請5 (12-17)\n補3 (17-20)");
+  assert.equal(show("補8",["12-17","17-20"]),"補8 (12-17、17-20)");
+  assert.match(show("補9\n補3",["08-17"]),/待核/);
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
@@ -26,7 +45,10 @@ test("travel is exempt only with verified evidence, shortage stays visible",()=>
   assert.equal(run(x).state,"review");
   const passed=run({...x,travel:{2:"auto"}});
   assert.equal(passed.state,"done");
-  assert.ok(passed.leave[0].includes("路程"));
+  assert.deepEqual(passed.leave,[]);
+  assert.deepEqual(run({...x,travel:{2:"confirmed"}}).leave,[]);
+  assert.deepEqual(passed.events,[]);
+  assert.equal(run(x).leave.length,1);
   assert.equal(run({...x,travel:{2:"mismatch"}}).state,"error");
   assert.equal(run({workdays:2},2).shortage,2);
 });

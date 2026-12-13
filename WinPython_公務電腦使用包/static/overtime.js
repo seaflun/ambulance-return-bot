@@ -861,6 +861,7 @@ function teamReport(group){
       .concat(futureNotes(r));
     if(reasons.length)status.append(el("small",reasons.join("\n")));
     for(const {d,ref} of r.evidence){
+      if(ref.travel)continue;
       const line=noticeLine(ref,true);
       line.prepend(d+" 日 ");
       if(["manual","confirmed"].includes(r.p.travel?.[d]))line.append(travelButton(r,d));
@@ -898,20 +899,6 @@ function restText(hours){
   }
   const clock=h=>String(h%24).padStart(2,"0");
   return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"-"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
-}
-function attendanceText(p,d){
-  const raw=p.lower[d-1]||"";
-  if(hourlyDay(p,d)||p.hourly_leave?.[d]?.length){
-    return (raw||"小時假")+" ("+((p.hourly_leave?.[d]||[]).join("、")||"時段待核")+")";
-  }
-  const periods=p.public_leave?.[d]||[];
-  const labels=raw.match(/公假?\d*/g)||[];
-  if(!labels.length)return raw||"—";
-  let index=0;
-  return raw.replace(/公假?\d*/g,label=>{
-    const time=labels.length===1?periods.join("、"):periods.length===labels.length?periods[index++]:"";
-    return label+" ("+(time||"時段待核")+")";
-  });
 }
 let reasonTarget;
 function editRestReason(day,previous){
@@ -1018,7 +1005,6 @@ function render(){
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，補於 "+to+" 日":"，待補回"));
     const linked=p.moves.filter(([from])=>from===d);
     const delayed=reason&&!audit.rotationDays.has(d);
-    if(p.pending.includes(d))msg.push(d>through?"停休 · "+states.future:"停休待查");
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息 · "+states.future:remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
@@ -1027,9 +1013,8 @@ function render(){
       if(a===d&&!delayed)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
     }
-    for(const [kind,time,h,why] of p.details[d]||[])if(!away&&!["休息","輪休","月輪休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
-    for(const [h,use,t,why] of p.approvals[d]||[])msg.push("本人核准 "+use+h+" 小時 "+t+" "+why);
-    for(const [h,paid] of p.stats[d]||[])msg.push("停休 "+h+"，統計報支 "+(paid??"待核"));
+    for(const [kind,time,h,why] of p.details[d]||[])if(!away&&!["休息","輪休","月輪休","停休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
+    msg.push(...stopChecks(p,d,audit.stops,through));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
     const travel=travelPassed(p,d);
     if(travel)msg.push("路程假已核對");
