@@ -471,8 +471,8 @@ function teamReport(group){
   $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+(notes?group.filter(r=>r.events.length).length:group.length)+" 人";
   $("destination").textContent=!group.length?"沒有符合的人員":!body.children.length?"沒有符合的備註":
     notes?"只列公假、停休及休息遞補":"月輪休與休息時數均為全月已登 / 應登。點姓名查看每日明細。";
-  $("sheetWarning").hidden=!notes||!group.some(r=>r.events.some(([,s])=>/待核|待補|暫列/.test(s)));
-  $("sheetWarning").textContent="部分備註含暫列或待核資料，請先核對。";
+  $("sheetWarning").hidden=!notes||!group.some(r=>r.events.some(([,s])=>/待核|待補/.test(s)));
+  $("sheetWarning").textContent="部分備註仍有待核或待補資料，請先核對。";
   exportText=notes?notesText(group):"";
   $("copy").hidden=!notes;
   $("copy").disabled=!exportText;

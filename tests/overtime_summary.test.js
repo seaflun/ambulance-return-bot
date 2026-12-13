@@ -35,3 +35,18 @@ test("moved rest and no spreadsheet formula injection",()=>{
   const r=run({moves:[[1,2,2,"火警"]],name:"=test"});
   assert.match(notesText([r]),/補於12\/02/);assert.ok(notesText([r]).startsWith("'="));
 });
+test("統計吻合時總表與備註直接採認報支和補休，異常仍待核",()=>{
+  const day={top:["⊙停2","休2","⊙"],lower:["停2","",""]};
+  for(const [paid,use] of [[2,"超勤加班費"],[0,"補休"]]){
+    const stats={1:[[2,paid]]};
+    const one=run({...day,stats});
+    assert.equal(one.stops[0].use,use+"2小時");
+    const two=run({...day,stats,details:{1:[["停休","08–09","1","火警"],["停休","10–11","1","救護"]]}});
+    assert.deepEqual(two.stops.map(s=>s.use),[use+"1小時",use+"1小時"]);
+    assert.doesNotMatch(notesText([one,two]),/暫列|用途待核/);
+  }
+  for(const rows of [[],[[3,0]],[[2,1]],[[2,2],[2,2]]]){
+    assert.equal(run({...day,stats:{1:rows}}).stops[0].use,"用途待核");
+  }
+  assert.equal(run({...day,stats:{1:[[2,2]]},pending:[1]}).stops[0].use,"用途待核");
+});

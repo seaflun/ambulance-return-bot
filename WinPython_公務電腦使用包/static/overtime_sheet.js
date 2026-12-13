@@ -44,12 +44,12 @@ function monthlyEvents(p,month){
     }else{
       const sum=s=>[...s.matchAll(/停(\d+)/g)].reduce((n,m)=>n+Number(m[1]),0);
       const h=sum(lower)||sum(upper), paid=stats[0]?.[1];
-      const use=pending||!h||![0,h].includes(paid)?"用途待核":"暫列"+(paid?"超勤加班費":"補休")+h+"小時";
+      const valid=!pending&&h>0&&stats.length===1&&stats[0][0]===h&&[0,h].includes(paid)&&
+        (!entries.length||entries.every(x=>Number(x[2])>0)&&entries.reduce((n,x)=>n+Number(x[2]),0)===h);
+      const use=n=>valid?(paid?"超勤加班費":"補休")+n+"小時":"用途待核";
       if(entries.length>1){
-        const exact=entries.every(x=>Number(x[2])>0)&&entries.reduce((n,x)=>n+Number(x[2]),0)===h;
-        for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),
-          !exact||pending||![0,h].includes(paid)?"用途待核":"暫列"+(paid?"超勤加班費":"補休")+n+"小時");
-      }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use);
+        for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),use(n));
+      }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
     }
   });
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
