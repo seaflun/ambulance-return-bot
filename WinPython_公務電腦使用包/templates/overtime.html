@@ -7,7 +7,7 @@
   <title>超勤業務 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2221') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2221') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2221') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2228') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -129,7 +129,10 @@
             </section>
           <div id="persons" hidden>
             <article id="detail">
-              <div class="row"><div><h2 id="name"></h2><span id="role"></span></div><button id="verify">查本人核准單</button></div>
+              <div class="row"><div><h2 id="name"></h2><span id="role"></span></div><div class="row">
+                <button id="duty" title="用本人勤務帳號查詢基準表、休息明細與停休統計">查詢個人勤務管理系統</button>
+                <button id="verify" title="用本人入口網帳號查詢公假與停休核准單">查詢個人差勤系統</button>
+              </div></div>
               <p id="summary"></p><div id="warnings"></div>
               <div id="daily"><div class="row"><h3>勤務與差勤</h3><button id="transfer" class="plain">核對遞補</button></div>
                 <p id="restSource" role="status"></p>

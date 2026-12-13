@@ -547,7 +547,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response()
             if db.execute("SELECT 1 FROM query_worker WHERE state='paused'").fetchone():
                 abort(409)
-            if action not in ("query","verify","missing","review","rules"):
+            if action not in ("query","duty","verify","missing","review","rules"):
                 abort(400)
             if row and (row["state"] in ("queued","running") or visible_job(row) != data.get("job")):
                 abort(409)
@@ -560,7 +560,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if not record or data.get("leader") not in json.loads(record[0]):
                     abort(409)
                 command["leader"] = data["leader"]
-            if action in ("verify","review"):
+            if action in ("verify","duty","review"):
                 index = data.get("index")
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
                     abort(400)
@@ -723,6 +723,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     row = schedule_query(db, now, names)
                 if not row:
                     return response(task=None)
+                if json.loads(row["command"])["action"]=="duty" and (
+                        channel not in ("query","independent") or data.get("personDuty") is not True):
+                    return response(task=None)
                 if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
                     return response(task=None)
                 if json.loads(row["command"])["action"] == "query":
@@ -746,7 +749,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 else:
                     item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
                                       (job,lease)).fetchone()
-                    if not item or json.loads(item["command"])["action"] != "query":
+                    if not item or json.loads(item["command"])["action"] not in ("query","duty"):
                         abort(409)
                     month = item["month"]
                 name, files, folder = book_list(db, month)
@@ -809,12 +812,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             "notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
                             "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
                             "crash":"超勤查詢程序異常退出，請確認服務狀態後重新查詢",
+                            "attendance":"本人差勤查詢未完成，已保留上次結果，請確認本人帳號及差勤連線",
+                            "identity":"本人姓名、番號或職稱不符，已停止查詢",
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
                 if not isinstance(code,str) or code not in messages:
                     abort(400)
                 info = messages[code]
+                if code=="account" and json.loads(row["command"])["action"]=="duty":
+                    info = "找不到唯一的本人勤務帳號，已保留原資料"
                 if phase=="progress":
                     count,total,number = data.get("count",0),data.get("total",0),data.get("number","")
                     if (type(count) is not int or type(total) is not int or not 0<=count<=total<=100
@@ -846,6 +853,27 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (now, "年度規則不符，請確認值班台版本後重查", job))
                     return response(), 409
                 info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command["action"] in ("duty","verify"):
+                    original = safe_result(row)
+                    index = command["index"]
+                    if not original or len(original["people"])!=len(result["people"]):
+                        abort(409)
+                    before, after = original["people"][index], result["people"][index]
+                    if any(before[k]!=after[k] for k in ("name","number","role")):
+                        db.execute("UPDATE months SET state='failed',lease='',info='人員不符，已保留原資料' WHERE job=?", (job,))
+                        return response(),409
+                    original["people"][index] = after
+                    result = original
+                    source = "勤務管理系統" if command["action"]=="duty" else "差勤系統"
+                    info = f"{after['number']} 番 · {source}查詢完成"
+                    if command["action"]=="duty" and any(w.startswith("統計查詢未確認") for w in after["warnings"]):
+                        info = f"{after['number']} 番 · 勤務明細已更新，停休統計待核對"
+                    elif command["action"]=="verify" and not after["stats"] and not any(
+                            "停" in a+b or "公" in b for a,b in zip(after["top"],after["lower"])):
+                        info = f"{after['number']} 番 · 基準表無公假或停休，未登入差勤系統"
+                    elif command["action"]=="verify" and any(w.startswith(("本人補查","公假時段待核")) for w in after["warnings"]):
+                        info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
+
                 if command.get("teamDays"):
                     info = "校正後已更新勾選日期"
                 if command.get("targets"):

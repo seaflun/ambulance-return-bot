@@ -4052,7 +4052,14 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(worker("done",job="once",lease=task["lease"],result=stored).status_code,200)
         self.assertIsNone(worker("claim",completedList=True).json["task"])
         worker("claim",**independent,leaders=["甲"])
-        self.assertEqual(month("query",job="once").status_code,200)
+        self.assertEqual(month("duty",index=1,job="once").status_code,400)
+        one = month("duty",index=0,job="once").json["job"]
+        self.assertIsNone(worker("claim",**independent,leaders=["甲"]).json["task"])
+        task=worker("claim",**independent,personDuty=True).json["task"]
+        self.assertEqual((task["action"],task["index"]),("duty",0))
+        self.assertNotIn("leader",task)
+        self.assertEqual(worker("done",job=one,lease=task["lease"],result=stored).status_code,200)
+        self.assertEqual(month("query",job=one).status_code,200)
         self.assertIsNone(worker("claim",**independent).json["task"])
         self.assertEqual(worker("claim",**independent,leaders=["甲"]).json["task"]["action"],"query")
 

@@ -101,6 +101,8 @@ function queryState(){
   dailyState();
   const busy=["queued","running"].includes(current.state);
   $("rules").disabled=busy||working||!current.state;
+  $("verify").disabled=workerPaused||busy||working||!data();
+  $("duty").disabled=$("verify").disabled||bookBusy||!bookReady;
   $("leader").disabled=busy||working||!$("leader").options.length;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
@@ -491,7 +493,7 @@ async function reload(){
     $("state").classList.toggle("busy",busy);
     $("cancel").hidden=!busy;
     queryState();
-    for(const id of ["missing","verify","transfer"])$(id).disabled=busy||!data();
+    for(const id of ["missing","transfer"])$(id).disabled=busy||!data();
     $("empty").hidden=!!data()||busy;
     $("results").hidden=!data();
     if(data()){
@@ -510,13 +512,13 @@ async function submit(action,fields={}){
   const seq=++version;
   $("year").disabled=$("month").disabled=true;
   try{
-    const response=await api("month",{action,month:month(),...(action==="verify"||action==="review"?{index:selected}:{}),job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
+    const response=await api("month",{action,month:month(),...(["verify","duty","review"].includes(action)?{index:selected}:{}),job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
     if(seq===version){$("editor").close();await reload();
       if(response.saved)$("status").textContent="已儲存全隊年度規則。";}
   }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
   finally{working=false;queryState();$("year").disabled=$("month").disabled=false;}
 }
-for(const id of ["query","missing","verify","cancel"])$(id).onclick=()=>submit(id);
+for(const id of ["query","missing","duty","verify","cancel"])$(id).onclick=()=>submit(id);
 let audits=[],through=0;
 const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"尚未到期",done:"已完成"};
 const business={
