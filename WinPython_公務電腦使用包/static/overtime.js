@@ -52,7 +52,7 @@ async function books(action="books"){
   }finally{
     if(seq===bookSeq){
       bookBusy=false;queryState();
-      if(action!=="roster"&&tab==="daily"&&person())render();
+      if(action!=="roster"&&data())overview();
     }
   }
 }
@@ -107,7 +107,7 @@ function queryState(){
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
   $("bookPreview").disabled=bookBusy||!$("bookPick").value;
-  $("teamOpen").disabled=$("cleanupOpen").disabled=bookBusy||!bookReady;
+  $("teamOpen").disabled=bookBusy||!bookReady;
   $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
 $("restartWorker").onclick=async()=>{
@@ -328,6 +328,19 @@ function showTeamLive(r){
   box.hidden=!r||r.month!==month()||["empty","ready"].includes(r.state);
   box.textContent="";
   if(box.hidden)return;
+  if(r.ref&&["done","failed"].includes(r.state)){
+    const key="overtime.dismiss."+r.month;
+    try{if(localStorage.getItem(key)===r.ref){box.hidden=true;return;}}catch{}
+    const dismiss=el("button","清除");
+    dismiss.type="button";
+    dismiss.className="plain";
+    dismiss.title="只清除此提示，保留作業紀錄";
+    dismiss.onclick=()=>{
+      box.hidden=true;
+      try{localStorage.setItem(key,r.ref);}catch{}
+    };
+    box.append(dismiss);
+  }
   const waiting=r.state==="confirmed";
   const warn=r.state==="failed"||/中斷|失敗|逾時|未確認|已停止|未執行/.test(r.info||"");
   box.classList.toggle("warn",warn);
@@ -388,8 +401,7 @@ async function teamRequest(action){
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
 }
-$("cleanupOpen").onclick=()=>{$("teamMode").value="rotation";$("teamDialog").showModal();teamRequest("read");};
-$("teamOpen").onclick=()=>{if($("teamMode").value==="rotation")$("teamMode").value="initial";$("teamDialog").showModal();teamRequest("read");};
+$("teamOpen").onclick=()=>{$("teamDialog").showModal();teamRequest("read");};
 $("teamMode").onchange=()=>teamRequest("read");
 $("teamClose").onclick=()=>$("teamDialog").close();
 $("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
@@ -562,7 +574,17 @@ function overview(){
   const asOf=stamp.slice(0,7);
   const end=people[0].top.length;
   through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
-  audits=people.map((p,index)=>({...auditRow(p,rule,$("month").value,through),index,quota:rule.monthly,open:through<end}));
+  loadRest();
+  audits=people.map((p,index)=>({...auditRow(p,rule,$("month").value,through,personPlan(p)),index,quota:rule.monthly,open:through<end}));
+  for(const r of audits){
+    for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
+      const actual=r.p[key+"_hours"], limit=current.limits?.[key];
+      if(actual!=null&&limit!=null&&actual>limit){
+        r.issues.push(label+"超出上限 "+Number((actual-limit).toFixed(2))+" 小時");
+        if(r.state!=="error")r.state="review";
+      }
+    }
+  }
   const done=audits.filter(r=>r.state==="done").length, total=people.length;
   $("progressCount").textContent=done+" / "+total+" 人";
   $("progressBar").max=total;
@@ -696,7 +718,7 @@ $("printNotices").onclick=()=>{
 function teamReport(group){
   const notes=tab==="0";
   const headings=notes?["姓名","日期","備註"]:
-    ["番號","姓名","月輪休","休息時數","公假","停休","查核結果"];
+    ["番號","姓名","月輪休","休息時數","服勤","超勤","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
   for(const title of headings)tr.append(el("th",title));
   head.append(tr);
@@ -718,6 +740,13 @@ function teamReport(group){
     append(row,r.p.number);append(row,personLink(r));
     append(row,r.monthly+" / "+r.quota);
     append(row,r.hours+" / "+(r.expected??"待核"));
+    for(const key of ["duty","overtime"]){
+      const actual=r.p[key+"_hours"], limit=current.limits?.[key];
+      const value=el("span",(actual??"待查")+" / "+(limit??"未設定"));
+      value.className="hoursTotal";
+      if(actual!=null&&limit!=null&&actual>limit)value.classList.add("exceeded");
+      append(row,value);
+    }
     append(row,r.leave.length?el("div",r.leave.join("\n")):"—");
     const stops=el("div");
     for(const stop of r.stops){
@@ -745,7 +774,7 @@ function teamReport(group){
   $("preview").replaceChildren(head,body);
   $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+(notes?group.filter(r=>r.events.length).length:group.length)+" 人";
   $("destination").textContent=!group.length?"沒有符合的人員":!body.children.length?"沒有符合的備註":
-    notes?"只列公假、停休及休息遞補":"月輪休與休息時數均為全月已登 / 應登。點姓名查看每日明細。";
+    notes?"只列公假、停休及休息遞補":"月輪休與休息為已登 / 應登，服勤與超勤為實際 / 每月上限（小時）。";
   $("sheetWarning").hidden=!notes||!group.some(r=>r.events.some(([,s])=>/待核|待補/.test(s)));
   $("sheetWarning").textContent="部分備註仍有待核或待補資料，請先核對。";
   exportText=notes?notesText(group):"";
@@ -826,6 +855,9 @@ async function saveRestReason(reason){
     if(target===reasonTarget)$("reasonError").textContent=e.message+" 請關閉並重新整理後再試。";
   }finally{form.inert=false;}
 }
+function personPlan(p){
+  return restCache?.plans?.find(([no,name])=>no===Number(p.number)&&name===p.name)?.[2];
+}
 function loadRest(){
   const name=$("bookPick").value;
   if(!name||bookBusy||restCache)return;
@@ -833,7 +865,7 @@ function loadRest(){
   api("month",{action:"restPlan",name,month:month()}).then(result=>{
     cache.plans=result.plans;
   }).catch(()=>{cache.failed=true;}).finally(()=>{
-    if(cache===restCache&&tab==="daily"&&data())render();
+    if(cache===restCache&&data())overview();
   });
 }
 function render(){
@@ -846,7 +878,7 @@ function render(){
     ...(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效")?["已補足"]:[])].join("　");
   $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
   loadRest();
-  const plan=restCache?.plans?.find(([no,name])=>no===Number(p.number)&&name===p.name)?.[2];
+  const plan=personPlan(p);
   $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
     restCache?.failed?"原排讀取失敗，請重新搜尋勤務表。":restCache?.plans?"姓名、番號未唯一對應，無法比對原排。":
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
@@ -856,7 +888,7 @@ function render(){
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息尚未到期":remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
+    else if(plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of p.moves){
       if(a===d)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
@@ -865,12 +897,13 @@ function render(){
     for(const [h,use,t,why] of p.approvals[d]||[])msg.push("本人核准 "+use+h+" 小時 "+t+" "+why);
     for(const [h,paid] of p.stats[d]||[])msg.push("停休 "+h+"，統計報支 "+(paid??"待核"));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
-    const expected=plan?.[d], actual=actualRest(p,d);
+    const publicDay=plan?.[d]==="公假";
+    const expected=publicDay?null:plan?.[d], actual=actualRest(p,d);
     const different=expected&&actual&&expected.join(",")!==actual.join(",");
     if(different)msg.unshift("休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
-    else if(!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=restText(expected);
+    else if(!publicDay&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
+    const planned=publicDay?"公假":restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     if(recorded==="未休"){
@@ -915,6 +948,12 @@ function edit(mode){
   $("settings").hidden=mode!=="rules";$("moves").hidden=mode==="rules";
   $("fields").replaceChildren();
   if(mode==="rules"){
+    $("limits").replaceChildren();
+    for(const [key,label] of [["duty","每月服勤上限（小時）"],["overtime","每月超勤上限（小時）"]]){
+      const box=field(label,current.limits?.[key]??"",0,744);
+      Object.assign(box.lastChild,{name:key,required:false,step:"0.01",placeholder:"未設定"});
+      $("limits").append(box);
+    }
     const year=Number($("year").value);
     const rule=current.annual||{monthly:year>=116?3:2,extra:year>=116?0:2,member:2,officer:year>=116?4:2};
     for(const [key,label] of Object.entries(labels)){
@@ -948,7 +987,10 @@ $("close").onclick=()=>$("editor").close();$("add").onclick=()=>addPair();
 $("changes").onsubmit=e=>{
   e.preventDefault();
   const rule=Object.fromEntries([...$("fields").querySelectorAll("input")].map(x=>[x.name,+x.value]));
-  if(editing==="rules")return submit("rules",{rule});
+  if(editing==="rules"){
+    const limits=Object.fromEntries([...$("limits").querySelectorAll("input")].map(x=>[x.name,x.value===""?null:+x.value]));
+    return submit("rules",{rule,limits});
+  }
   const moves=[...$("pairs").children].map(box=>[...box.querySelectorAll("input")].map(x=>x.type==="number"?+x.value:x.value.trim()));
   if(moves.some(m=>m[0]>=m[1]))return error("補回日須晚於原日。");
   submit("review",{moves});

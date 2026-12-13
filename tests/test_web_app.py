@@ -3663,6 +3663,40 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_rebuild_keeps_rows_and_original(self):
+        import sqlite3
+        from contextlib import closing
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from ambulance_bot.overtime_web import rebuild_audit
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"audit.sqlite"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE sample (id INTEGER PRIMARY KEY, v BLOB)")
+                db.execute("INSERT INTO sample VALUES(3,?)",(b"test",))
+            before = path.read_bytes()
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(rebuild_audit(db,path,Path(folder)),1)
+            self.assertEqual((Path(folder)/"original.sqlite").read_bytes(),before)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT * FROM sample").fetchone(), (3,b"test"))
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+
+    def test_overtime_rejects_invalid_maintenance_requests(self):
+        import sqlite3, json
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from ambulance_bot.overtime_web import claim_readback
+        with TemporaryDirectory() as folder:
+            marker=Path(folder)/"readback.once"
+            db=sqlite3.connect(":memory:")
+            db.execute("CREATE TABLE months(job TEXT,state TEXT)")
+            for expires in (0,2):
+                marker.write_text(json.dumps(dict(version="v",expires=expires,source="old",action="confirm")))
+                self.assertIsNone(claim_readback(db,Path(folder),1,[],"v"))
+                self.assertTrue(marker.exists())
+            db.close()
+
     def test_overtime_independent_worker(self):
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
@@ -3733,6 +3767,23 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(agent("failed",**ticket,code="stuck").status_code,200)
         self.assertIsNone(agent(**caps).json["task"])
         self.assertEqual(web("leaders").json["teamStatus"]["state"],"failed")
+
+    def test_excel_leave_overrides_only_the_matching_roster_day(self):
+        import openpyxl
+        from ambulance_bot.overtime_web import rest_plans, correction_items
+        book=openpyxl.Workbook()
+        sheet=book.active
+        sheet.title="1號"
+        sheet["G5"]="休息"
+        sheet["B10"]="08-09"
+        sheet["G10"]="6.17"
+        sheet["AP13"],sheet["AQ13"],sheet["AR13"]=6,"甲","公假"
+        sheet["AP24"],sheet["AQ24"],sheet["AR24"]=17,"乙","上班"
+        plans=rest_plans(book,[(6,"甲","隊員"),(17,"乙","隊員")],1)
+        self.assertEqual(plans,[(6,"甲",{1:"公假"}),(17,"乙",{1:[8]})])
+        person=dict(number="6",name="甲",role="隊員",moves=[],top=["休2"],lower=[""],
+                    details={"1":[["休息","08–10","2",""]]})
+        self.assertEqual(correction_items([person],plans,"rest",115),{})
 
     def test_overtime_direct_preview(self):
         from ambulance_bot.overtime_web import correction_items
@@ -3951,10 +4002,12 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(month("query").status_code,409)
         rule = dict(member=2, officer=2, monthly=2, extra=2)
         self.assertEqual(month("rules", rule=dict(rule, monthly=-1)).status_code, 400)
-        self.assertTrue(month("rules", rule=rule).json["saved"])
+        self.assertEqual(month("rules", rule=rule, limits={"duty":-1,"overtime":10}).status_code,400)
+        self.assertTrue(month("rules", rule=rule, limits={"duty":300,"overtime":None}).json["saved"])
         for target, expected in [("115-12", rule), ("116-01", None)]:
             reply = client.post(page+"/month", headers=browser, json=dict(action="read", month=target))
             self.assertEqual(reply.json["annual"], expected)
+            self.assertEqual(reply.json["limits"], {"duty":300,"overtime":None} if expected else {})
         self.assertEqual(worker("claim",leaders=["甲","乙"]).status_code,200)
         self.assertEqual(month("leaders").json["leaders"],["甲","乙"])
         def team(action, **fields):

@@ -71,3 +71,12 @@ test("rest corrections group by person or day and preserve opaque choice ids",()
   assert.deepEqual(restGroups(choices,"person","2 番 甲","10")[0].items.map(i=>i.id),["y"]);
   assert.deepEqual(restGroups(choices,"day","12 番 乙","10"),[]);
 });
+
+test("only the Excel public leave marker skips roster differences",()=>{
+  const x={lower:["","公5",""],notes:{2:"原排4，實登2"}};
+  assert.equal(run(x).differences.length,1);
+  const r=auditRow({...p,...x},rule,12,3,{2:"公假"});
+  assert.deepEqual(r.differences,[]);
+  assert.ok(r.issues.includes("公假通報待確認"));
+  assert.equal(auditRow({...p,...x,gaps:{2:2}},rule,12,3,{2:"公假"}).gap,2);
+});

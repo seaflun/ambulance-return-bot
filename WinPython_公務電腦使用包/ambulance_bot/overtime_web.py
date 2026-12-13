@@ -55,16 +55,30 @@ def rest_plans(book, members, days):
     names = Counter(name for _, name, _ in members)
     plans = {no: {} for no, name, role in members if numbers[no] == names[name] == 1
              and role in ("幹部","A班","B班","隊員")}
+    roster = {no:name for no,name,_ in members if no in plans}
     for day in range(1, days+1):
         if f"{day}號" not in book.sheetnames:
             continue
         sheet = book[f"{day}號"]
-        rows = list(sheet.iter_rows(min_row=5, max_row=33, values_only=True))
+        rows = list(sheet.iter_rows(min_row=5, max_row=60, values_only=True))
+        # The daily roster shifts when duty columns are inserted. Match its
+        # number, name and leave label together, never the leave legend.
+        records = {}
+        for row in rows:
+            for i in range(2,len(row)):
+                if row[i] not in ("公假","輪休公假"):
+                    continue
+                no = str(row[i-2]).strip()
+                if no.isdigit() and roster.get(int(no))=="".join(str(row[i-1]).split()):
+                    records[int(no)] = records.get(int(no),0)+1
+        for no,count in records.items():
+            if count==1:
+                plans[no][day] = "公假"
         col = next((i for row in rows[:3] for i, text in enumerate(row) if "休息" in str(text or "")), None)
         if col is None:
             continue
         slots = {}
-        for row in rows[5:]:
+        for row in rows[5:29]:
             match = re.fullmatch(r"\s*(\d{1,2})\s*[-~～－–]\s*(\d{1,2})\s*", str(row[1]))
             if not match:
                 continue
@@ -75,7 +89,7 @@ def rest_plans(book, members, days):
                 if no in plans:
                     slots.setdefault(no,set()).add(start if start >= 8 else start+24)
         for no, hours in slots.items():
-            plans[no][day] = sorted(hours)
+            plans[no].setdefault(day,sorted(hours))
     return [(no,name,plans[no]) for no,name,_ in members if no in plans]
 
 
@@ -135,7 +149,7 @@ def correction_items(people, plans, mode, year):
                     continue
                 label = f"{top} → {re.sub('休[0-9]+','',top)}（只刪休息）"
             else:
-                if (lower or day in protected or top!=f"休{old}" or old not in (2,4)
+                if (hours=="公假" or lower or day in protected or top!=f"休{old}" or old not in (2,4)
                         or old==4 and (year<116 or p["role"]=="隊員")
                         or time_range!=f"08–{8+old:02}" or len(hours) not in (2,3,4)
                         or earlier_zero and len(hours)>2 or hours==list(range(8,8+old))):
@@ -207,6 +221,11 @@ def claim_person_checks(db, now):
     return db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
 
 
+def hour_limits(db, month):
+    row = db.execute("SELECT limits FROM hour_limits WHERE year=?", (month[:3],)).fetchone()
+    return json.loads(row[0]) if row else {}
+
+
 def annual_rule(db, month):
     saved = db.execute("SELECT rule FROM annual_rules WHERE year=?", (month[:3],)).fetchone()
     return json.loads(saved[0]) if saved else None
@@ -222,9 +241,104 @@ def apply_annual_rule(db, month, rule, now):
         enqueue(db, dict(action="rules", month=other["month"], refresh=True), now, secrets.token_hex(16))
 
 
+def rebuild_audit(db, path, folder):
+    """Offline startup only. Keep a byte copy and compare every table before switching."""
+    import os
+    backup = folder/"original.sqlite"
+    new = folder/"rebuilt.sqlite"
+    if new.exists() or any(Path(str(path)+suffix).exists() for suffix in ("-wal","-journal","-shm")):
+        raise ValueError("audit storage busy")
+    with backup.open("xb") as out:
+        out.write(path.read_bytes())
+        out.flush()
+        os.fsync(out.fileno())
+    if backup.read_bytes()!=path.read_bytes():
+        raise ValueError("backup mismatch")
+    with closing(sqlite3.connect(new)) as copy:
+        copy.executescript("\n".join(db.iterdump()))
+        if copy.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
+            raise ValueError("integrity")
+        schema = "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
+        if list(db.execute(schema))!=list(copy.execute(schema)):
+            raise ValueError("schema mismatch")
+        tables = [name for kind,name,_ in db.execute(schema) if kind=="table"]
+        for name in tables:
+            if not re.fullmatch("[a-z_]+",name):
+                raise ValueError("unexpected table")
+            sql = f'SELECT * FROM "{name}" ORDER BY rowid'
+            if list(db.execute(sql))!=list(copy.execute(sql)):
+                raise ValueError("row mismatch")
+    db.close()
+    os.chmod(new,path.stat().st_mode & 0o777)
+    if backup.read_bytes()!=path.read_bytes():
+        raise ValueError("source changed")
+    os.replace(new,path)
+    return len(tables)
+
+
+def claim_readback(db,folder,now,names,version):
+    """Consume a single short-lived NAS operator request bound to the current snapshot."""
+    marker = folder/"readback.once"
+    if not marker.is_file() or marker.is_symlink() or marker.stat().st_size>512:
+        return None
+    try:
+        request = json.loads(marker.read_text("utf8"))
+        if (not isinstance(request,dict) or request.get("version")!=version
+                or type(request.get("expires"))!=int or not now<request["expires"]<=now+600):
+            return None
+        prior = db.execute("SELECT * FROM months WHERE job=? AND state IN ('done','failed')",
+                           (request["source"],)).fetchone()
+        result = safe_result(prior)
+        if not result or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
+            return None
+        command = dict(month=prior["month"])
+        if request["action"]=="duty":
+            index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
+            command.update(action="duty",index=index)
+        elif request["action"]=="query":
+            leader = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
+            if not leader or leader[0] not in names:
+                return None
+            command.update(action="query",leader=leader[0])
+        else:
+            return None
+        job = secrets.token_hex(16)
+        marker.rename(folder/(job+".claimed"))
+    except (OSError,KeyError,TypeError,ValueError,sqlite3.Error):
+        return None
+    enqueue(db,command,now,job)
+    return db.execute("SELECT * FROM months WHERE job=?",(job,)).fetchone()
+
+
+def maintain_audit(root):
+    folder = root/"maintenance"
+    marker = folder/"check.once"
+    if not marker.is_file() or marker.is_symlink():
+        return
+    path = root/"audit.sqlite"
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall()==[("ok",)]:
+            count = 0
+        else:
+            count = rebuild_audit(db,path,folder)
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as check:
+        if check.execute("PRAGMA integrity_check").fetchall()!=[("ok",)]:
+            raise ValueError("integrity")
+    marker.rename(folder/f"verified-{count}.done")
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
+    try:
+        maintain_audit((storage()/"overtime").resolve())
+        ready = True
+    except (sqlite3.Error, OSError, ValueError):
+        app.logger.error("Overtime database verification failed")
+        ready = False
+
     @contextmanager
     def transaction():
+        if not ready:
+            abort(503)
         root = storage() / "overtime"
         root.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "audit.sqlite", timeout=5)) as db, db:
@@ -254,6 +368,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                        "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
                        "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
+            db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -535,11 +650,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 current_job=visible_job(row), teamStatus=team_status(db))
             if action == "read":
                 if not row:
-                    return response(state="empty", annual=annual_rule(db, month))
+                    return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month))
                 timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
                 result = safe_result(row)
                 if row["state"] == "done" and not result:
-                    return response(state="invalid", job=visible_job(row), result=None, annual=annual_rule(db, month),
+                    return response(state="invalid", job=visible_job(row), result=None, limits=hour_limits(db, month), annual=annual_rule(db, month),
                                     info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
                 progress = None
                 if row["state"] in ("running","queued","failed"):
@@ -550,7 +665,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
-                                job=row["job"], annual=annual_rule(db, month), result=result,
+                                job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
                                 restReasons=rest_reasons(db, month, result))
             if action == "restReason":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
@@ -592,6 +707,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if db.execute("SELECT 1 FROM months WHERE month LIKE ? AND state IN ('queued','running')",
                               (month[:3]+"-%",)).fetchone():
                     abort(409)
+                if "limits" in data:
+                    limits = data["limits"]
+                    if (not isinstance(limits,dict) or set(limits)!={"duty","overtime"}
+                            or any(x is not None and (type(x) not in (int,float) or not 0<=x<=744)
+                                   for x in limits.values())):
+                        abort(400)
+                    db.execute("INSERT OR REPLACE INTO hour_limits VALUES(?,?)",(month[:3],json.dumps(limits)))
+                    if previous and previous["rule"]==rule and annual_rule(db,month)==rule:
+                        return response(saved=True)
                 if not previous:
                     apply_annual_rule(db, month, rule, now)
                     return response(saved=True)
@@ -742,6 +866,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     queued = json.loads(row["command"])
                     if queued["action"]=="query" and queued.get("leader") not in names:
                         row = None
+                if not row and independent and data.get("personDuty") is True:
+                    row = claim_readback(db,storage()/"overtime"/"maintenance",now,names,runner["version"])
                 if not row and data.get("completedList") is True:
                     row = claim_person_checks(db, now)
                 if not row and data.get("daily") is True and not db.execute(
@@ -997,7 +1123,7 @@ def team_status(db):
                      "LEFT JOIN team_selection s ON s.job=t.job WHERE t.id=1").fetchone()
     if not row:
         return None
-    return dict(month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],
+    return dict(ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16], month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],
                 count=len(json.loads(row["selected"] or "[]")), info=row["info"])
 
 
@@ -1052,9 +1178,11 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-    return all(isinstance(p,dict) and (set(p) - {"public_leave","notices"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
+               and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
+                       for k in ("duty_hours","overtime_hours"))
                and valid_notices(p.get("notices",{}),days)
                and isinstance(p.get("public_leave",{}),dict)
                and all(str(day) in {str(i) for i in range(1,days+1)} and isinstance(periods,list)

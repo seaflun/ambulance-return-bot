@@ -71,7 +71,7 @@ function noticeEvidence(p){
   return result;
 }
 
-function auditRow(p,rule,month,through){
+function auditRow(p,rule,month,through,plan={}){
   const {events,leave,stops}=monthlyEvents(p,month);
   const end=p.top.length, open=through<end;
   const base=p.role==="隊員"?rule.member:rule.officer;
@@ -102,7 +102,7 @@ function auditRow(p,rule,month,through){
     if(missing){
       if(day>through)later.add("休息未到期");
       else gap+=missing;
-    }else if(p.notes[day]&&!p.gaps[day]){
+    }else if(plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
       else if(!cell.trim()&&!p.lower[i].trim())issues.add("基準表空白");
       else if(!p.notes[day].includes("無 Excel")||Object.keys(p.plan).length){

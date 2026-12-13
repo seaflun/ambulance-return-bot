@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2302') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2221') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2331') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2344') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2344') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2344') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,6 +36,7 @@
         <label class="picker officer">查詢幹部<select id="leader" disabled></select></label>
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
         <button disabled id="query" class="primary">查詢全隊</button>
+        <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
       </div>
     </div>
     <div class="panel dutyTools">
@@ -51,13 +52,12 @@
           <small id="workerFault" hidden></small>
           <div id="dailyState" role="status"></div>
           <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small>
-          <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
+          <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
         </div>
       </details>
       <section id="teamCard">
         <strong>全隊勤務基準表</strong>
         <button id="teamOpen">預排與校正</button>
-        <button id="cleanupOpen" class="plain">輪休錯誤修正</button>
       </section>
     </div>
     <div id="teamLive" class="panel" role="status" hidden></div>
@@ -150,7 +150,7 @@
 </main>
 <dialog id="editor"><form id="changes">
   <div class="row"><h2 id="editTitle"></h2><button type="button" class="plain" id="close">取消</button></div>
-  <div id="settings"><p>套用至同年度所有月份及全隊人員。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div></div>
+  <div id="settings"><p>套用至同年度所有月份及全隊人員。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div><div id="limits"></div><small>每月時數上限同年度共用，留空表示未設定。</small></div>
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>
