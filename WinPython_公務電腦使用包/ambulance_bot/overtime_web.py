@@ -848,6 +848,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
+                if phase=="failed" and isinstance(code,str):
+                    match = re.fullmatch(r"base_([a-z]+)((?:_[0-9]{1,3}){6})?",code)
+                    reasons = {"open":"無法開啟勤務基準表","month":"無法確認基準表月份",
+                               "table":"讀取表格失敗","pairs":"雙列不完整","columns":"單位或日期欄數不符",
+                               "name":"姓名欄格式異常","duplicate":"同名人員重複","target":"查無唯一本人列",
+                               "alert":"基準表提示視窗中斷讀取","link":"本人明細連結不唯一或不存在",
+                               "popup":"本人明細視窗讀取失敗","warning":"勤務表或停休狀態待核",
+                               "empty":"本人明細無可核對資料"}
+                    if match and match[1] in reasons:
+                        messages[code] = reasons[match[1]]
+                        if match[2]:
+                            counts = match[2][1:].split("_")
+                            messages[code] += "（表列 {}、本人 {}、連結 {}、上列 {}、下列 {}、欄數 {}）".format(*counts)
                 if not isinstance(code,str) or code not in messages:
                     abort(400)
                 info = messages[code]

@@ -867,9 +867,9 @@ function render(){
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
     const expected=plan?.[d], actual=actualRest(p,d);
     const different=expected&&actual&&expected.join(",")!==actual.join(",");
-    if(expected&&actual)msg.unshift(different?"休息時段不同":"休息時段一致");
-    else if(expected)msg.unshift("無登打時段可比對");
-    else if(actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
+    if(different)msg.unshift("休息時段不同");
+    else if(expected&&!actual)msg.unshift("無登打時段可比對");
+    else if(!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
     const planned=restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));

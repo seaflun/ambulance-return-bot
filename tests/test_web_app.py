@@ -3696,7 +3696,9 @@ process.stdout.write(JSON.stringify(states));
             self.assertTrue(web("read").json["progress"]["stalled"])
             self.assertEqual(agent("progress",**dict(payload,count=2)).status_code,200)
             self.assertFalse(web("read").json["progress"]["stalled"])
-        agent("failed",job=task["job"],lease=task["lease"],code="closed")
+        self.assertEqual(agent("failed",job=task["job"],lease=task["lease"],code="base_pairs_private").status_code,400)
+        agent("failed",job=task["job"],lease=task["lease"],code="base_pairs_25_1_0_31_31_0")
+        self.assertIn("雙列不完整",web("read").json["info"])
         def beat(pid,seen=""):
             return agent("worker",pid=pid,version="2026.12.13.1645",state="idle",seen=seen).json
         diagnostic=dict(stage="members",number="28",reason="timeout",failures=3,event="a"*16,
