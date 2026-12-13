@@ -27,7 +27,8 @@ test("two stops, approved uses and public leave only",()=>{
     approvals:{1:[[1,"補休","08–09","火警"]],3:[[1,"超勤加班費","08–09","緊急救護"]]}});
   assert.deepEqual(r.stops.map(s=>s.reason),["火警出勤","救護出勤"]);
   assert.deepEqual(r.stops.map(s=>s.use),["補休1小時","超勤加班費1小時"]);
-  assert.equal(r.state,"done");
+  assert.equal(r.state,"review");
+  assert.ok(r.issues.includes("公假通報待確認"));
   assert.match(notesText([r]),/受訓/);assert.doesNotMatch(notesText([r]),/婚假/);
   assert.equal(run({details:{1:[["公假","08–10","2",""]]}}).state,"review");
 });
@@ -49,4 +50,10 @@ test("統計吻合時總表與備註直接採認報支和補休，異常仍待�
     assert.equal(run({...day,stats:{1:rows}}).stops[0].use,"用途待核");
   }
   assert.equal(run({...day,stats:{1:[[2,2]]},pending:[1]}).stops[0].use,"用途待核");
+});
+
+test("缺通報與未核對工時均須追蹤",()=>{
+  const x={lower:["","公10",""],public_leave:{2:["08-18"]},details:{2:[["公假","09–12","3","訓練"]]}};
+  assert.ok(run(x).issues.includes("公假通報待確認"));
+  assert.ok(run({...x,notices:{2:[{state:"工時不符"}]}}).issues.includes("通報工時不符"));
 });

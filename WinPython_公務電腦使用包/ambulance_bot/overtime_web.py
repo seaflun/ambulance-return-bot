@@ -333,7 +333,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 can_confirm=row["state"] == "ready" and row["owner"] == owner)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
-                    or mode not in ("initial","correct","cleanup")):
+                    or mode not in ("initial","correct","cleanup","manual")):
                 abort(400)
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
@@ -350,7 +350,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if (not row or row["state"] != "ready" or row["owner"] != owner or
                     any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
                 abort(409)
-            if mode == "cleanup":
+            if mode in ("cleanup","manual"):
                 ids = payload.get("selected")
                 if (not selection or not isinstance(ids,list) or not ids or len(ids)>1240 or
                         not all(isinstance(k,str) for k in ids) or len(ids)!=len(set(ids)) or
@@ -546,7 +546,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         return response(task=None)
                     preview = team["state"] == "queued"
                     extra = dict(nasBook=mounted)
-                    if cleanup and not preview:
+                    manual = team["mode"]=="manual"
+                    if manual and (channel!="desk" or data.get("manualExcel") is not True or not mounted):
+                        return response(task=None)
+                    if team["mode"] in ("manual","correct"):
+                        prior = db.execute("SELECT * FROM months WHERE month=?", (team["month"],)).fetchone()
+                        saved = safe_result(prior) if prior else None
+                        if prior and prior["result"] and not saved:
+                            return response(task=None)
+                        extra["protected"] = {p["name"]:sorted({d for a,b,*_ in p["moves"] for d in (a,b)})
+                                              for p in (saved or {}).get("people",[]) if p["moves"]}
+                    if (cleanup or manual) and not preview:
                         selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
                         if not selection or not selection[0]:
                             abort(409)
@@ -612,7 +622,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("UPDATE team SET updated=?,info=?", (now,text))
                 elif data["action"] == "team_result":
                     ready = team["state"] == "previewing" and data.get("ready") is True
-                    if ready and team["mode"] == "cleanup":
+                    if ready and team["mode"] in ("cleanup","manual"):
                         choices = data.get("choices")
                         if (not isinstance(choices,dict) or not choices or len(choices)>1240 or any(
                                 not re.fullmatch("[0-9a-f]{32}",k) or not isinstance(label,str)
@@ -631,7 +641,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(409)
             phase = data.get("action")
             if phase in ("progress","failed"):
-                messages = {"book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
+                messages = {"notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
                             "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
@@ -700,6 +710,32 @@ def safe_result(row):
     return None
 
 
+def valid_notices(items, days):
+    if not isinstance(items,dict):
+        return False
+    for day,refs in items.items():
+        if (str(day) not in {str(i) for i in range(1,days+1)}
+                or not isinstance(refs,list) or not 1<=len(refs)<=24):
+            return False
+        for ref in refs:
+            if not isinstance(ref,dict):
+                return False
+            if set(ref)=={"state"} and ref["state"] in ("查無通報","通報讀取不完整"):
+                continue
+            if (set(ref)!={"state","source","month","tab","row","title","hours","excerpt"}
+                    or ref["state"] not in ("符合","工時待確認","通報衝突","工時不符","路程待確認","通報讀取不完整")
+                    or not isinstance(ref["source"],str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}",ref["source"])
+                    or not isinstance(ref["month"],str) or not re.fullmatch(r"\d{3}-(?:0[1-9]|1[012])",ref["month"])
+                    or type(ref["tab"]) is not int or not 1<=ref["tab"]<=31
+                    or type(ref["row"]) is not int or not 3<=ref["row"]<=250
+                    or not isinstance(ref["title"],str) or not 1<=len(ref["title"])<=160
+                    or not isinstance(ref["excerpt"],str) or len(ref["excerpt"])>480
+                    or not isinstance(ref["hours"],list) or len(ref["hours"])>12
+                    or not all(isinstance(s,str) and re.fullmatch(r"\d\d-\d\d",s) for s in ref["hours"])):
+                return False
+    return True
+
+
 def valid_result(result, month):
     if not isinstance(result,dict) or set(result) != {"month","people","rule","queried"} or result["month"] != month:
         return False
@@ -711,13 +747,14 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-    return all(isinstance(p,dict) and (set(p) - {"public_leave"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"public_leave","notices"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
+               and valid_notices(p.get("notices",{}),days)
                and isinstance(p.get("public_leave",{}),dict)
                and all(str(day) in {str(i) for i in range(1,days+1)} and isinstance(periods,list)
                        and 1 <= len(periods) <= 24 and all(isinstance(t,str) and re.fullmatch(
-                           r"(?:[01]\d|2[0-3])(?::[0-5]\d)?-(?:翌日 )?(?:[01]\d|2[0-4])(?::[0-5]\d)?",t)
+                           r"(?:翌日 )?(?:[01]\d|2[0-3])(?::[0-5]\d)?-(?:翌日 )?(?:[01]\d|2[0-4])(?::[0-5]\d)?",t)
                            for t in periods) for day,periods in p.get("public_leave",{}).items())
                and all(isinstance(p[field],list) and len(p[field])==n
                        for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)

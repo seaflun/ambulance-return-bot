@@ -186,11 +186,12 @@ function resetTeam(){
 function showTeamTarget(){
   const target=teamTarget();
   $("teamTarget").textContent=target.month.replace("-"," 年 ")+" 月　"+(target.leader||"請先選擇幹部");
-  const cleanup=target.mode==="cleanup";
+  const cleanup=target.mode==="cleanup", manual=target.mode==="manual";
   $("teamPreview").textContent=cleanup?"查找輪休錯誤":"預覽全隊差異";
   $("teamConfirm").classList.toggle("destructive",cleanup);
-  $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":"確認逐人登打";
-  $("teamHelp").textContent=cleanup?
+  $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":manual?"確認校正 0 筆":"確認逐人登打";
+  $("teamHelp").textContent=manual?
+    "逐筆勾選後才會刪除舊的 08–10，依 Excel 寫入實際時段並回查。略過休0、已登記遞補、特殊假別和有程式紀錄的暫排。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查，資料變動就跳過。":target.mode==="initial"?
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。":
     "只替換值班台已記錄且仍一致的暫排。保留休 0、人工更正及未排日期。";
@@ -199,14 +200,15 @@ const selectedIds=()=>Array.from($("cleanupList").querySelectorAll("input:checke
 $("cleanupList").onchange=()=>{
   const count=selectedIds().length;
   $("teamConfirm").disabled=!reviewed||!count;
-  $("teamConfirm").textContent="確認刪除 "+count+" 筆";
+  $("teamConfirm").textContent=(teamTarget().mode==="manual"?"確認校正 ":"確認刪除 ")+count+" 筆";
 };
 async function teamRequest(action){
   if(teamBusy&&action!=="read")return;
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
   clearTimeout(teamTimer);
   const selected=selectedIds();
-  if(action==="confirm"&&target.mode==="cleanup"&&!selected.length)return;
+  const selectable=["cleanup","manual"].includes(target.mode);
+  if(action==="confirm"&&selectable&&!selected.length)return;
   $("cleanupList").replaceChildren();
   reviewed=null;teamBusy=true;
   $("teamConfirm").disabled=$("teamPreview").disabled=$("teamMode").disabled=true;
@@ -219,13 +221,13 @@ async function teamRequest(action){
     const busy=["queued","previewing","confirmed","writing"].includes(r.state);
     const same=r.month===target.month&&r.leader===target.leader&&r.mode===target.mode;
     $("teamState").textContent=r.state==="empty"?"尚未預覽":
-      r.month+" · "+r.leader+" · "+(r.mode==="cleanup"?"輪休錯誤修正":r.mode==="initial"?"月初預排":"校正休息")+
+      r.month+" · "+r.leader+" · "+(r.mode==="cleanup"?"輪休錯誤修正":r.mode==="initial"?"月初預排":r.mode==="manual"?"人工暫排校正":"校正休息")+
       (r.state==="ready"?" · 預覽有效 10 分鐘":"");
     $("teamOutput").hidden=!r.info;
     $("teamOutput").textContent=r.info||"";
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
-    $("teamConfirm").disabled=!reviewed||target.mode==="cleanup";
-    if(reviewed&&target.mode==="cleanup"){
+    $("teamConfirm").disabled=!reviewed||selectable;
+    if(reviewed&&selectable){
       for(const [id,text] of Object.entries(r.choices||{})){
         const label=document.createElement("label"), box=document.createElement("input");
         box.type="checkbox";box.value=id;
@@ -264,6 +266,8 @@ function gate(initial) {
   for(const id of ["list","days","warnings","progressCount","percent","cutoff","name","role","summary","status","pairs","candidates","metrics","resultCount","reportTitle","time","editTitle"]) $(id).replaceChildren();
   audits=[];$("business").replaceChildren();$("progressBar").value=0;
   $("search").value=""; tab="1"; $("gate").reset();
+  if($("noticeDialog").open)$("noticeDialog").close();
+  $("noticeContent").replaceChildren();
   setup=initial;
   $("gate").hidden=false;
   $("adminGroup").hidden=$("confirmGroup").hidden=!setup;
@@ -351,6 +355,7 @@ let audits=[],through=0;
 const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"尚未到期",done:"已完成"};
 const business={
   all:["全部業務",()=>true],public:["公假紀錄",r=>r.leave.length],
+  notices:["公假通報待確認",r=>r.evidence.some(e=>e.ref.state!=="符合")],
   stops:["停休紀錄",r=>r.stops.length],pending:["停休用途待查",r=>r.pending],
   gaps:["休息時數不足",r=>r.restIssue],monthly:["月輪休異常",r=>r.monthIssue&&(!r.open||r.monthly>r.quota)]
 };
@@ -432,6 +437,61 @@ function showPage(){
   if(tab==="daily")render();
   else teamReport(group);
 }
+function noticeLink(ref){
+  const a=el("a",ref.month+" 月 "+ref.tab+" 號第 "+ref.row+" 列 · "+ref.title);
+  a.href="https://docs.google.com/spreadsheets/d/"+encodeURIComponent(ref.source)+
+    "/gviz/tq?"+new URLSearchParams({tqx:"out:html",sheet:ref.tab+"號",range:"D"+ref.row+":E"+ref.row,headers:"0"});
+  a.target="_blank";a.rel="noopener noreferrer";
+  return a;
+}
+function noticeLine(ref){
+  const line=el("div");
+  line.className="noticeLine";
+  line.append(el("strong",ref.state==="符合"?"通報工時符合":ref.state+" · 待確認"));
+  if(ref.hours?.length)line.append("　"+ref.hours.join("、"));
+  if(ref.source)line.append(noticeLink(ref));
+  return line;
+}
+function showNotices(){
+  const panel=$("noticeContent");
+  panel.replaceChildren();
+  const all=audits.flatMap(r=>r.evidence.map(e=>({...e,p:r.p})));
+  const missing=all.filter(e=>!e.ref.source).length;
+  $("noticeTitle").textContent=month()+" 全隊公假通報 · "+all.length+" 筆 · 缺來源 "+missing+" 筆";
+  $("printNotices").disabled=!all.length;
+  if(!all.length)panel.append(el("p","所選月份未見公假。"));
+  const grouped=new Map();
+  for(const {p,d,ref,reason} of all){
+    const key=ref.source?[ref.source,ref.tab,ref.row].join("/"):"missing";
+    if(!grouped.has(key)){
+      const block=el("article");
+      if(ref.source){
+        const sheet=el("a","開啟整月電子通報");
+        sheet.href="https://docs.google.com/spreadsheets/d/"+encodeURIComponent(ref.source)+"/edit";
+        sheet.target="_blank";sheet.rel="noopener noreferrer";
+        block.append(noticeLink(ref),el("p",ref.excerpt||"通報未列工時計算，請查看原文及附件。"),sheet);
+      }else block.append(el("strong","待確認 · 缺通報，請補齊後再送件"));
+      grouped.set(key,block);
+      panel.append(block);
+    }
+    const period=(p.public_leave?.[d]||[]).join("、");
+    const label=ref.state==="符合"?"符合":ref.state+" · 待確認";
+    grouped.get(key).append(el("div",p.number+" 番 "+p.name+"　"+d+" 日　"+reason+
+      "　差勤 "+(period||"待確認")+"　工時 "+(ref.hours?.join("、")||"待確認")+"　"+label));
+  }
+  $("noticeDialog").showModal();
+}
+$("noticeOpen").onclick=showNotices;
+$("closeNotices").onclick=()=>$("noticeDialog").close();
+$("noticeDialog").onclose=()=>$("noticeContent").replaceChildren();
+$("printNotices").onclick=()=>{
+  const printout=el("section");
+  printout.id="noticePrint";
+  printout.append($("noticeTitle").cloneNode(true),$("noticeContent").cloneNode(true));
+  document.body.append(printout);
+  $("noticeDialog").close();
+  try{window.print();}finally{printout.remove();}
+};
 function teamReport(group){
   const notes=tab==="0";
   const headings=notes?["姓名","日期","備註"]:
@@ -457,7 +517,13 @@ function teamReport(group){
     append(row,r.p.number);append(row,personLink(r));
     append(row,r.monthly+" / "+r.quota);
     append(row,r.hours+" / "+(r.expected??"待核"));
-    append(row,r.leave.join("\n"));
+    const leave=el("div",r.leave.join("\n"));
+    for(const {d,ref} of r.evidence){
+      const line=noticeLine(ref);
+      line.prepend(d+" 日 ");
+      leave.append(line);
+    }
+    append(row,r.evidence.length?leave:"—");
     const stops=el("div");
     for(const stop of r.stops){
       const time=stop.time.replace("("," ").replace(/\)$/,"").replace(/(\d)-(?=\d)/g,"$1–");
@@ -569,6 +635,7 @@ function render(){
     const planned=restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    for(const e of audit.evidence)if(e.d===d)row.cells[5].append(noticeLine(e.ref));
     if(different)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));

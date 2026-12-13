@@ -3700,6 +3700,36 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(channel="query",team=True).json["task"])
         self.assertEqual(agent(channel="desk",team=True).json["task"]["action"],"preview")
 
+    def test_overtime_manual_excel_confirmation(self):
+        from pathlib import Path
+        from ambulance_bot.overtime_web import valid_notices
+        self.assertTrue(valid_notices({"3":[{"state":"查無通報"}]},31))
+        self.assertFalse(valid_notices({"3":[{"state":"符合","source":"javascript:alert()"}]},31))
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
+        browser = {"X-Sinpo-Overtime":"1"}
+        self.client.post("/admin/overtime/access",headers=browser,
+                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        def team(action,**kw):
+            return self.client.post("/admin/overtime/team",headers=browser,
+                json=dict(action=action,month="115-12",mode="manual",leader="甲",**kw))
+        def worker(action="claim",**kw):
+            return self.client.post("/api/sinposmart/overtime",headers={"X-Credential-Sync-Token":"gui-test"},
+                json=dict(action=action,team=True,books=True,leaders=["甲"],**kw)).json
+        with mock.patch("ambulance_bot.overtime_web.BOOK_ROOT",Path.cwd()):
+            worker()
+            job = team("preview").json["job"]
+            self.assertIsNone(worker()["task"])
+            self.assertIsNone(worker(channel="query",manualExcel=True)["task"])
+            task = worker(channel="desk",manualExcel=True)["task"]
+            a,b = "1"*32,"2"*32
+            worker("team_result",job=job,lease=task["lease"],text="預覽",ready=True,choices={a:"甲 1日",b:"甲 2日"})
+            for ids in ([],[b,b],["x"]):
+                self.assertEqual(team("confirm",job=job,selected=ids).status_code,400)
+            self.assertEqual(team("confirm",job=job,selected=[b]).status_code,200)
+            task = worker(channel="desk",manualExcel=True)["task"]
+            self.assertEqual(task["selected"],[b])
+
     def test_overtime_workbook(self):
         import tempfile, openpyxl, base64, hashlib
         from pathlib import Path

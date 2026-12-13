@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1645') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1645') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1645') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1741') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1741') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1741') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -71,11 +71,12 @@
         <option value="initial">月初預排 · Google 輪休基準表</option>
         <option value="cleanup">輪休錯誤修正 · 刪除誤登休息</option>
         <option value="correct">校正休息 · Excel 勤務表</option>
+        <option value="manual">人工暫排 08–10 · 勾選校正</option>
       </select></label>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
       <pre id="teamOutput" tabindex="0" hidden></pre>
-      <div id="cleanupList" role="group" aria-label="勾選誤登休息"></div>
+      <div id="cleanupList" role="group" aria-label="勾選要處理的休息紀錄"></div>
       <p id="teamError" role="alert"></p>
       <div class="row"><button id="teamPreview">預覽全隊差異</button>
         <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
@@ -101,7 +102,7 @@
         </aside>
         <div class="workspacePane">
           <div id="tabs" class="segments"><button data-page="1">基準表總表</button><button data-page="0">備註</button></div>
-          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary" hidden>複製全部備註</button></div>
+          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="noticeOpen" type="button">全隊公假通報</button><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
             </section>
@@ -127,4 +128,9 @@
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>
+<dialog id="noticeDialog" aria-labelledby="noticeTitle">
+  <div class="row"><h2 id="noticeTitle"></h2><button id="printNotices">列印通報摘要</button><button id="closeNotices" class="plain">關閉</button></div>
+  <p>列出全隊公假，不受人員篩選影響。點選主旨可開啟該列通報原文並列印。送件前請確認主旨及內容。</p>
+  <div id="noticeContent"></div>
+</dialog>
 </body></html>

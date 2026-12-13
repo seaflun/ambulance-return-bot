@@ -59,6 +59,18 @@ function monthlyEvents(p,month){
 }
 
 // Use the selected month's saved rule and the last day covered by the query.
+function noticeEvidence(p){
+  const result=[];
+  p.top.forEach((upper,i)=>{
+    const d=i+1, entries=(p.details[d]||[]).filter(([kind])=>kind.includes("公假"));
+    if(!entries.length&&!/[公□●路]/.test(upper+p.lower[i]))return;
+    const refs=p.notices?.[d]||[{state:"尚未查閱"}];
+    const reason=[...new Set(entries.map(e=>e[3]).filter(Boolean))].join("、")||"公假";
+    for(const ref of refs)result.push({d,reason,ref});
+  });
+  return result;
+}
+
 function auditRow(p,rule,month,through){
   const {events,leave,stops}=monthlyEvents(p,month);
   const end=p.top.length, open=through<end;
@@ -68,6 +80,12 @@ function auditRow(p,rule,month,through){
   let hours=0,monthly=0,gap=0,restIssue=false;
   const differences=[];
   const when=(d,msg)=> (d>through?later:issues).add(msg);
+  const evidence=noticeEvidence(p);
+  for(const {d,ref} of evidence){
+    if(ref.state==="工時不符")when(d,"通報工時不符");
+    else if(ref.state!=="符合")when(d,"公假通報待確認");
+    if(/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
+  }
   const invalid=p.summary.includes("遞補無效");
   if(invalid)errors.add("遞補無效");
   p.top.forEach((cell,i)=>{
@@ -125,7 +143,7 @@ function auditRow(p,rule,month,through){
   }
   if(through===0)later.add("尚未到期");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,state,events,leave,stops,hours,expected,monthly,monthIssue,gap,restIssue,rotationDays,differences,
+  return {p,state,events,leave,stops,evidence,hours,expected,monthly,monthIssue,gap,restIssue,rotationDays,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 
