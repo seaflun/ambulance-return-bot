@@ -3699,6 +3699,15 @@ process.stdout.write(JSON.stringify(states));
         agent("failed",job=task["job"],lease=task["lease"],code="closed")
         def beat(pid,seen=""):
             return agent("worker",pid=pid,version="2026.12.13.1645",state="idle",seen=seen).json
+        diagnostic=dict(stage="members",number="28",reason="timeout",failures=3,event="a"*16,
+                        version="2026.12.13.1645",rollback=False)
+        paused=dict(pid=0,version="2026.12.13.1645",state="paused",diagnostic=diagnostic)
+        self.assertEqual(agent("worker",**paused).status_code,200)
+        worker=web("leaders").json["worker"]
+        self.assertEqual(worker["state"],"paused")
+        self.assertEqual(web("query",leader="甲",job=task["job"]).status_code,409)
+        self.assertEqual(worker["diagnostic"]["number"],"28")
+        self.assertEqual(agent("worker",**dict(paused,diagnostic=dict(diagnostic,number="private"))).status_code,400)
         self.assertEqual(beat(10)["restart"],"")
         self.assertEqual(web("leaders").json["worker"]["pid"],10)
         web("restartWorker")

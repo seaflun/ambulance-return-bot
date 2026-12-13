@@ -202,6 +202,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS query_worker (id INTEGER PRIMARY KEY, pid INTEGER, "
                        "version TEXT, state TEXT, updated INTEGER, restart TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS query_blocked (id INTEGER PRIMARY KEY, version TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS query_faults (id INTEGER PRIMARY KEY, "
+                       "updated INTEGER, detail TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
                        "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
             db.execute("BEGIN IMMEDIATE")
@@ -434,6 +437,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     worker = dict(version=runner["version"],pid=runner["pid"],pending=bool(runner["restart"]),
                                   state=runner["state"] if runner["updated"]>=now-90 else "offline",
                                   target=worker_release().get("version",""))
+                    blocked = db.execute("SELECT version FROM query_blocked WHERE id=1").fetchone()
+                    worker["blocked"] = blocked[0] if blocked else ""
+                    fault = db.execute("SELECT * FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
+                    if fault:
+                        worker["diagnostic"] = dict(json.loads(fault["detail"]),at=fault["updated"])
                 return response(leaders=names, daily=config[0] if config else "",worker=worker,
                                 current_job=visible_job(row))
             if action == "read":
@@ -459,6 +467,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
                 db.execute("UPDATE months SET state='cancelled',lease='',info='已取消' WHERE month=?", (month,))
                 return response()
+            if db.execute("SELECT 1 FROM query_worker WHERE state='paused'").fetchone():
+                abort(409)
             if action not in ("query","verify","missing","review","rules"):
                 abort(400)
             if row and (row["state"] in ("queued","running") or visible_job(row) != data.get("job")):
@@ -517,10 +527,33 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             team = team_row(db, now)
             if data.get("action") == "worker":
                 pid, version, state = (data.get(k) for k in ("pid","version","state"))
-                if (type(pid) is not int or not 0 < pid <= 4294967295 or not isinstance(version,str)
+                if (type(pid) is not int or not 0 <= pid <= 4294967295
+                        or (pid==0 and state not in ("paused","failed")) or not isinstance(version,str)
                         or not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",version)
-                        or state not in ("idle","busy","waiting","failed","updating")):
+                        or state not in ("idle","busy","waiting","failed","updating","paused")):
                     abort(400)
+                blocked = data.get("blocked","")
+                if not isinstance(blocked,str) or (blocked and not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",blocked)):
+                    abort(400)
+                db.execute("INSERT OR REPLACE INTO query_blocked VALUES(1,?)",(blocked,))
+                detail = data.get("diagnostic")
+                if detail is not None:
+                    if (not isinstance(detail,dict)
+                            or set(detail)!={"stage","number","reason","version","failures","rollback","event"}
+                            or detail["stage"] not in ("claim","fetch","driver","login","base","sheet","members",
+                                                       "statistics","portal","notice","finish","startup")
+                            or detail["reason"] not in ("startup","timeout","exit")
+                            or type(detail["failures"]) is not int or not 1<=detail["failures"]<=3
+                            or type(detail["rollback"]) is not bool
+                            or not isinstance(detail["event"],str) or not re.fullmatch("[0-9a-f]{16}",detail["event"])
+                            or not isinstance(detail["number"],str) or not re.fullmatch("(?:[1-9][0-9]{0,2})?",detail["number"])
+                            or not isinstance(detail["version"],str)
+                            or not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",detail["version"])):
+                        abort(400)
+                    encoded = json.dumps(detail,sort_keys=True)
+                    prior = db.execute("SELECT detail FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
+                    if not prior or prior[0]!=encoded:
+                        db.execute("INSERT INTO query_faults(updated,detail) VALUES(?,?)",(now,encoded))
                 old = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
                 restart = old["restart"] if old else ""
                 if restart and restart == data.get("seen"):
@@ -653,9 +686,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             phase = data.get("action")
             if phase in ("progress","failed"):
                 messages = {"fetch":"取得 Excel 勤務表","driver":"啟動背景瀏覽器","login":"登入勤務系統",
-                            "members":"核對人員明細","finish":"彙整查核結果","stuck":"進度停滯超過 3 分鐘，超勤 Worker 將獨立重啟",
+                            "members":"核對人員明細","finish":"彙整查核結果","stuck":"進度停滯超過 3 分鐘，請查看超勤 Worker 狀態",
                             "notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
                             "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
+                            "crash":"超勤查詢程序異常退出，請確認服務狀態後重新查詢",
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")

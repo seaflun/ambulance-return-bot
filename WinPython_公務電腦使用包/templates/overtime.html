@@ -7,7 +7,7 @@
   <title>超勤業務 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1813') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1813') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1813') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1950') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -48,6 +48,7 @@
         <summary>每日 02:00 更新 <span id="dailyBadge"></span></summary>
         <div class="panel">
           <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span><button type="button" id="restartWorker" disabled>重啟超勤</button></div>
+          <small id="workerFault" hidden></small>
           <div id="dailyState" role="status"></div>
           <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small>
           <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>

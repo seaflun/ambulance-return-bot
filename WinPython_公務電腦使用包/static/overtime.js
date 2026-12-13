@@ -106,7 +106,7 @@ function queryState(){
   $("bookRefresh").disabled=bookBusy;
   $("bookPreview").disabled=bookBusy||!$("bookPick").value;
   $("teamOpen").disabled=$("cleanupOpen").disabled=bookBusy||!bookReady;
-  $("query").disabled=busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
+  $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
 $("restartWorker").onclick=async()=>{
   $("restartWorker").disabled=true;
@@ -115,11 +115,22 @@ $("restartWorker").onclick=async()=>{
   }catch(e){error(e.message);}
   officers();
 };
+let workerPaused=false;
 function showWorker(w){
-  const label={idle:"待命",busy:"查詢中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
+  workerPaused=w?.state==="paused";
+  const label={paused:"連續 3 次異常，已暫停接單",idle:"待命",busy:"查詢中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
   $("workerState").textContent=w?"超勤 "+w.version+" · "+label[w.state]+
-    (w.target>w.version?" · 待更新至 "+w.target:"")+
+    (w.target>w.version?(w.blocked>=w.target?" · 已回退，停用 "+w.target:" · 待更新至 "+w.target):"")+
     (w.pending?(w.state==="busy"?" · 查完後重啟":" · 等待重啟"):""):"等待公務機啟動超勤 Worker";
+  const d=w?.diagnostic;
+  const stages={startup:"啟動",claim:"接單",fetch:"取得班表",driver:"瀏覽器",login:"登入",base:"基準表",
+    sheet:"排休",members:"人員明細",statistics:"停休統計",portal:"本人差勤",notice:"公假通報",finish:"彙整"};
+  const reasons={timeout:"進度逾時",exit:"程序退出",startup:"更新或啟動失敗"};
+  $("workerFault").hidden=!d;
+  $("workerFault").textContent=d?"最近異常 "+new Date(d.at*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"})+
+    " · "+d.version+" · "+stages[d.stage]+(d.number?" "+d.number+" 番":"")+" · "+reasons[d.reason]+
+    "（連續 "+d.failures+" 次）"+(d.rollback?" · 已停用異常版":""):"";
+  $("restartWorker").textContent=w?.state==="paused"?"恢復超勤":"重啟超勤";
   $("restartWorker").disabled=!w||w.pending||w.state==="offline";
 }
 async function officers(){
