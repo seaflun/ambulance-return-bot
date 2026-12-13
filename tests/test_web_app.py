@@ -3697,6 +3697,16 @@ process.stdout.write(JSON.stringify(states));
                 self.assertTrue(marker.exists())
             db.close()
 
+    def test_signed_attachment_scope(self):
+        from ambulance_bot.overtime_web import attachment_target
+        ref = dict(state="工時待確認",source="x",title="訓練",hours=[])
+        p = dict(notices={"4":[ref]},details={"4":[["公假","09–12","3","複訓"]]})
+        self.assertTrue(attachment_target(p,4))
+        for day in ("4",0,5,True):
+            self.assertFalse(attachment_target(p,day))
+        ref["state"]="查無通報"
+        self.assertFalse(attachment_target(p,4))
+
     def test_travel_and_approved_hours(self):
         from ambulance_bot.overtime_web import travel_status, signed_hours
         ref=dict(state="路程待確認",source="x",month="115-11",tab=27,row=11,title="複訓",

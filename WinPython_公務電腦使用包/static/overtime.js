@@ -737,6 +737,8 @@ function noticeLink(ref){
 function noticeStatus(ref){
   if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
   if(ref.state==="路程待確認")return "路程待確認";
+  const page=ref.excerpt?.match(/^簽准文第 (\d+) 頁核准工時 /);
+  if(page)return "簽准文第 "+page[1]+" 頁 · "+ref.state;
   return (ref.signedPage?"簽准文第 "+ref.signedPage+" 頁 · ":"")+
     (ref.state==="符合"?"通報工時符合":ref.state);
 }
@@ -858,6 +860,13 @@ function teamReport(group){
       const line=noticeLine(ref,true);
       line.prepend(d+" 日 ");
       if(["manual","confirmed"].includes(r.p.travel?.[d]))line.append(travelButton(r,d));
+      if(ref.source&&ref.state==="工時待確認"&&!ref.hours?.length){
+        const check=el("button","查簽准文");
+        check.type="button";check.className="plain";
+        check.disabled=working||["running","queued"].includes(current.state);
+        check.onclick=()=>submit("signed",{index:r.index,day:d});
+        line.append(check);
+      }
       status.append(line);
     }
     append(row,status);

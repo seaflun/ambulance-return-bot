@@ -309,6 +309,14 @@ def rebuild_audit(db, path, folder):
     return len(tables)
 
 
+def attachment_target(person,day):
+    if type(day)!=int or not 1<=day<=31:
+        return False
+    refs = person.get("notices",{}).get(str(day),[])
+    return (len(refs)==1 and refs[0].get("state")=="工時待確認" and not refs[0].get("hours")
+            and bool(refs[0].get("source")) and any("公假" in e[0] for e in person["details"].get(str(day),[])))
+
+
 def claim_readback(db,folder,now,names,version):
     """Consume a single short-lived NAS operator request bound to the current snapshot."""
     marker = folder/"readback.once"
@@ -325,9 +333,13 @@ def claim_readback(db,folder,now,names,version):
         if not result or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
             return None
         command = dict(month=prior["month"])
-        if request["action"] in ("verify","duty"):
+        if request["action"] in ("verify","duty","signed"):
             index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
             command.update(action=request["action"],index=index)
+            if request["action"]=="signed":
+                if not attachment_target(result["people"][index],request.get("day")):
+                    return None
+                command["day"]=request["day"]
         elif request["action"]=="query":
             leader = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
             if not leader or leader[0] not in names:
@@ -754,7 +766,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response()
             if db.execute("SELECT 1 FROM query_worker WHERE state='paused'").fetchone():
                 abort(409)
-            if action not in ("query","duty","verify","missing","review","rules"):
+            if action not in ("query","duty","verify","missing","review","rules","signed"):
                 abort(400)
             if row and (row["state"] in ("queued","running") or visible_job(row) != data.get("job")):
                 abort(409)
@@ -767,11 +779,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if not record or data.get("leader") not in json.loads(record[0]):
                     abort(409)
                 command["leader"] = data["leader"]
-            if action in ("verify","duty","review"):
+            if action in ("verify","duty","review","signed"):
                 index = data.get("index")
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
                     abort(400)
                 command["index"] = index
+                if action=="signed":
+                    if not attachment_target(previous["people"][index],data.get("day")):
+                        abort(409)
+                    command["day"]=data["day"]
             if action == "rules":
                 rule = data.get("rule")
                 if (not isinstance(rule, dict) or set(rule) != {"member","officer","extra","monthly"}
@@ -1061,6 +1077,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
                 if phase=="failed" and isinstance(code,str):
+                    messages["signed_unavailable"]="未能完成簽准文查詢，已保留原查核資料"
                     messages.update({"oa_credentials":"入口網明確拒絕帳號或密碼","oa_captcha":"入口網驗證碼未通過或未完成辨識",
                                     "oa_password":"入口網密碼到期或須更新","oa_locked":"入口網帳號鎖定或停用",
                                     "oa_timeout":"入口網頁面載入或登入確認逾時","oa_unknown":"入口網登入未完成，未確認是帳密錯誤",
@@ -1114,6 +1131,21 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (now, "年度規則不符，請確認值班台版本後重查", job))
                     return response(), 409
                 info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command["action"]=="signed":
+                    original = safe_result(row)
+                    index,key = command["index"],str(command["day"])
+                    if not original or not attachment_target(original["people"][index],command["day"]):
+                        abort(409)
+                    person = original["people"][index]
+                    before = person["notices"][key][0]
+                    refs = result["people"][index]["notices"].get(key,[])
+                    if len(refs)!=1 or any(before[k]!=refs[0].get(k) for k in ("source","month","tab","row","title")):
+                        abort(409)
+                    info = "未找到可確認工時的已讀簽准文，請核對通報及附件"
+                    if refs[0]["state"] in ("符合","工時不符") and refs[0]["hours"] and refs[0]["excerpt"].startswith("簽准文第 "):
+                        person["notices"][key]=refs
+                        info = f"{person['number']} 番 · {key} 日 · {refs[0]['excerpt']} · {refs[0]['state']}"
+                    result=original
                 if command["action"] in ("duty","verify"):
                     original = safe_result(row)
                     index = command["index"]
