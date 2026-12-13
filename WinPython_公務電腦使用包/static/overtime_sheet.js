@@ -150,6 +150,28 @@ function noticeEvidence(p){
   return result;
 }
 
+function actualRest(p,d){
+  const entries=(p.details[d]||[]).filter(([kind])=>kind==="休息");
+  const hours=[];
+  for(const [,time,total] of entries){
+    const m=/^(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?$/.exec(time);
+    if(!m||+m[1]>23||+m[2]>24||!String(total).trim())return null;
+    const start=+m[1]+(+m[1]<8?24:0),duration=Number(total);
+    if(!Number.isInteger(duration)||duration<0||duration>24||(start+duration)%24!==+m[2]%24)return null;
+    for(let i=0;i<duration;i++)hours.push(start+i);
+  }
+  if(!entries.length)return /休\s*0(?!\d)/.test(p.top[d-1])?[]:null;
+  return hours.sort((a,b)=>a-b);
+}
+function restComparison(p,day,plan){
+  const actual=actualRest(p,day);
+  const expected=plan?.[day];
+  const exempt=travelPassed(p,day)||hourlyDay(p,day)||expected==="公假";
+  const comparable=!exempt&&Array.isArray(expected)&&expected.length>0;
+  const different=!!(comparable&&actual&&expected.join(",")!==actual.join(","));
+  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual};
+}
+
 function auditRow(p,rule,month,through,plan={}){
   const {events,leave,stops}=monthlyEvents(p,month);
   const end=p.top.length, open=through<end;
@@ -157,7 +179,7 @@ function auditRow(p,rule,month,through,plan={}){
   const expected=Number.isInteger(p.workdays)?p.workdays*base+(p.workdays?rule.extra:0):null;
   const issues=new Set(), errors=new Set(), later=new Set(), rotationDays=new Set();
   let hours=0,monthly=0,gap=0,restIssue=false;
-  const differences=[];
+  const differences=[],slotDays=[],futureSlots=[];
   const when=(d,msg)=> (d>through?later:issues).add(msg);
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
@@ -191,8 +213,15 @@ function auditRow(p,rule,month,through,plan={}){
         differences.push(day+" 日 "+p.notes[day]);
       }
     }
+    const comparison=restComparison(p,day,plan);
+    if(!(moved&&!missing&&p.gaps[day])){
+      if(comparison.different)(day>through?futureSlots:slotDays).push(day);
+      else if(comparison.unknown)when(day,"無登打時段可比對");
+    }
     if(!cell.trim()&&!p.lower[i].trim())when(day,"基準表空白");
   });
+  if(slotDays.length)issues.add(slotDays.join("、")+" 日休息時段不同");
+  if(futureSlots.length)later.add(futureSlots.join("、")+" 日休息時段不同");
   if(gap){issues.add("休息缺 "+gap+"h");restIssue=true;}
   const monthIssue=monthly!==rule.monthly;
   if(monthIssue)(open&&monthly<rule.monthly?later:issues).add("月輪休 "+monthly+"/"+rule.monthly);

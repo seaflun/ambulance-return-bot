@@ -228,6 +228,5 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamLive{margin:10px 0;padding:12px 18px;border-left:4px solid var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}
 #teamLive.warn{border-left-color:currentColor}
 #teamSending:not(:empty){padding:10px 0;color:var(--accent)}
-.shortage{display:inline-block;padding:3px 8px;margin:3px 0;border-radius:7px;color:#942e06;background:#ffead5;font-size:14px;font-weight:700;white-space:nowrap}
-#list .shortage{grid-column:1/-1;justify-self:start}
-@media(prefers-color-scheme:dark){.shortage{color:#ffd2a8;background:#582808}}
+#list button.shortage,#summary .shortage,#preview td.shortage{font-weight:700;color:#b1420a}
+@media(prefers-color-scheme:dark){#list button.shortage,#summary .shortage,#preview td.shortage{color:#ffac77}}

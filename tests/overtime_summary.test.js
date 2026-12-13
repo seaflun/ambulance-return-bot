@@ -30,6 +30,17 @@ test("travel is exempt only with verified evidence, shortage stays visible",()=>
   assert.equal(run({...x,travel:{2:"mismatch"}}).state,"error");
   assert.equal(run({workdays:2},2).shortage,2);
 });
+test("different rest slots prevent completion even with equal duration",()=>{
+  const person={...p,details:{2:[["休息","08–10","2",""]]}};
+  const check=(through,plan,extra={})=>auditRow({...person,...extra},rule,12,through,{2:plan});
+  assert.equal(check(3,[8,9]).state,"done");
+  assert.equal(check(3,[30,31]).state,"review");
+  assert.equal(check(1,[30,31]).state,"future");
+  assert.equal(check(3,"公假").state,"done");
+  assert.equal(check(3,[30,31],{travel:{2:"auto"},public_leave:{2:["18-翌日 08"]}}).state,"done");
+  assert.equal(check(3,[30,31],{details:{}}).state,"review");
+  assert.equal(check(3,[30,31],{details:{2:[["休息","06–08","2",""]]}}).state,"done");
+});
 test("future dates are not overdue, due gaps still matter",()=>{
   const x={top:["⊙","休2","⊙停1"],pending:[3],warnings:["本人補查未見核准列 3 日"]};
   assert.equal(run(x,2).state,"future");

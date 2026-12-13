@@ -336,6 +336,10 @@ def claim_readback(db,folder,now,names,version):
         if request["action"] in ("verify","duty","signed"):
             index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
             command.update(action=request["action"],index=index)
+            if request.get("refresh") is True:
+                if request["action"]!="duty" or request["number"]!="5" or prior["month"]!="115-12":
+                    return None
+                command.update(refreshSource=prior["job"],refreshUntil=request["expires"])
             if request["action"]=="signed":
                 if not attachment_target(result["people"][index],request.get("day")):
                     return None
@@ -1077,6 +1081,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
                 if phase=="failed" and isinstance(code,str):
+                    messages["storage_check"]="本人登入已核實，帳密儲存或回讀未完成，請勿重送"
                     messages["signed_unavailable"]="未能完成簽准文查詢，已保留原查核資料"
                     messages.update({"oa_credentials":"入口網明確拒絕帳號或密碼","oa_captcha":"入口網驗證碼未通過或未完成辨識",
                                     "oa_password":"入口網密碼到期或須更新","oa_locked":"入口網帳號鎖定或停用",
@@ -1167,6 +1172,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核","小時假未見")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
                         info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
 
+                if command.get("refreshSource") and command["action"]=="duty":
+                    info += " · 本人勤務帳密已核實並回讀"
                 if command.get("teamDays"):
                     info = "校正後已更新勾選日期"
                 if command.get("targets"):

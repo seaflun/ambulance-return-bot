@@ -624,8 +624,9 @@ for(const id of ["query","missing","duty","verify","cancel"])$(id).onclick=()=>s
 let audits=[],through=0;
 const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"待勤務日確認",done:"已完成"};
 function futureNotes(row){
-  if(row.state==="future")return row.later.filter(s=>s!==states.future);
-  return row.later.map(s=>s===states.future?s:states.future+" · "+s);
+  const later=row.later.filter(s=>!s.startsWith("月休息缺 "));
+  if(row.state==="future")return later.filter(s=>s!==states.future);
+  return later.map(s=>s===states.future?s:states.future+" · "+s);
 }
 const business={
   all:["全部業務",()=>true],public:["公假紀錄",r=>r.leave.length],
@@ -643,7 +644,15 @@ function overview(){
   const end=people[0].top.length;
   through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
   loadRest();
-  audits=people.map((p,index)=>({...auditRow(p,rule,$("month").value,through,personPlan(p)),index,quota:rule.monthly,open:through<end}));
+  audits=people.map((p,index)=>{
+    const plan=personPlan(p);
+    const r=auditRow(p,rule,$("month").value,through,plan);
+    if(!plan&&r.state==="done"&&p.workdays){
+      r.state="review";
+      r.issues.push(restCache&&!restCache.failed&&!restCache.plans?"班表讀取中":"休息時段待比對");
+    }
+    return {...r,index,quota:rule.monthly,open:through<end};
+  });
   for(const r of audits){
     for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
       const actual=r.p[key+"_hours"], limit=current.limits?.[key];
@@ -675,11 +684,6 @@ function overview(){
 function mark(id,key,value){
   for(const btn of $(id).querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.dataset[key]===value));
 }
-function shortageBadge(r){
-  const label=el("strong","月休尚缺 "+r.shortage+" 小時");
-  label.className="shortage";
-  return label;
-}
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
   const button=el("button",side?p.name+(p.number?"（"+p.number+" 番）":""):p.name);
@@ -692,7 +696,7 @@ function personLink(r,side=false){
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
     button.append(el("span",hint+(issues.length>1?" +"+(issues.length-1):"")));
-    if(r.shortage)button.append(shortageBadge(r));
+    if(r.shortage)button.classList.add("shortage");
     button.setAttribute("aria-pressed",String(tab==="daily"&&index===selected));
   }
   button.title=issues.concat(r.later).join("、")||states[state];
@@ -833,7 +837,7 @@ function teamReport(group){
     append(row,r.p.number);append(row,personLink(r));
     append(row,r.monthly+" / "+r.quota);
     append(row,r.hours+" / "+(r.expected??"待核"));
-    if(r.shortage)row.lastElementChild.append(el("br"),shortageBadge(r));
+    if(r.shortage)row.lastElementChild.classList.add("shortage");
     for(const key of ["duty","overtime"]){
       const actual=r.p[key+"_hours"], limit=current.limits?.[key];
       const value=el("span",(actual??"待查")+" / "+(limit??"未設定"));
@@ -853,7 +857,7 @@ function teamReport(group){
     append(row,r.stops.length?stops:"—");
     const status=el("div"),tag=el("strong",states[r.state]);
     tag.className="badge "+r.state;status.append(tag);
-    const reasons=r.issues.flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
+    const reasons=r.issues.filter(s=>!s.startsWith("月休息缺 ")).flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
       .concat(futureNotes(r));
     if(reasons.length)status.append(el("small",reasons.join("\n")));
     for(const {d,ref} of r.evidence){
@@ -908,19 +912,6 @@ function attendanceText(p,d){
     const time=labels.length===1?periods.join("、"):periods.length===labels.length?periods[index++]:"";
     return label+" ("+(time||"時段待核")+")";
   });
-}
-function actualRest(p,d){
-  const entries=(p.details[d]||[]).filter(([kind])=>kind==="休息");
-  const hours=[];
-  for(const [,time,total] of entries){
-    const m=/^(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?$/.exec(time);
-    if(!m||+m[1]>23||+m[2]>24||!String(total).trim())return null;
-    const start=+m[1]+(+m[1]<8?24:0),duration=Number(total);
-    if(!Number.isInteger(duration)||duration<0||duration>24||(start+duration)%24!==+m[2]%24)return null;
-    for(let i=0;i<duration;i++)hours.push(start+i);
-  }
-  if(!entries.length)return /休\s*0(?!\d)/.test(p.top[d-1])?[]:null;
-  return hours.sort((a,b)=>a-b);
 }
 let reasonTarget;
 function editRestReason(day,previous){
@@ -1007,11 +998,12 @@ function render(){
   $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
   $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
   const audit=audits[selected];
-  $("summary").textContent=[states[audit.state],...audit.issues,...futureNotes(audit),
-    "月輪休 "+audit.monthly+"／"+audit.quota+" 天","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時",
-    ...(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效")?["已補足"]:[])].join("　");
+  const hours=el("span","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時");
+  if(audit.shortage)hours.className="shortage";
+  $("summary").replaceChildren([states[audit.state],...audit.issues.filter(s=>!s.startsWith("月休息缺 ")),...futureNotes(audit),
+    "月輪休 "+audit.monthly+"／"+audit.quota+" 天"].join("　")+"　",hours);
+  if(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效"))$("summary").append("　已補足");
   $("warnings").replaceChildren(...p.warnings.filter(visibleWarning).map(v=>el("p",v)));
-  if(audit.shortage)$("summary").append(shortageBadge(audit));
   loadRest();
   const plan=personPlan(p);
   $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
@@ -1043,8 +1035,7 @@ function render(){
     if(travel)msg.push("路程假已核對");
     if(p.travel?.[d]==="mismatch")msg.push("路程假與登打不符");
     const publicDay=plan?.[d]==="公假";
-    const expected=travel||publicDay||hourlyDay(p,d)?null:plan?.[d], actual=actualRest(p,d);
-    const different=expected&&actual&&expected.join(",")!==actual.join(",");
+    const {actual,expected,different}=restComparison(p,d,plan);
     if(different&&!delayed)msg.unshift("休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
