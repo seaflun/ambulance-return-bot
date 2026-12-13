@@ -198,3 +198,22 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #liveSteps li{border-top:4px solid #8e99a635;color:var(--muted);text-align:center;padding-top:6px;font-size:13px}
 #liveSteps [aria-current]{color:#0064c9;border-color:#007aff;font-weight:650}
 #liveWarning{margin:12px 0 0;padding:9px 12px;border-radius:9px;background:var(--warn);color:var(--amber)}
+
+#restTools .row{justify-content:flex-start;margin-top:10px}
+#restTools select,#restTools button{font-size:15px;padding:6px 12px}
+#restCount{font-size:14px;color:var(--accent)}
+#restTools:not([hidden]) + #cleanupList{max-height:38vh;scroll-padding-top:44px}
+#cleanupList .restHeading,#cleanupList .restItem{display:grid;grid-template-columns:22px minmax(140px,1fr) 108px minmax(220px,1.5fr);margin:0;min-height:42px;gap:10px;padding:6px 14px}
+#cleanupList .restHeading{position:sticky;top:0;background:var(--bg);border-block:1px solid var(--line);font-size:15px}
+#cleanupList .restHeading strong{color:var(--text)}
+#cleanupList .restItem{font-weight:500;font-size:15px;border-bottom:1px solid var(--line)}
+#cleanupList .restItem:hover{background:var(--tint)}
+#cleanupList .restItem b{color:var(--accent)}
+#cleanupList input[type=checkbox]{margin:0;width:18px;height:18px}
+#teamDialog[open]:has(#restTools:not([hidden])){display:flex;flex-direction:column;padding-block:16px}
+#teamDialog:has(#restTools:not([hidden])) > :not(#cleanupList){flex:none}
+#restTools:not([hidden]) + #cleanupList{min-height:92px}
+#teamDialog:has(#restTools:not([hidden])) > label{margin-top:0}
+#teamDialog:has(#restTools:not([hidden])) #teamError:empty{display:none}
+#teamDialog:has(#restTools:not([hidden])) :is(p,#teamOutput,#teamMode){margin-block:5px}
+#teamDialog:has(#restTools:not([hidden])) #teamOutput{padding:6px 10px;font-size:14px}

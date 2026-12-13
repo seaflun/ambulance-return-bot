@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2119') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1813') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2119') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2221') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2221') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2221') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -76,6 +76,22 @@
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
       <pre id="teamOutput" tabindex="0" hidden></pre>
+      <div id="restTools" hidden>
+        <div class="row">
+          <div class="segments" role="group" aria-label="分組方式">
+            <button id="restByPerson" aria-pressed="true">依人員</button>
+            <button id="restByDay" aria-pressed="false">依日期</button>
+          </div>
+          <select id="restPerson" aria-label="篩選番號及姓名"></select>
+          <select id="restDay" aria-label="篩選日期"></select>
+          <button id="restReset" class="plain">重設篩選</button>
+        </div>
+        <div class="row">
+          <button id="restAll">全選</button>
+          <button id="restNone">取消全選</button>
+          <strong id="restCount" role="status"></strong>
+        </div>
+      </div>
       <div id="cleanupList" role="group" aria-label="勾選要處理的休息紀錄"></div>
       <p id="teamError" role="alert"></p>
       <div class="row"><button id="teamPreview">預覽全隊差異</button>

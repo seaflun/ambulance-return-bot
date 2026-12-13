@@ -57,3 +57,17 @@ test("缺通報與未核對工時均須追蹤",()=>{
   assert.ok(run(x).issues.includes("公假通報待確認"));
   assert.ok(run({...x,notices:{2:[{state:"工時不符"}]}}).issues.includes("通報工時不符"));
 });
+
+test("rest corrections group by person or day and preserve opaque choice ids",()=>{
+  const {restGroups}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const choices={z:"12 番 乙　2 日　08–10 → 12–14",y:"2 番 甲　10 日　08–10 → 翌日 01–03",
+    x:"2 番 甲　2 日　08–10 → 10–12、14–16",other:"舊格式"};
+  const byPerson=restGroups(choices,"person");
+  assert.deepEqual(byPerson.map(g=>g.title),["2 番 甲","12 番 乙","其他"]);
+  assert.deepEqual(byPerson[0].items.map(i=>i.id),["x","y"]);
+  assert.equal(byPerson[0].items[1].after,"翌日 01–03");
+  assert.equal(byPerson[2].items[0].bulk,false);
+  assert.deepEqual(restGroups(choices,"day")[0].items.map(i=>i.id),["x","z"]);
+  assert.deepEqual(restGroups(choices,"person","2 番 甲","10")[0].items.map(i=>i.id),["y"]);
+  assert.deepEqual(restGroups(choices,"day","12 番 乙","10"),[]);
+});

@@ -188,7 +188,7 @@ let teamTimer, teamSeq=0, reviewed=null, teamBusy=false;
 const teamTarget=()=>({month:month(),leader:$("leader").value,mode:$("teamMode").value});
 function resetTeam(){
   clearTimeout(teamTimer);teamSeq++;reviewed=null;
-  $("cleanupList").replaceChildren();
+  clearChoices();
   $("teamConfirm").disabled=true;
   $("teamPreview").disabled=true;
   $("teamOutput").hidden=true;
@@ -206,7 +206,106 @@ function showTeamTarget(){
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
-const selectedIds=()=>Array.from($("cleanupList").querySelectorAll("input:checked"),box=>box.value);
+let restSelection=null;
+function clearChoices(){
+  restSelection=null;
+  $("restTools").hidden=true;
+  $("cleanupList").replaceChildren();
+}
+const selectedIds=()=>restSelection?[...restSelection.ids]:
+  Array.from($("cleanupList").querySelectorAll("input:checked"),box=>box.value);
+
+function refreshRest(){
+  const {ids,groups,visible}=restSelection;
+  for(const {box,items,count} of groups){
+    let picked=0;
+    for(const item of items){
+      item.box.checked=ids.has(item.id);
+      if(item.box.checked)picked++;
+    }
+    box.checked=picked===items.length;
+    box.indeterminate=picked>0&&!box.checked;
+    count.textContent=picked+" / "+items.length;
+  }
+  const filtered=$("restPerson").value||$("restDay").value;
+  const picked=visible.filter(id=>ids.has(id)).length;
+  const hidden=ids.size-picked;
+  $("restAll").textContent=(filtered?"全選篩選結果":"全選")+" "+visible.length+" 筆";
+  $("restAll").disabled=picked===visible.length;
+  $("restNone").textContent=filtered?"取消篩選內勾選":"取消全選";
+  $("restNone").disabled=!picked;
+  $("restReset").disabled=!filtered;
+  $("restCount").textContent="已選 "+ids.size+" 筆"+(hidden?"（含篩選外 "+hidden+" 筆）":"");
+  $("cleanupList").onchange();
+}
+function setRest(ids,checked){
+  for(const id of ids){
+    if(checked)restSelection.ids.add(id);
+    else restSelection.ids.delete(id);
+  }
+  refreshRest();
+}
+function renderRest(){
+  const {choices,by,ids}=restSelection;
+  const person=$("restPerson").value,day=$("restDay").value;
+  const list=$("cleanupList");
+  list.replaceChildren();
+  list.scrollTop=0;
+  $("restByPerson").setAttribute("aria-pressed",by==="person");
+  $("restByDay").setAttribute("aria-pressed",by==="day");
+  restSelection.groups=[];
+  restSelection.visible=[];
+  for(const {title,items} of restGroups(choices,by,person,day)){
+    const section=el("div");
+    if(items[0].bulk){
+      const header=el("label"),box=el("input"),count=el("small");
+      header.className="restHeading";
+      box.type="checkbox";
+      box.setAttribute("aria-label","全選 "+title);
+      box.onchange=()=>setRest(items.map(i=>i.id),box.checked);
+      const name=el("strong",title+"　");
+      name.append(count);
+      header.append(box,name,el("span","實際登打"),el("span","校正後（班表）"));
+      section.append(header);
+      restSelection.groups.push({box,items,count});
+    }
+    for(const item of items){
+      const label=el("label"),box=el("input");
+      item.box=box;
+      box.type="checkbox";
+      box.value=item.id;
+      box.checked=ids.has(item.id);
+      box.setAttribute("aria-label",item.text);
+      box.onchange=()=>setRest([item.id],box.checked);
+      label.append(box);
+      if(item.bulk){
+        restSelection.visible.push(item.id);
+        label.className="restItem";
+        label.append(el("strong",by==="person"?item.date+" 日":item.person),
+          el("span",item.before),el("b",item.after));
+      }else label.append(item.text);
+      section.append(label);
+    }
+    list.append(section);
+  }
+  if(!list.childElementCount)list.append(el("p","此範圍沒有可校正的休息時間。"));
+  refreshRest();
+}
+function startRest(choices){
+  restSelection={choices,by:"person",ids:new Set()};
+  $("restTools").hidden=false;
+  const people=restGroups(choices,"person").filter(g=>g.items[0].bulk);
+  const days=restGroups(choices,"day").filter(g=>g.items[0].bulk);
+  $("restPerson").replaceChildren(new Option("全部人員",""),...people.map(g=>new Option(g.title,g.title)));
+  $("restDay").replaceChildren(new Option("全部日期",""),...days.map(g=>new Option(g.title,g.items[0].date)));
+  renderRest();
+}
+$("restByPerson").onclick=()=>{restSelection.by="person";renderRest();};
+$("restByDay").onclick=()=>{restSelection.by="day";renderRest();};
+$("restPerson").onchange=$("restDay").onchange=renderRest;
+$("restReset").onclick=()=>{$("restPerson").value=$("restDay").value="";renderRest();};
+$("restAll").onclick=()=>setRest(restSelection.visible,true);
+$("restNone").onclick=()=>setRest(restSelection.visible,false);
 $("cleanupList").onchange=()=>{
   const count=selectedIds().length;
   $("teamConfirm").disabled=!reviewed||!count;
@@ -219,7 +318,7 @@ async function teamRequest(action){
   const selected=selectedIds();
   const selectable=["rotation","rest"].includes(target.mode);
   if(action==="confirm"&&selectable&&!selected.length)return;
-  $("cleanupList").replaceChildren();
+  clearChoices();
   reviewed=null;teamBusy=true;
   $("teamConfirm").disabled=$("teamPreview").disabled=$("teamMode").disabled=true;
   $("teamError").textContent="";
@@ -242,7 +341,9 @@ async function teamRequest(action){
     $("teamOutput").textContent=r.info||"";
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
     $("teamConfirm").disabled=!reviewed||selectable;
-    if(reviewed&&selectable){
+    if(reviewed&&target.mode==="rest"){
+      startRest(r.choices||{});
+    }else if(reviewed&&selectable){
       for(const [id,text] of Object.entries(r.choices||{})){
         const label=document.createElement("label"), box=document.createElement("input");
         box.type="checkbox";box.value=id;
@@ -267,7 +368,15 @@ $("teamMode").onchange=()=>teamRequest("read");
 $("teamClose").onclick=()=>$("teamDialog").close();
 $("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
 $("teamPreview").onclick=()=>teamRequest("preview");
-$("teamConfirm").onclick=()=>{if(reviewed)teamRequest("confirm");};
+$("teamConfirm").onclick=()=>{
+  if(!reviewed)return;
+  if(restSelection){
+    const {ids,visible}=restSelection;
+    const hidden=ids.size-visible.filter(id=>ids.has(id)).length;
+    if(hidden&&!confirm("共選取 "+ids.size+" 筆，其中 "+hidden+" 筆在目前篩選範圍外。確定一併校正？"))return;
+  }
+  teamRequest("confirm");
+};
 function gate(initial) {
   clearBooks();
   resetTeam();$("teamDialog").close();

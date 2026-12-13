@@ -157,4 +157,27 @@ function notesText(group){
     [i?"":r.p.name,date,body].map(safe).join("\t")).join("\n")).join("\n\n");
 }
 
-if(typeof module!=="undefined")module.exports={auditRow,notesText};
+function restGroups(choices, by, person="", day=""){
+  const rows=[];
+  for(const [id,text] of Object.entries(choices)){
+    const match=/^(\d+) 番 (.+?)　(\d{1,2}) 日　(.+?) → (.+)$/.exec(text);
+    if(!match){
+      if(!person&&!day)rows.push({id,text,bulk:false});
+      continue;
+    }
+    const [,no,name,date,before,after]=match, who=no+" 番 "+name;
+    if((person&&person!==who)||(day&&day!==date))continue;
+    rows.push({id,text,bulk:true,no:+no,person:who,date:+date,before,after});
+  }
+  const groups=new Map();
+  rows.sort((a,b)=>Number(b.bulk)-Number(a.bulk)||(by==="day"?
+    a.date-b.date||a.no-b.no:a.no-b.no||a.date-b.date));
+  for(const row of rows){
+    const title=!row.bulk?"其他":by==="day"?row.date+" 日":row.person;
+    if(!groups.has(title))groups.set(title,{title,items:[]});
+    groups.get(title).items.push(row);
+  }
+  return [...groups.values()];
+}
+
+if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups};
