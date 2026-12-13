@@ -262,6 +262,7 @@ function gate(initial) {
   assigned="";$("dailyState").textContent="";
   $("leader").replaceChildren();delete $("leader").dataset.names;
   $("preview").replaceChildren();$("destination").textContent="";
+  clearLive();
   current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;
   for(const id of ["list","days","warnings","progressCount","percent","cutoff","name","role","summary","status","pairs","candidates","metrics","resultCount","reportTitle","time","editTitle"]) $(id).replaceChildren();
   audits=[];$("business").replaceChildren();$("progressBar").value=0;
@@ -305,7 +306,45 @@ const today=new Date();
 for(let y=today.getFullYear()-1911+1;y>=100;y--) $("year").add(new Option(y+" 年",y,false,y===today.getFullYear()-1911));
 for(let m=1;m<=12;m++) $("month").add(new Option(m+" 月",String(m).padStart(2,"0"),false,m===today.getMonth()+1));
 $("year").onchange=$("month").onchange=openMonth;
+const liveSteps=[
+  ["fetch","勤務表"],["driver","瀏覽器"],["login","登入"],["base","基準表"],["sheet","排休"],
+  ["members","人員明細"],["statistics","停休統計"],["portal","本人差勤"],["notice","公假通報"],["finish","彙整"]
+];
+function clearLive(){
+  $("queryLive").hidden=true;
+  for(const id of ["liveTitle","liveTime","liveSteps","liveWarning"])$(id).replaceChildren();
+  $("resultCaption").textContent="全隊檢核完成度";
+}
+function liveProgress(row){
+  clearLive();
+  const p=row.progress;
+  if(!p||!["queued","running","failed"].includes(row.state))return;
+  const queued=row.state==="queued", failed=row.state==="failed";
+  if(failed&&p.code==="legacy")return;
+  $("queryLive").hidden=false;
+  if(row.result)$("resultCaption").textContent="上次結果 · 檢核完成度";
+  const index=liveSteps.findIndex(([code])=>code===p.code);
+  const at=index<0?(queued?"等待接單":"等待首筆進度"):liveSteps[index][1];
+  const unit=p.code==="notice"?" 個月份":" 人";
+  const count=p.total?"　已處理 "+p.count+" / "+p.total+unit:"";
+  $("liveTitle").textContent=(failed?"停止於 ":"本次查詢 · ")+at+count+
+    (p.number?"　"+(failed?"最後 ":"正在查 ")+p.number+" 番":"");
+  const seconds=Math.max(0,(failed?p.ended:p.now)-p.started);
+  const time=new Date(p.changed*1000).toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
+  $("liveTime").textContent=(queued?"已等待 ":"耗時 ")+Math.floor(seconds/60)+" 分 "+seconds%60+
+    " 秒　"+(queued?"排隊時間 ":index<0?"接單時間 ":"最後進展 ")+time;
+  for(const [i,[,label]] of liveSteps.entries()){
+    const step=el("li",label);
+    if(i===index)step.setAttribute("aria-current","step");
+    $("liveSteps").append(step);
+  }
+  $("liveWarning").hidden=failed||!p.stalled;
+  if(!failed&&p.stalled)$("liveWarning").textContent=queued?
+    "超過 90 秒未接單，請查看每日更新面板的超勤 Worker 狀態。":
+    "已有 "+Math.max(0,p.now-p.changed)+" 秒沒有新進度。系統仍在等候，請勿重複送出。";
+}
 function openMonth(){
+  clearLive();
   $("business").value="all";audits=[];exportText="";
   current={};selected=0;filter="all";tab=lastReport="1";$("search").value="";$("editor").close();error();
   $("results").hidden=$("empty").hidden=true;$("status").textContent="讀取查詢狀態…";
@@ -320,6 +359,7 @@ async function reload(){
     if(seq!==version)return;
     if(current.job!==next.job)restCache=null;
     current=next;
+    liveProgress(current);
     const busy=["queued","running"].includes(current.state);
     $("empty").querySelector("h2").textContent=current.state==="invalid"?"已隱藏舊查詢結果":"這個月尚未查詢";
     $("status").textContent=(current.info||"")+(data() && current.state!=="done"?" · 下方保留上次成功結果":"");
@@ -335,8 +375,9 @@ async function reload(){
       if(selected>=data().people.length)selected=0;
       overview();
     }
-    if(busy)timer=setTimeout(reload,3500);
-  }catch(e){if(seq===version){error(e.message);$("query").disabled=true;$("status").textContent="讀取失敗";}}
+    if(busy)timer=setTimeout(reload,2500);
+  }catch(e){if(seq===version){error(e.message);$("query").disabled=true;$("status").textContent="讀取失敗，進度暫停更新";
+    if(["running","queued"].includes(current.state))timer=setTimeout(reload,5000);}}
 }
 async function submit(action,fields={}){
   if(working)return;

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1741') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1741') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1741') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1813') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1813') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1813') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -82,11 +82,16 @@
         <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
     </dialog>
     <div class="row" id="state"><span id="status" role="status"></span><button id="cancel" hidden>取消查詢</button></div>
+    <section id="queryLive" class="panel" hidden aria-label="本次查詢進度">
+      <div class="row"><strong id="liveTitle"></strong><span id="liveTime"></span></div>
+      <ol id="liveSteps"></ol>
+      <p id="liveWarning" role="status" hidden></p>
+    </section>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
       <p>選擇幹部與月份後按「查詢全隊」。公務機會比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
     <div id="results" hidden>
       <section class="panel completion" aria-label="全隊完成進度">
-        <strong>全隊完成進度</strong><span id="progressCount"></span>
+        <strong id="resultCaption">全隊檢核完成度</strong><span id="progressCount"></span>
         <progress id="progressBar" aria-label="已完成人數"></progress><strong id="percent"></strong>
         <span id="cutoff"></span><button id="onlyIssues" aria-pressed="false">只看異常</button>
         <button id="missing">全隊補查缺漏</button>

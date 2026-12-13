@@ -3683,6 +3683,19 @@ process.stdout.write(JSON.stringify(states));
         task = agent(channel="query").json["task"]
         self.assertEqual(task["action"],"query")
         self.assertIsNone(agent(channel="query").json["task"])
+        from unittest.mock import patch
+        payload=dict(job=task["job"],lease=task["lease"],code="members",count=1,total=25,number="28")
+        self.assertEqual(agent("progress",**dict(payload,lease="bad")).status_code,409)
+        self.assertEqual(agent("progress",**dict(payload,number="姓名")).status_code,400)
+        self.assertEqual(agent("progress",**dict(payload,count=27)).status_code,400)
+        self.assertEqual(agent("progress",**payload).status_code,200)
+        first=web("read").json["progress"]
+        self.assertEqual(first["number"],"28")
+        with patch("ambulance_bot.overtime_web.time.time",return_value=first["changed"]+95):
+            self.assertEqual(agent("progress",**payload).status_code,200)
+            self.assertTrue(web("read").json["progress"]["stalled"])
+            self.assertEqual(agent("progress",**dict(payload,count=2)).status_code,200)
+            self.assertFalse(web("read").json["progress"]["stalled"])
         agent("failed",job=task["job"],lease=task["lease"],code="closed")
         def beat(pid,seen=""):
             return agent("worker",pid=pid,version="2026.12.13.1645",state="idle",seen=seen).json

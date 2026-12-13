@@ -189,3 +189,11 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
  #noticePrint{display:block;font:11pt/1.5 sans-serif}
  #noticeContent a{color:black;text-decoration:none;font-weight:600}
 }
+
+#queryLive{margin:0 0 16px;padding:16px 20px}
+#queryLive .row{justify-content:space-between}
+#liveTime{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+#liveSteps{list-style:none;display:grid;grid-template-columns:repeat(10,1fr);gap:5px;margin:14px 0 0;padding:0}
+#liveSteps li{border-top:4px solid #8e99a635;color:var(--muted);text-align:center;padding-top:6px;font-size:13px}
+#liveSteps [aria-current]{color:#0064c9;border-color:#007aff;font-weight:650}
+#liveWarning{margin:12px 0 0;padding:9px 12px;border-radius:9px;background:var(--warn);color:var(--amber)}

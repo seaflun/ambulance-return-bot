@@ -202,6 +202,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS query_worker (id INTEGER PRIMARY KEY, pid INTEGER, "
                        "version TEXT, state TEXT, updated INTEGER, restart TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
+                       "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -442,7 +444,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if row["state"] == "done" and not result:
                     return response(state="invalid", job=visible_job(row), result=None, annual=annual_rule(db, month),
                                     info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
-                return response(state=row["state"], info=row["info"], stamp=row["stamp"],
+                progress = None
+                if row["state"] in ("running","queued","failed"):
+                    step = db.execute("SELECT started,changed,code,count,total,number FROM query_progress "
+                                      "WHERE month=? AND job=?", (month,row["job"])).fetchone()
+                    progress = dict(step) if step else dict(started=row["updated"],changed=row["updated"],
+                        code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
+                    progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
+                return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], annual=annual_rule(db, month), result=result)
             if action == "cancel":
@@ -582,6 +591,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 lease = secrets.token_hex(24)
                 db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
                            (now,lease,row["month"]))
+                db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
+                           (row["month"],row["job"],now,now,"claimed"))
                 command = json.loads(row["command"])
                 command.setdefault("rule", annual_rule(db, row["month"]))
                 return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
@@ -641,15 +652,30 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(409)
             phase = data.get("action")
             if phase in ("progress","failed"):
-                messages = {"notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
+                messages = {"fetch":"取得 Excel 勤務表","driver":"啟動背景瀏覽器","login":"登入勤務系統",
+                            "members":"核對人員明細","finish":"彙整查核結果","stuck":"進度停滯超過 3 分鐘，超勤 Worker 將獨立重啟",
+                            "notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
                             "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
                             "invalid":"遞補或規則不符，請核對可用時數","unavailable":"公務機查詢未完成，請核對登入及來源",
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
                 if not isinstance(code,str) or code not in messages:
                     abort(400)
+                info = messages[code]
+                if phase=="progress":
+                    count,total,number = data.get("count",0),data.get("total",0),data.get("number","")
+                    if (type(count) is not int or type(total) is not int or not 0<=count<=total<=100
+                            or not isinstance(number,str) or not re.fullmatch("(?:[1-9][0-9]{0,2})?",number)):
+                        abort(400)
+                    db.execute("UPDATE query_progress SET code=?,count=?,total=?,number=?,changed=? WHERE job=? "
+                               "AND (code<>? OR count<>? OR total<>? OR number<>?)",
+                               (code,count,total,number,now,job,code,count,total,number))
+                else:
+                    step = db.execute("SELECT code FROM query_progress WHERE job=?", (job,)).fetchone()
+                    if step and step[0] in messages:
+                        info = messages[step[0]]+" · "+info
                 db.execute("UPDATE months SET updated=?,state=?,info=? WHERE job=?",
-                           (now,"running" if phase=="progress" else "failed",messages[code],job))
+                           (now,"running" if phase=="progress" else "failed",info,job))
             elif phase == "done":
                 result = data.get("result")
                 if not valid_result(result,row["month"]):
