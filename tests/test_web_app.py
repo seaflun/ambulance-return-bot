@@ -3689,13 +3689,21 @@ process.stdout.write(JSON.stringify(states));
             ws.append([3,"乙","實習生"])
             main = "新坡勤務表115年12月.xlsm"
             copy = "複本 "+main
+            duty = wb.create_sheet("1號")
+            duty["F6"] = "休息"
+            for i, slot in enumerate(["20-21","21-22","23-24","00-01","01-02","07-08"], 10):
+                duty.cell(i,2,slot)
+                duty.cell(i,6,"2、3")
             for name in (copy, main, "~$"+main):
                 wb.save(folder/name)
             data = web("books").json
             self.assertEqual(data["selected"], main)
             self.assertEqual(len(data["files"]), 2)
             self.assertEqual(web("selectBook", name="../"+main).status_code,400)
+            self.assertEqual(web("restPlan", name=copy).status_code,409)
             self.assertEqual(web("selectBook", name=copy).json["selected"], copy)
+            self.assertEqual(web("restPlan", name=copy).json["plans"],
+                             [[2,"甲",{"1":[20,21,23,24,25,31]}]])
             self.assertEqual(web("books").json["selected"], copy)
             self.assertFalse(web("books", "115-11").json["selected"])
             self.assertEqual(web("roster", name=copy).json["members"], [[2,"甲","A班"],[3,"乙","實習生"]])

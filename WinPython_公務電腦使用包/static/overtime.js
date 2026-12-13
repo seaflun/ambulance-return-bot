@@ -7,9 +7,10 @@ const el = (tag, value) => {
 };
 let current = {}, selected = 0, lastReport = "1", tab = "1", filter = "all", editing, setup, configured;
 let timer, expiry, version = 0, working = false, officerTimer, rosterVersion=0, exportText="";
+let restCache=null;
 let bookSeq=0, bookBusy=false, bookReady=false;
 function clearBooks(){
-  ++bookSeq;
+  ++bookSeq;restCache=null;
   bookBusy=bookReady=false;
   $("bookDialog").close();
   for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
@@ -18,6 +19,7 @@ function clearBooks(){
 async function books(action="books"){
   const seq=++bookSeq, requested=month(), name=$("bookPick").value;
   bookBusy=true;
+  if(action!=="roster")restCache=null;
   queryState();
   $("bookState").textContent=action==="books"?"正在搜尋勤務表…":"正在核對工作表月份與名冊…";
   try{
@@ -28,7 +30,7 @@ async function books(action="books"){
         el("li",no+" 番　"+person+"　"+(kind==="實習生"?"實習生（排除）":kind))));
       const count=result.members.filter(row=>row[2]!=="實習生").length;
       $("bookCaption").textContent=name+" · 共 "+result.members.length+" 人，扣除實習生後 "+count+" 人";
-      $("bookState").textContent="名冊已核對 · 每日更新與全隊作業共用";
+      $("bookState").textContent="";
       $("bookDialog").showModal();
       return;
     }
@@ -37,9 +39,10 @@ async function books(action="books"){
     if(!result.selected)options.unshift(new Option("請選擇當月勤務表",""));
     $("bookPick").replaceChildren(...options);
     $("bookPick").value=result.selected;
+    $("bookPick").title=$("bookPick").selectedOptions[0]?.text||"";
     bookReady=!!result.selected||!result.mounted;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
-      result.selected?(action==="selectBook"?"已儲存 · ":"")+"每日更新與全隊作業共用 · 切換檔案後請重新查詢":
+      result.selected?(action==="selectBook"?"已儲存當月勤務表，請重新查詢以更新結果。":""):
       result.files.length?"找不到指定檔案，請選擇勤務表":"本月資料夾查無勤務表";
   }catch(e){
     if(seq!==bookSeq)return;
@@ -47,7 +50,10 @@ async function books(action="books"){
     $("bookPick").replaceChildren();
     $("bookState").textContent=e.message+" 請重新搜尋。";
   }finally{
-    if(seq===bookSeq){bookBusy=false;queryState();}
+    if(seq===bookSeq){
+      bookBusy=false;queryState();
+      if(action!=="roster"&&tab==="daily"&&person())render();
+    }
   }
 }
 $("bookRefresh").onclick=()=>books();
@@ -55,7 +61,17 @@ $("bookPick").onchange=()=>books($("bookPick").value?"selectBook":"books");
 $("bookPreview").onclick=()=>books("roster");
 $("bookClose").onclick=()=>$("bookDialog").close();
 let assigned="",savingDaily=false;
+document.addEventListener("click",event=>{
+  if(!event.target.closest("#schedule")||event.target.closest("#rules"))$("schedule").open=false;
+});
+document.addEventListener("keydown",event=>{
+  if(event.key==="Escape"&&$("schedule").open){
+    $("schedule").open=false;
+    $("schedule").querySelector("summary").focus();
+  }
+});
 function dailyState(){
+  $("dailyBadge").textContent=assigned?"已啟用":"未啟用";
   const chosen=$("leader").value;
   $("dailyState").textContent=assigned?"已啟用 · "+assigned+
     ([...$("leader").options].some(x=>x.value===assigned)?"":" · 等待公務機回報幹部"):"尚未啟用";
@@ -283,6 +299,7 @@ async function reload(){
   try{
     const next=await api("month",{month:month(),action:"read"});
     if(seq!==version)return;
+    if(current.job!==next.job)restCache=null;
     current=next;
     const busy=["queued","running"].includes(current.state);
     $("empty").querySelector("h2").textContent=current.state==="invalid"?"已隱藏舊查詢結果":"這個月尚未查詢";
@@ -357,7 +374,11 @@ function mark(id,key,value){
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
   const button=el("button",side?p.name+(p.number?"（"+p.number+" 番）":""):p.name);
-  button.onclick=()=>{selected=index;tab="daily";showPage();$("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});};
+  button.onclick=()=>{
+    selected=index;tab="daily";showPage();
+    $("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+    if($("name").getBoundingClientRect().top<0)$("tabs").scrollIntoView({block:"start"});
+  };
   button.className=side?state:"plain personLink";
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
@@ -447,7 +468,6 @@ function teamReport(group){
   }
   $("preview").classList.toggle("notesTable",notes);
   $("preview").replaceChildren(head,body);
-  $("preview").parentElement.scrollTop=0;
   $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+(notes?group.filter(r=>r.events.length).length:group.length)+" 人";
   $("destination").textContent=!group.length?"沒有符合的人員":!body.children.length?"沒有符合的備註":
     notes?"只列公假、停休及休息遞補":"月輪休與休息時數均為全月已登 / 應登。點姓名查看每日明細。";
@@ -458,6 +478,41 @@ function teamReport(group){
   $("copy").disabled=!exportText;
   $("copy").textContent=$("resetFilter").disabled?"複製全部備註":"複製篩選備註";
 }
+function restText(hours){
+  if(!hours?.length)return "—";
+  const ranges=[];
+  for(const h of hours){
+    const last=ranges.at(-1);
+    if(last&&last[1]===h)last[1]++;
+    else ranges.push([h,h+1]);
+  }
+  const clock=h=>String(h%24).padStart(2,"0")+":00";
+  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"–"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n")
+    +"\n共 "+hours.length+" 小時";
+}
+function actualRest(p,d){
+  const entries=(p.details[d]||[]).filter(([kind])=>kind==="休息");
+  const hours=[];
+  for(const [,time,total] of entries){
+    const m=/^(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?$/.exec(time);
+    if(!m||+m[1]>23||+m[2]>24||!String(total).trim())return null;
+    const start=+m[1]+(+m[1]<8?24:0),duration=Number(total);
+    if(!Number.isInteger(duration)||duration<0||duration>24||(start+duration)%24!==+m[2]%24)return null;
+    for(let i=0;i<duration;i++)hours.push(start+i);
+  }
+  if(!entries.length)return /休\s*0(?!\d)/.test(p.top[d-1])?[]:null;
+  return hours.sort((a,b)=>a-b);
+}
+function loadRest(){
+  const name=$("bookPick").value;
+  if(!name||bookBusy||restCache)return;
+  const cache=restCache={name};
+  api("month",{action:"restPlan",name,month:month()}).then(result=>{
+    cache.plans=result.plans;
+  }).catch(()=>{cache.failed=true;}).finally(()=>{
+    if(cache===restCache&&tab==="daily"&&data())render();
+  });
+}
 function render(){
   const p=person();
   $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
@@ -467,6 +522,11 @@ function render(){
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時",
     ...(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效")?["已補足"]:[])].join("　");
   $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
+  loadRest();
+  const plan=restCache?.plans?.find(([no,name])=>no===Number(p.number)&&name===p.name)?.[2];
+  $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
+    restCache?.failed?"原排讀取失敗，請重新搜尋勤務表。":restCache?.plans?"姓名、番號未唯一對應，無法比對原排。":
+    restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[];
     if(p.pending.includes(d))msg.push(d>through?"停休尚未到期":"停休待查");
@@ -482,7 +542,14 @@ function render(){
     for(const [h,use,t,why] of p.approvals[d]||[])msg.push("本人核准 "+use+h+" 小時 "+t+" "+why);
     for(const [h,paid] of p.stats[d]||[])msg.push("停休 "+h+"，統計報支 "+(paid??"待核"));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
-    for(const v of [d,upper||"—",p.lower[i]||"—",p.plan[d]??"—",msg.join("\n")||"—"])row.append(el("td",v));
+    const expected=plan?.[d], actual=actualRest(p,d);
+    const different=expected&&actual&&expected.join(",")!==actual.join(",");
+    if(expected&&actual)msg.unshift(different?(expected.length===actual.length?"休息時段不同":"休息時數不同"):"休息時段一致");
+    else if(expected)msg.unshift("無登打時段可比對");
+    const planned=expected?restText(expected):!plan&&p.plan[d]!=null?"上次 "+p.plan[d]+" 小時（無時段）":"—";
+    const recorded=actual?(actual.length?restText(actual):"休 0（未休）"):/休\s*\d/.test(upper)?"時段待核":"—";
+    for(const v of [d,upper||"—",p.lower[i]||"—",planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    if(different)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));
 }

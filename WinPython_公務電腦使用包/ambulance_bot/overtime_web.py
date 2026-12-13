@@ -49,7 +49,37 @@ def book_bytes(folder, name):
     return raw
 
 
-def book_roster(raw, month):
+def rest_plans(book, members, days):
+    from collections import Counter
+    numbers = Counter(no for no, _, _ in members)
+    names = Counter(name for _, name, _ in members)
+    plans = {no: {} for no, name, role in members if numbers[no] == names[name] == 1
+             and role in ("幹部","A班","B班","隊員")}
+    for day in range(1, days+1):
+        if f"{day}號" not in book.sheetnames:
+            continue
+        sheet = book[f"{day}號"]
+        rows = list(sheet.iter_rows(min_row=5, max_row=33, values_only=True))
+        col = next((i for row in rows[:3] for i, text in enumerate(row) if "休息" in str(text or "")), None)
+        if col is None:
+            continue
+        slots = {}
+        for row in rows[5:]:
+            match = re.fullmatch(r"\s*(\d{1,2})\s*[-~～－–]\s*(\d{1,2})\s*", str(row[1]))
+            if not match:
+                continue
+            start, end = map(int, match.groups())
+            if start > 23 or end not in (start+1,(start+1)%24):
+                continue
+            for no in map(int,re.findall(r"\d+",str(row[col] or ""))):
+                if no in plans:
+                    slots.setdefault(no,set()).add(start if start >= 8 else start+24)
+        for no, hours in slots.items():
+            plans[no][day] = sorted(hours)
+    return [(no,name,plans[no]) for no,name,_ in members if no in plans]
+
+
+def book_roster(raw, month, *, with_hours=False):
     import openpyxl
     year, number = map(int, month.split("-"))
     book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
@@ -73,6 +103,8 @@ def book_roster(raw, month):
                 members.append((int(no),name,role))
         if not members:
             raise ValueError
+        if with_hours:
+            return rest_plans(book, members, calendar.monthrange(year+1911, number)[1])
         return sorted(members)
     finally:
         book.close()
@@ -323,6 +355,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         month = data.get("month")
         if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
             abort(400)
+        if data.get("action") == "restPlan":
+            with transaction() as db:
+                if not permitted(db.execute("SELECT * FROM access WHERE id=1").fetchone()):
+                    abort(403)
+                selected, files, folder = book_list(db, month)
+                if selected != data.get("name") or selected not in files:
+                    abort(409)
+            raw = book_bytes(folder, selected)
+            try:
+                return response(plans=book_roster(raw, month, with_hours=True))
+            except Exception:
+                abort(422)
         now = int(time.time())
         with transaction() as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()

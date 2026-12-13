@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1438') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1438') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='1438') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1540') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='1540') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1540') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -38,27 +38,31 @@
         <button disabled id="query" class="primary">查詢全隊</button>
       </div>
     </div>
-    <section class="row panel" id="bookCard">
-      <div><label for="bookPick"><strong>NAS 勤務表</strong></label><div id="bookState" role="status"></div></div>
-      <div class="row">
+    <div class="panel dutyTools">
+      <section id="bookCard">
+        <label for="bookPick"><strong>NAS 勤務表</strong></label>
         <select id="bookPick" disabled></select>
         <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button>
-      </div>
-    </section>
+      </section>
+      <details id="schedule">
+        <summary>每日 02:00 更新 <span id="dailyBadge"></span></summary>
+        <div class="panel">
+          <div id="dailyState" role="status"></div>
+          <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small>
+          <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
+        </div>
+      </details>
+      <section id="teamCard">
+        <strong>全隊勤務基準表</strong>
+        <button id="teamOpen">預排與校正</button>
+        <button id="cleanupOpen" class="plain">輪休錯誤修正</button>
+      </section>
+    </div>
+    <div id="bookState" role="status"></div>
     <dialog id="bookDialog" aria-labelledby="bookTitle">
       <div class="row"><h2 id="bookTitle">名冊預覽</h2><button id="bookClose">關閉</button></div>
       <p id="bookCaption"></p><ol id="bookMembers"></ol>
     </dialog>
-    <section class="row panel" id="schedule">
-      <div><strong>每日 02:00 更新</strong><div id="dailyState" role="status"></div>
-        <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small></div>
-      <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
-    </section>
-    <section class="row panel" id="teamCard">
-      <div><strong>全隊勤務基準表</strong><div id="teamHint">用上方幹部與年月預覽，確認後才會登打。</div></div>
-      <button id="teamOpen">預排與校正</button>
-      <button id="cleanupOpen" class="plain">輪休錯誤修正</button>
-    </section>
     <dialog id="teamDialog" aria-labelledby="teamTitle">
       <div class="row"><h2 id="teamTitle">全隊勤務基準表</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
@@ -105,7 +109,8 @@
               <div class="row"><div><h2 id="name"></h2><span id="role"></span></div><button id="verify">查本人核准單</button></div>
               <p id="summary"></p><div id="warnings"></div>
               <div id="daily"><div class="row"><h3>勤務與差勤</h3><button id="transfer" class="plain">核對遞補</button></div>
-                <div class="scroll"><table><thead><tr><th>日</th><th>基準表</th><th>差勤</th><th>原排</th><th>核對結果</th></tr></thead><tbody id="days"></tbody></table></div>
+                <p id="restSource" role="status"></p>
+                <div class="scroll"><table><thead><tr><th>日</th><th>基準表</th><th>差勤</th><th>班表原排</th><th>實際登打</th><th>核對結果</th></tr></thead><tbody id="days"></tbody></table></div>
               </div>
             </article>
           </div>
