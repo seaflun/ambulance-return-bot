@@ -65,6 +65,9 @@ async function officers(){
     else if(!prior&&names.includes(assigned))select.value=assigned;
     else if(!prior&&names.length===1)select.value=names[0];
   }
+  if($("teamDialog").open&&prior!==$("leader").value){
+    resetTeam();teamBusy=false;teamRequest("read");
+  }
   queryState();
   officerTimer=setTimeout(officers,15000);
 }
@@ -82,12 +85,66 @@ async function api(path, payload) {
   const r = await fetch("/admin/overtime/"+path, {method:"POST",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1"},body:JSON.stringify(payload)});
   if (!r.ok) {
-    if (path==="month" && r.status===403) gate(false);
+    if ((path==="month"||path==="team") && r.status===403) gate(false);
     throw new Error(code[r.status] || "無法連線至超勤服務，請稍後再試。");
   }
   return r.json();
 }
+let teamTimer, teamSeq=0, reviewed=null, teamBusy=false;
+const teamTarget=()=>({month:month(),leader:$("leader").value,mode:$("teamMode").value});
+function resetTeam(){
+  clearTimeout(teamTimer);teamSeq++;reviewed=null;
+  $("teamConfirm").disabled=true;
+  $("teamPreview").disabled=true;
+  $("teamOutput").hidden=true;
+  for(const id of ["teamOutput","teamState","teamError","teamTarget"])$(id).textContent="";
+}
+function showTeamTarget(){
+  const target=teamTarget();
+  $("teamTarget").textContent=target.month.replace("-"," 年 ")+" 月　"+(target.leader||"請先選擇幹部");
+  $("teamHelp").textContent=target.mode==="initial"?
+    "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。":
+    "只替換值班台已記錄且仍一致的暫排。保留休 0、人工更正及未排日期。";
+}
+async function teamRequest(action){
+  if(teamBusy&&action!=="read")return;
+  const target=teamTarget(), job=reviewed, seq=++teamSeq;
+  clearTimeout(teamTimer);
+  reviewed=null;teamBusy=true;
+  $("teamConfirm").disabled=$("teamPreview").disabled=$("teamMode").disabled=true;
+  $("teamError").textContent="";
+  showTeamTarget();
+  try{
+    if(action!=="read")await api("team",{...target,action,job});
+    const r=await api("team",{action:"read"});
+    if(seq!==teamSeq||!$("teamDialog").open)return;
+    const busy=["queued","previewing","confirmed","writing"].includes(r.state);
+    const same=r.month===target.month&&r.leader===target.leader&&r.mode===target.mode;
+    $("teamState").textContent=r.state==="empty"?"尚未預覽":
+      r.month+" · "+r.leader+" · "+(r.mode==="initial"?"月初預排":"校正休息")+
+      (r.state==="ready"?" · 預覽有效 10 分鐘":"");
+    $("teamOutput").hidden=!r.info;
+    $("teamOutput").textContent=r.info||"";
+    if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
+    $("teamConfirm").disabled=!reviewed;
+    $("teamPreview").disabled=busy||!target.leader;
+    $("teamMode").disabled=busy;
+    if(busy)teamTimer=setTimeout(()=>teamRequest("read"),3000);
+  }catch(e){
+    if(seq===teamSeq){
+      $("teamError").textContent=e.message+" 請關閉後重新查看狀態，勿重複送出。";
+      $("teamMode").disabled=false;
+    }
+  }finally{if(seq===teamSeq)teamBusy=false;}
+}
+$("teamOpen").onclick=()=>{$("teamDialog").showModal();teamRequest("read");};
+$("teamMode").onchange=()=>teamRequest("read");
+$("teamClose").onclick=()=>$("teamDialog").close();
+$("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
+$("teamPreview").onclick=()=>teamRequest("preview");
+$("teamConfirm").onclick=()=>{if(reviewed)teamRequest("confirm");};
 function gate(initial) {
+  resetTeam();$("teamDialog").close();
   version++;
   clearTimeout(timer);
   clearTimeout(expiry);

@@ -43,6 +43,24 @@
         <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small></div>
       <div class="row"><button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
     </section>
+    <section class="row panel" id="teamCard">
+      <div><strong>全隊勤務基準表</strong><div id="teamHint">用上方幹部與年月預覽，確認後才會登打。</div></div>
+      <button id="teamOpen">預排與校正</button>
+    </section>
+    <dialog id="teamDialog" aria-labelledby="teamTitle">
+      <div class="row"><h2 id="teamTitle">全隊勤務基準表</h2><button class="plain" id="teamClose">關閉</button></div>
+      <p id="teamTarget"></p>
+      <label>作業方式<select id="teamMode">
+        <option value="initial">月初預排 · Google 輪休基準表</option>
+        <option value="correct">校正休息 · Excel 勤務表</option>
+      </select></label>
+      <p id="teamHelp"></p>
+      <div id="teamState" role="status"></div>
+      <pre id="teamOutput" tabindex="0" hidden></pre>
+      <p id="teamError" role="alert"></p>
+      <div class="row"><button id="teamPreview">預覽全隊差異</button>
+        <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
+    </dialog>
     <div class="row" id="state"><span id="status" role="status"></span><button id="cancel" hidden>取消查詢</button></div>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
       <p>選擇幹部與月份後按「查詢全隊」。公務機會比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>

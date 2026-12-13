@@ -77,6 +77,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS daily (id INTEGER PRIMARY KEY, leader TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS runs (month TEXT PRIMARY KEY, day TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
+                       "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -84,8 +86,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         if not row or not row['secret'] or not row['digest']:
             return False
         try:
-            return URLSafeTimedSerializer(row["secret"], salt="ot").loads(
-                request.cookies.get("ot_session", ""), max_age=1800) == "authorized"
+            value = URLSafeTimedSerializer(row["secret"], salt="ot").loads(
+                request.cookies.get("ot_session", ""), max_age=1800)
+            return isinstance(value,list) and len(value)==2 and value[0]=="authorized"
         except BadData:
             return False
 
@@ -126,6 +129,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action == "status":
                 return response(configured=bool(row and row["digest"]), unlocked=permitted(row))
             if action == "lock":
+                if permitted(row):
+                    owner = hmac.digest(row["secret"].encode(), request.cookies["ot_session"].encode(), "sha256")
+                    db.execute("UPDATE team SET owner=NULL WHERE owner=?", (owner,))
                 resp = response()
                 resp.delete_cookie("ot_session", path="/admin/overtime")
                 return resp
@@ -157,7 +163,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 secret = row["secret"]
                 db.execute("UPDATE access SET failures=0,retry=0")
             resp = response(unlocked=True)
-            resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps("authorized"),
+            resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps(["authorized",secrets.token_hex(16)]),
                             max_age=1800, secure=request.is_secure, httponly=True,
                             samesite="Strict", path="/admin/overtime")
             return resp
@@ -166,6 +172,50 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
                    "WHERE (state='queued' AND updated<?) OR (state='running' AND updated<?)",
                    (now-600, now-1200))
+
+    def team_row(db, now):
+        db.execute("UPDATE team SET state='failed',lease='',info='逾時，請先回查，勿重送' "
+                   "WHERE (state IN ('queued','confirmed','ready') AND updated<?) "
+                   "OR (state IN ('previewing','writing') AND updated<?)", (now-600, now-1200))
+        return db.execute("SELECT * FROM team WHERE id=1").fetchone()
+
+    @app.post("/admin/overtime/team")
+    def team_entry():
+        payload = browser()
+        now = int(time.time())
+        with transaction() as db:
+            auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
+            if not permitted(auth):
+                abort(403)
+            owner = hmac.digest(auth["secret"].encode(), request.cookies["ot_session"].encode(), "sha256")
+            row = team_row(db, now)
+            action = payload.get("action")
+            if action == "read":
+                if not row:
+                    return response(state="empty")
+                return response(**{key:row[key] for key in ("job","state","month","leader","mode","info")},
+                                can_confirm=row["state"] == "ready" and row["owner"] == owner)
+            month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
+            if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
+                    or mode not in ("initial","correct")):
+                abort(400)
+            record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
+            if not record or leader not in json.loads(record[0]):
+                abort(409)
+            if action == "preview":
+                if row and row["state"] in ("queued","confirmed","previewing","writing"):
+                    abort(409)
+                job = secrets.token_hex(16)
+                db.execute("INSERT OR REPLACE INTO team VALUES(1,?,'queued',?,?,?,?,'',?,'等待公務機預覽')",
+                           (job, month, leader, mode, owner, now))
+                return response(job=job)
+            if action != "confirm":
+                abort(400)
+            if (not row or row["state"] != "ready" or row["owner"] != owner or
+                    any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
+                abort(409)
+            db.execute("UPDATE team SET state='confirmed', updated=?, info='已確認，等待公務機逐人登打'", (now,))
+            return response()
 
     @app.post("/admin/overtime/month")
     def overtime_month():
@@ -263,6 +313,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         now = int(time.time())
         with transaction() as db:
             expire(db, now)
+            team = team_row(db, now)
             if data.get("action") == "claim":
                 names = data.get("leaders", [])
                 if (not isinstance(names,list) or len(names)>40 or any(
@@ -272,6 +323,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
                 if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
                     return response(task=None)
+                if team and team["state"] in ("previewing","writing"):
+                    return response(task=None)
+                if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
+                    if team["leader"] not in names:
+                        return response(task=None)
+                    preview = team["state"] == "queued"
+                    lease = secrets.token_hex(24)
+                    db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
+                               ("previewing" if preview else "writing", lease, now,
+                                "公務機正在預覽" if preview else "公務機正在逐人登打"))
+                    return response(task=dict(action="preview" if preview else "confirm", lease=lease,
+                                              **{k:team[k] for k in ("job","month","leader","mode")}))
                 row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
                 if not row and data.get("daily") is True:
                     row = schedule_query(db, now, names)
@@ -290,6 +353,21 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
                 abort(400)
+            if team and team["job"] == job:
+                if team["state"] not in ("previewing","writing") or team["lease"] != lease:
+                    abort(409)
+                text = data.get("text")
+                if not isinstance(text,str) or len(text)>80000 or re.search(r"[a-z][1289]\d{8}|tyfd\d+",text,re.I):
+                    abort(400)
+                if data["action"] == "team_progress":
+                    db.execute("UPDATE team SET updated=?,info=?", (now,text))
+                elif data["action"] == "team_result":
+                    ready = team["state"] == "previewing" and data.get("ready") is True
+                    db.execute("UPDATE team SET state=?,updated=?,lease='',info=?",
+                               ("ready" if ready else "done", now,text))
+                else:
+                    abort(400)
+                return response()
             row = db.execute("SELECT * FROM months WHERE job=? AND lease=? AND state='running'",(job,lease)).fetchone()
             if not row:
                 abort(409)

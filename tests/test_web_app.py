@@ -3742,6 +3742,32 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(reply.json["annual"], expected)
         self.assertEqual(worker("claim",leaders=["甲","乙"]).status_code,200)
         self.assertEqual(month("leaders").json["leaders"],["甲","乙"])
+        def team(action, **fields):
+            return client.post(page+"/team", headers=browser,
+                               json=dict(action=action, month="115-11", leader="甲", mode="initial", **fields))
+        self.assertEqual(team("confirm", job="bogus").status_code, 409)
+        preview = team("preview").json
+        self.assertIsNone(worker("claim", leaders=["甲"]).json["task"])
+        task = worker("claim", leaders=["甲"], team=True).json["task"]
+        self.assertEqual(task["action"], "preview")
+        self.assertEqual(worker("team_result",job=task["job"],lease=task["lease"],text="預覽完成",ready=True).status_code,200)
+        self.assertEqual(team("read").json["state"],"ready")
+        self.assertEqual(client.post(page+"/team",headers=browser,json=dict(
+            action="confirm",month="115-12",leader="甲",mode="initial",job=preview["job"])).status_code,409)
+        stranger = self.client.application.test_client()
+        self.assertEqual(stranger.post(page+"/team",headers=browser,json={"action":"read"}).status_code,403)
+        stranger.post(page+"/access",headers=browser,json={"action":"login","password":"synthetic-test"})
+        self.assertFalse(stranger.post(page+"/team",headers=browser,json={"action":"read"}).json["can_confirm"])
+        self.assertEqual(stranger.post(page+"/team",headers=browser,json=dict(
+            action="confirm",month="115-11",leader="甲",mode="initial",job=preview["job"])).status_code,409)
+        self.assertEqual(team("confirm", job=preview["job"]).status_code,200)
+        self.assertEqual(team("confirm", job=preview["job"]).status_code,409)
+        task = worker("claim", leaders=["甲"], team=True).json["task"]
+        self.assertEqual(task["action"],"confirm")
+        self.assertEqual(worker("team_result",job=task["job"],lease=task["lease"],text="完成",ready=False).status_code,200)
+        self.assertEqual(team("read").json["state"],"done")
+        self.assertIsNone(worker("claim", leaders=["甲"], team=True).json["task"])
+        worker("claim", leaders=["甲","乙"])
         self.assertEqual(month("query",leader="丙").status_code,409)
         job = month("query").json["job"]
         self.assertEqual(month("query",job=job).status_code,409)
