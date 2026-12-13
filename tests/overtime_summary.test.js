@@ -20,6 +20,16 @@ test("approved public leave timing is informational, other source warnings remai
   assert.equal(run({warnings:[info],notes:{3:"無 Excel 原排"}},2).state,"future");
   assert.deepEqual(run({warnings:[info,"公假時段待核"]}).issues,["來源待核"]);
 });
+test("travel is exempt only with verified evidence, shortage stays visible",()=>{
+  const x={top:["⊙","休14","⊙"],lower:["","公14",""],public_leave:{2:["18-翌日 08"]},
+    notices:{2:[{state:"路程待確認"}]},notes:{2:"原排2，實登14"}};
+  assert.equal(run(x).state,"review");
+  const passed=run({...x,travel:{2:"auto"}});
+  assert.equal(passed.state,"done");
+  assert.ok(passed.leave[0].includes("路程"));
+  assert.equal(run({...x,travel:{2:"mismatch"}}).state,"error");
+  assert.equal(run({workdays:2},2).shortage,2);
+});
 test("future dates are not overdue, due gaps still matter",()=>{
   const x={top:["⊙","休2","⊙停1"],pending:[3],warnings:["本人補查未見核准列 3 日"]};
   assert.equal(run(x,2).state,"future");

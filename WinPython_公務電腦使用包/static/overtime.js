@@ -675,6 +675,11 @@ function overview(){
 function mark(id,key,value){
   for(const btn of $(id).querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.dataset[key]===value));
 }
+function shortageBadge(r){
+  const label=el("strong","月休尚缺 "+r.shortage+" 小時");
+  label.className="shortage";
+  return label;
+}
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
   const button=el("button",side?p.name+(p.number?"（"+p.number+" 番）":""):p.name);
@@ -687,6 +692,7 @@ function personLink(r,side=false){
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
     button.append(el("span",hint+(issues.length>1?" +"+(issues.length-1):"")));
+    if(r.shortage)button.append(shortageBadge(r));
     button.setAttribute("aria-pressed",String(tab==="daily"&&index===selected));
   }
   button.title=issues.concat(r.later).join("、")||states[state];
@@ -728,10 +734,27 @@ function noticeLink(ref){
   a.target="_blank";a.rel="noopener noreferrer";
   return a;
 }
+function noticeStatus(ref){
+  if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
+  if(ref.state==="路程待確認")return "路程待確認";
+  return (ref.signedPage?"簽准文第 "+ref.signedPage+" 頁 · ":"")+
+    (ref.state==="符合"?"通報工時符合":ref.state);
+}
+function travelButton(r,d){
+  const undo=r.p.travel[d]==="confirmed";
+  const button=el("button",undo?"取消路程確認":"確認為路程假");
+  button.type="button";button.className="plain";
+  button.disabled=working||["queued","running"].includes(current.state);
+  button.onclick=()=>{
+    if(confirm(r.p.number+" 番 · "+month()+"-"+d+" · "+r.p.public_leave[d].join("、")+"\n"+button.textContent+"？只更新網站查核狀態。"))
+      submit("travelReview",{index:r.index,day:d,confirm:!undo});
+  };
+  return button;
+}
 function noticeLine(ref,compact=false){
   const line=el("div");
   line.className="noticeLine";
-  line.append(el("strong",ref.state==="符合"?"通報工時符合":ref.state+" · 待確認"));
+  line.append(el("strong",noticeStatus(ref)));
   if(ref.hours?.length)line.append("　"+ref.hours.join("、"));
   if(ref.source){
     const link=noticeLink(ref);
@@ -766,9 +789,9 @@ function showNotices(){
       panel.append(block);
     }
     const period=(p.public_leave?.[d]||[]).join("、");
-    const label=ref.state==="符合"?"符合":ref.state+" · 待確認";
+    const label=noticeStatus(ref);
     grouped.get(key).append(el("div",p.number+" 番 "+p.name+"　"+d+" 日　"+reason+
-      "　差勤 "+(period||"待確認")+"　工時 "+(ref.hours?.join("、")||"待確認")+"　"+label));
+      "　差勤 "+(period||"待確認")+(ref.travel?"":"　工時 "+(ref.hours?.join("、")||"待確認"))+"　"+label));
   }
   $("noticeDialog").showModal();
 }
@@ -808,6 +831,7 @@ function teamReport(group){
     append(row,r.p.number);append(row,personLink(r));
     append(row,r.monthly+" / "+r.quota);
     append(row,r.hours+" / "+(r.expected??"待核"));
+    if(r.shortage)row.lastElementChild.append(el("br"),shortageBadge(r));
     for(const key of ["duty","overtime"]){
       const actual=r.p[key+"_hours"], limit=current.limits?.[key];
       const value=el("span",(actual??"待查")+" / "+(limit??"未設定"));
@@ -833,6 +857,7 @@ function teamReport(group){
     for(const {d,ref} of r.evidence){
       const line=noticeLine(ref,true);
       line.prepend(d+" 日 ");
+      if(["manual","confirmed"].includes(r.p.travel?.[d]))line.append(travelButton(r,d));
       status.append(line);
     }
     append(row,status);
@@ -976,7 +1001,8 @@ function render(){
   $("summary").textContent=[states[audit.state],...audit.issues,...futureNotes(audit),
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時",
     ...(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效")?["已補足"]:[])].join("　");
-  $("warnings").replaceChildren(...p.warnings.map(v=>el("p",v)));
+  $("warnings").replaceChildren(...p.warnings.filter(visibleWarning).map(v=>el("p",v)));
+  if(audit.shortage)$("summary").append(shortageBadge(audit));
   loadRest();
   const plan=personPlan(p);
   $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
@@ -995,7 +1021,7 @@ function render(){
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息 · "+states.future:remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
+    else if(!travelPassed(p,d)&&plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of p.moves){
       if(a===d&&!delayed)msg.push("補於 "+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
@@ -1004,13 +1030,16 @@ function render(){
     for(const [h,use,t,why] of p.approvals[d]||[])msg.push("本人核准 "+use+h+" 小時 "+t+" "+why);
     for(const [h,paid] of p.stats[d]||[])msg.push("停休 "+h+"，統計報支 "+(paid??"待核"));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
+    const travel=travelPassed(p,d);
+    if(travel)msg.push("路程假已核對");
+    if(p.travel?.[d]==="mismatch")msg.push("路程假與登打不符");
     const publicDay=plan?.[d]==="公假";
-    const expected=publicDay||hourlyDay(p,d)?null:plan?.[d], actual=actualRest(p,d);
+    const expected=travel||publicDay||hourlyDay(p,d)?null:plan?.[d], actual=actualRest(p,d);
     const different=expected&&actual&&expected.join(",")!==actual.join(",");
     if(different&&!delayed)msg.unshift("休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
-    else if(!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected);
+    else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
+    const planned=travel?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     const short=actual?.length===1||(!actual&&/^\s*休\s*1\s*$/.test(upper));
@@ -1036,6 +1065,7 @@ function render(){
       if(row.cells[5].textContent==="—")row.cells[5].replaceChildren();
       row.cells[5].prepend(note,el("br"));
     }
+    if(["manual","confirmed"].includes(p.travel?.[d]))row.cells[5].append(travelButton(audit,d));
     if(different&&!delayed)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));

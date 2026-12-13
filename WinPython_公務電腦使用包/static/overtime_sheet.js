@@ -67,6 +67,12 @@ function verifiedDeparture(p,d){
   return hourlyDay(p,d)&&!!p.hourly_leave?.[d]?.length&&!!p.duty_slots?.[d]?.length&&!p.notes[d];
 }
 
+function visibleWarning(warning){
+  return !/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning);
+}
+function travelPassed(p,d){
+  return ["auto","confirmed"].includes(p.travel?.[d]);
+}
 function monthlyEvents(p,month){
   const two=n=>String(n).padStart(2,"0"), date=d=>two(month)+"/"+two(d);
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
@@ -102,7 +108,9 @@ function monthlyEvents(p,month){
       found ||= pub;
       record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||(pub?"事由待補":"")),leave);
     }
-    if(!found && /[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
+    if(!found&&travelPassed(p,d)){
+      record(d,"公假路程（"+p.public_leave[d].join("、")+"）",leave);
+    }else if(!found && /[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);
@@ -133,7 +141,11 @@ function noticeEvidence(p){
     if(!entries.length&&!/[公□●路]/.test(upper+p.lower[i]))return;
     const refs=p.notices?.[d]||[{state:"尚未查閱"}];
     const reason=[...new Set(entries.map(e=>e[3]).filter(Boolean))].join("、")||"公假";
-    for(const ref of refs)result.push({d,reason,ref});
+    for(const ref of refs){
+      const travel=travelPassed(p,d);
+      result.push({d,reason:travel?"路程假":reason,ref:travel?
+        {...ref,state:"符合",hours:[],travel:p.travel[d]}:ref});
+    }
   });
   return result;
 }
@@ -149,7 +161,8 @@ function auditRow(p,rule,month,through,plan={}){
   const when=(d,msg)=> (d>through?later:issues).add(msg);
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
-    if(ref.state==="工時不符")when(d,"通報工時不符");
+    if(p.travel?.[d]==="mismatch")errors.add(d+" 日路程假與登打不符");
+    else if(ref.state==="工時不符")when(d,"通報工時不符");
     else if(ref.state!=="符合")when(d,"公假通報待確認");
     if(/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
   }
@@ -170,7 +183,7 @@ function auditRow(p,rule,month,through,plan={}){
     if(missing){
       if(day>through)later.add("休息時數");
       else gap+=missing;
-    }else if(!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
+    }else if(!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
       else if(!cell.trim()&&!p.lower[i].trim())issues.add("基準表空白");
       else if(!p.notes[day].includes("無 Excel")||Object.keys(p.plan).length){
@@ -205,14 +218,14 @@ function auditRow(p,rule,month,through,plan={}){
   }
   for(const warning of p.warnings){
     if(warning.startsWith("沿用上次本人單"))continue;
-    if(/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning))continue;
+    if(!visibleWarning(warning))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);
     when(dated?+dated[1]:0,"來源待核");
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,state,events,leave,stops,evidence,hours,expected,monthly,monthIssue,gap,restIssue,rotationDays,differences,
+  return {p,state,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 

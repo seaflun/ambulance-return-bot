@@ -401,6 +401,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                        "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
                        "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
+            db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
+                       "digest TEXT, PRIMARY KEY(month,number,name,day))")
             db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
@@ -721,10 +723,25 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     progress = dict(step) if step else dict(started=row["updated"],changed=row["updated"],
                         code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
                     progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
+                if result:
+                    evidence = storage() / "overtime" / "signed_hours.json"
+                    if evidence.is_file():
+                        try:
+                            records = json.loads(evidence.read_text("utf8"))
+                            for person in result["people"]:
+                                signed_hours(person,month,records)
+                        except (OSError,ValueError,TypeError,KeyError):
+                            app.logger.warning("Cannot verify signed training hours")
+                    travel_review(db,month,result)
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
                                 restReasons=rest_reasons(db, month, result))
+            if action == "travelReview":
+                if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
+                    abort(409)
+                travel_review(db,month,safe_result(row),data)
+                return response()
             if action == "restReason":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)
@@ -1044,6 +1061,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             "account":"查無可用幹部帳號或本人帳號","closed":"值班台已交班，請重新查詢"}
                 code = data.get("code")
                 if phase=="failed" and isinstance(code,str):
+                    messages.update({"oa_credentials":"入口網明確拒絕帳號或密碼","oa_captcha":"入口網驗證碼未通過或未完成辨識",
+                                    "oa_password":"入口網密碼到期或須更新","oa_locked":"入口網帳號鎖定或停用",
+                                    "oa_timeout":"入口網頁面載入或登入確認逾時","oa_unknown":"入口網登入未完成，未確認是帳密錯誤",
+                                    "oa_saved":"無法讀取唯一的本人入口網帳號","duty_credentials":"勤務系統明確拒絕帳號或密碼",
+                                    "duty_login":"勤務登入未完成，未確認是帳密錯誤"})
                     match = re.fullmatch(r"base_([a-z]+)((?:_[0-9]{1,3}){6})?",code)
                     reasons = {"open":"無法開啟勤務基準表","month":"無法確認基準表月份",
                                "table":"讀取表格失敗","pairs":"雙列不完整","columns":"單位或日期欄數不符",
@@ -1210,6 +1232,88 @@ def team_status(db):
         return None
     return dict(ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16], month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],
                 count=len(json.loads(row["selected"] or "[]")), info=row["info"])
+
+
+def travel_status(p, day, month):
+    key = str(day)
+    refs = p.get("notices",{}).get(key,[])
+    if len(refs)!=1 or refs[0].get("state")!="路程待確認" or not refs[0].get("source"):
+        return ""
+    ref = refs[0]
+    periods = p.get("public_leave",{}).get(key,[])
+    if len(periods)!=1 or day>=len(p["top"]):
+        return ""
+    match = re.fullmatch(r"(翌日 )?([01]\d|2[0-3])-(?:翌日 )?08",periods[0])
+    if not match:
+        return ""
+    start = int(match[2])
+    hours = (8-start)%24
+    if not hours or bool(match[1])!=(start<8) or re.sub(r"\s","",p["lower"][day-1])!="公"+str(hours):
+        return ""
+    upper = re.sub(r"\s","",p["top"][day-1])
+    details = p["details"].get(key,[])
+    if upper.startswith(("○","⊙")):
+        if not re.fullmatch(r"[○⊙](?:停\d+)*",upper) or any(e[0] not in ("輪休","月輪休","停休") for e in details):
+            return "mismatch"
+    elif (upper!="休"+str(hours) or len(details)!=1 or details[0][0]!="休息"
+          or str(details[0][2])!=str(hours)
+          or details[0][1].replace("–","-").replace(":00","")!=f"{start:02}-08"):
+        return "mismatch"
+    following = p.get("notices",{}).get(str(day+1),[])
+    if len(following)!=1 or any(ref.get(k)!=following[0].get(k) for k in ("source","tab","row","title")):
+        return ""
+    text = re.sub(r"\s","",ref.get("excerpt",""))
+    explicit = (f"{month}月{day}日{start}時起" in text if start>=8 else
+                f"每日上午{start}時至" in text)
+    return "auto" if explicit and "公假" in text and following[0]["state"]=="符合" else "manual"
+
+
+def signed_hours(p,month,records):
+    for day,refs in p.get("notices",{}).items():
+        if len(refs)!=1 or refs[0]["state"]!="工時待確認":
+            continue
+        ref = refs[0]
+        matches = [r for r in records if r["date"]==f"{month}-{int(day):02}"
+                   and all(r[k]==ref[k] for k in ("source","month","tab","row","title"))]
+        if len(matches)!=1:
+            continue
+        rec = matches[0]
+        actual = sorted(e[1].replace("–","-").replace(":00","") for e in p["details"].get(day,[]) if "公假" in e[0])
+        if not actual or not rec["hours"] or not re.fullmatch("[0-9a-f]{64}",rec["sha256"]):
+            continue
+        ref.update(hours=rec["hours"],state="符合" if actual==sorted(rec["hours"]) else "工時不符",
+                   signedPage=rec["page"],excerpt=f"簽准文第 {rec['page']} 頁核准工時 " + "、".join(rec["hours"]))
+
+
+def travel_review(db,month,result,edit=None):
+    if not result:
+        if edit is not None:
+            abort(409)
+        return
+    for i,p in enumerate(result["people"]):
+        p["travel"] = {}
+        for day in p.get("notices",{}):
+            status = travel_status(p,int(day),int(month[-2:]))
+            if not status:
+                continue
+            if status=="manual":
+                evidence = [p[k].get(day) for k in ("details","public_leave","notices")]
+                evidence.extend([p["top"][int(day)-1],p["lower"][int(day)-1],p["notices"].get(str(int(day)+1))])
+                token = hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
+                key = (month,p["number"],p["name"],int(day))
+                saved = db.execute("SELECT digest FROM travel_review WHERE month=? AND number=? AND name=? AND day=?",key).fetchone()
+                confirmed = bool(saved and saved[0]==token)
+                if edit is not None and edit.get("index")==i and edit.get("day")==int(day):
+                    if (type(edit["index"])!=int or type(edit["day"])!=int or type(edit.get("confirm"))!=bool
+                            or edit["confirm"]==confirmed or not p["number"]):
+                        abort(409)
+                    db.execute("INSERT OR REPLACE INTO travel_review VALUES(?,?,?,?,?)",(*key,token if not confirmed else ""))
+                    return
+                if confirmed:
+                    status = "confirmed"
+            p["travel"][day]=status
+    if edit is not None:
+        abort(409)
 
 
 def safe_result(row):

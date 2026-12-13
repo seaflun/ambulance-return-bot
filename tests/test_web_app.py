@@ -3697,6 +3697,37 @@ process.stdout.write(JSON.stringify(states));
                 self.assertTrue(marker.exists())
             db.close()
 
+    def test_travel_and_approved_hours(self):
+        from ambulance_bot.overtime_web import travel_status, signed_hours
+        ref=dict(state="路程待確認",source="x",month="115-11",tab=27,row=11,title="複訓",
+                 excerpt="自12月13日18時起至19日8時止核予公假")
+        p=dict(top=[""]*12+["休14","公4"],lower=[""]*12+["公14","公"],
+               public_leave={"13":["18-翌日 08"]},details={"13":[["休息","18–08","14",""]]},
+               notices={"13":[ref],"14":[dict(ref,state="符合")]})
+        self.assertEqual(travel_status(p,13,12),"auto")
+        p["details"]["13"][0][1]="17–07"
+        self.assertEqual(travel_status(p,13,12),"mismatch")
+        p["top"][12]="○"
+        p["details"]["13"]=[["輪休","08–20","8",""]]
+        p["public_leave"]["13"]=["翌日 06-08"]
+        p["lower"][12]="公2"
+        ref["excerpt"]="公假期間為每日上午6時至下午7時"
+        self.assertEqual(travel_status(p,13,12),"auto")
+        ref["excerpt"]=""
+        self.assertEqual(travel_status(p,13,12),"manual")
+        p["top"][12]="○休0"
+        self.assertEqual(travel_status(p,13,12),"mismatch")
+        ref["state"]="工時待確認"
+        item=dict(source="x",month="115-11",tab=27,row=11,title="複訓",date="115-12-13",
+                  hours=["09-12","13-17"],sha256="a"*64,page=3)
+        p["details"]["13"]=[["公假","09–12","3","複訓"],["公假","13–17","4","複訓"]]
+        signed_hours(p,"115-12",[item])
+        self.assertEqual(ref["state"],"符合")
+        ref["state"]="工時待確認"
+        p["details"]["13"].pop()
+        signed_hours(p,"115-12",[item])
+        self.assertEqual(ref["state"],"工時不符")
+
     def test_overtime_idle_renewal(self):
         from unittest.mock import patch
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
