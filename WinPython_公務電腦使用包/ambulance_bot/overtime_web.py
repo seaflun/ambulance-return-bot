@@ -415,15 +415,33 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             pass
         return {}
 
+    idle_seconds = 3600
+
+    def session_info(row):
+        if row and row["secret"] and row["digest"]:
+            try:
+                serializer = URLSafeTimedSerializer(row["secret"], salt="ot")
+                value, issued = serializer.loads(
+                    request.cookies.get("ot_session", ""), max_age=idle_seconds, return_timestamp=True)
+                # Preserve the original deadline for cookies issued before idle renewal.
+                ttl = idle_seconds if isinstance(value,list) and value and value[0]=="idle" else 1800
+                remaining = ttl + int(issued.timestamp()) - serializer.make_signer().get_timestamp()
+                if (isinstance(value,list) and len(value)==2 and value[0] in ("authorized","idle")
+                        and isinstance(value[1],str) and value[1] and remaining>0):
+                    return value[1], remaining
+            except BadData:
+                pass
+        return None, 0
+
     def permitted(row):
-        if not row or not row['secret'] or not row['digest']:
-            return False
-        try:
-            value = URLSafeTimedSerializer(row["secret"], salt="ot").loads(
-                request.cookies.get("ot_session", ""), max_age=1800)
-            return isinstance(value,list) and len(value)==2 and value[0]=="authorized"
-        except BadData:
-            return False
+        return bool(session_info(row)[0])
+
+    def signed_session(secret, nonce):
+        resp = response(unlocked=True, remaining=idle_seconds)
+        resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps(["idle",nonce]),
+                        max_age=idle_seconds, secure=request.is_secure, httponly=True,
+                        samesite="Strict", path="/admin/overtime")
+        return resp
 
     def response(**values):
         data = jsonify(ok=True, **values)
@@ -459,11 +477,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         now = int(time.time())
         with transaction() as db:
             row = db.execute("SELECT * FROM access WHERE id=1").fetchone()
+            nonce, remaining = session_info(row)
             if action == "status":
-                return response(configured=bool(row and row["digest"]), unlocked=permitted(row))
+                return response(configured=bool(row and row["digest"]), unlocked=bool(nonce), remaining=remaining)
+            if action == "renew":
+                if not nonce:
+                    abort(403)
+                return signed_session(row["secret"], nonce)
             if action == "lock":
-                if permitted(row):
-                    owner = hmac.digest(row["secret"].encode(), request.cookies["ot_session"].encode(), "sha256")
+                if nonce:
+                    owner = hmac.digest(row["secret"].encode(), nonce.encode(), "sha256")
                     db.execute("UPDATE team SET owner=NULL WHERE owner=?", (owner,))
                 resp = response()
                 resp.delete_cookie("ot_session", path="/admin/overtime")
@@ -495,11 +518,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             else:
                 secret = row["secret"]
                 db.execute("UPDATE access SET failures=0,retry=0")
-            resp = response(unlocked=True)
-            resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps(["authorized",secrets.token_hex(16)]),
-                            max_age=1800, secure=request.is_secure, httponly=True,
-                            samesite="Strict", path="/admin/overtime")
-            return resp
+            return signed_session(secret, secrets.token_hex(16))
 
     def expire(db, now):
         db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
@@ -521,9 +540,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         now = int(time.time())
         with transaction() as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
-            if not permitted(auth):
+            nonce, _ = session_info(auth)
+            if not nonce:
                 abort(403)
-            owner = hmac.digest(auth["secret"].encode(), request.cookies["ot_session"].encode(), "sha256")
+            owner = hmac.digest(auth["secret"].encode(), nonce.encode(), "sha256")
             row = team_row(db, now)
             selection = db.execute("SELECT * FROM team_selection WHERE id=1 AND job=?", (row["job"],)).fetchone() if row else None
             action = payload.get("action")

@@ -182,7 +182,7 @@ async function api(path, payload) {
   const r = await fetch("/admin/overtime/"+path, {method:"POST",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1"},body:JSON.stringify(payload)});
   if (!r.ok) {
-    if ((path==="month"||path==="team") && r.status===403) gate(false);
+    if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
     if(r.status===422)throw new Error("勤務表月份、天數或名冊格式不符。");
     throw new Error(code[r.status] || "無法連線至超勤服務，請稍後再試。");
   }
@@ -429,7 +429,8 @@ function gate(initial) {
   showTeamLive(null);
   version++;
   clearTimeout(timer);
-  clearTimeout(expiry);
+  clearTimeout(expiry);clearTimeout(renewTimer);idleGeneration++;
+  $("idleWarning").close();
   clearTimeout(officerTimer);rosterVersion++;exportText="";
   assigned="";$("dailyState").textContent="";
   $("leader").replaceChildren();delete $("leader").dataset.names;
@@ -453,13 +454,69 @@ function gate(initial) {
   $("switch").textContent=setup?"返回解鎖":"重設承辦密碼";
   $(setup?"admin":"password").focus();
 }
+let renewTimer, renewing, idleGeneration=0, lastRenewal=0, deadline=0;
+function armIdle(seconds){
+  clearTimeout(expiry);
+  deadline=Date.now()+seconds*1000;
+  if(seconds<=0)return gate(false);
+  if(seconds<=300){
+    if(!$("idleWarning").open)$("idleWarning").showModal();
+    expiry=setTimeout(()=>gate(false),seconds*1000);
+  }else{
+    $("idleWarning").close();
+    $("idleError").hidden=true;
+    expiry=setTimeout(checkIdle,(seconds-300)*1000);
+  }
+}
+async function checkIdle(){
+  const generation=idleGeneration;
+  armIdle(Math.min(300,(deadline-Date.now())/1000));
+  if(generation!==idleGeneration)return;
+  const warningDeadline=deadline;
+  try{
+    const status=await api("access",{action:"status"});
+    if(generation===idleGeneration && deadline===warningDeadline && !renewing)
+      armIdle(status.remaining||0);
+  }catch{
+    // Keep the original lock timer when the status check is offline.
+  }
+}
+function renewIdle(){
+  clearTimeout(renewTimer);
+  if(renewing||$("workspace").hidden)return;
+  if(Date.now()>=deadline)return gate(false);
+  const generation=idleGeneration;
+  $("stay").disabled=true;
+  renewing=api("access",{action:"renew"}).then(r=>{
+    if(generation!==idleGeneration)return;
+    lastRenewal=Date.now();
+    armIdle(r.remaining);
+  }).catch(()=>{
+    $("idleError").textContent="無法延長登入，請確認網路後再試。";
+    $("idleError").hidden=false;
+  }).finally(()=>{renewing=null;$("stay").disabled=false;});
+}
+function activeInput(e){
+  if(!e.isTrusted||$("workspace").hidden||$("idleWarning").open||e.target.closest?.("#logout"))return;
+  clearTimeout(renewTimer);
+  const wait=lastRenewal+30000-Date.now();
+  if(wait<=0)renewIdle();
+  else renewTimer=setTimeout(renewIdle,wait);
+}
+for(const event of ["pointerdown","keydown","wheel","touchstart","input","click"])
+  document.addEventListener(event,activeInput,{capture:true,passive:true});
+$("idleWarning").oncancel=e=>e.preventDefault();
+$("stay").onclick=renewIdle;
+$("idleLogout").onclick=lock;
 async function lock(){
   gate(false);
-  try {await api("access",{action:"lock"});} catch(e){error(e.message);}
+  $("unlock").disabled=true;
+  try {await renewing;await api("access",{action:"lock"});} catch(e){error(e.message);}
+  finally{$("unlock").disabled=false;}
 }
-function enter(){
+function enter(remaining){
   $("gate").reset(); $("gate").hidden=true; $("workspace").hidden=false; $("logout").hidden=false;
-  clearTimeout(expiry); expiry=setTimeout(lock,1800000);
+  armIdle(remaining||0);
   openMonth();officers();
 }
 $("logout").onclick=lock;
@@ -469,8 +526,8 @@ $("gate").onsubmit=async e=>{
   if (setup && $("password").value!==$("confirm").value) return error("兩次新密碼不同。");
   $("unlock").disabled=true;
   try {
-    await api("access",{action:setup?"setup":"login",password:$("password").value,admin:$("admin").value});
-    configured=true;enter();
+    const session=await api("access",{action:setup?"setup":"login",password:$("password").value,admin:$("admin").value});
+    configured=true;enter(session.remaining);
   }catch(e){error(e.message);}
   finally{$("unlock").disabled=false;}
 };
@@ -1069,4 +1126,4 @@ $("changes").onsubmit=e=>{
 };
 window.addEventListener("pagehide",()=>gate(false));
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
-api("access",{action:"status"}).then(r=>{configured=r.configured;if(r.unlocked)enter();else gate(!configured);}).catch(e=>error(e.message));
+api("access",{action:"status"}).then(r=>{configured=r.configured;if(r.unlocked)enter(r.remaining);else gate(!configured);}).catch(e=>error(e.message));

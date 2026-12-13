@@ -205,6 +205,7 @@ function auditRow(p,rule,month,through,plan={}){
   }
   for(const warning of p.warnings){
     if(warning.startsWith("沿用上次本人單"))continue;
+    if(/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);
     when(dated?+dated[1]:0,"來源待核");

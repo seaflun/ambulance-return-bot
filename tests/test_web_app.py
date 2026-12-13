@@ -3697,6 +3697,27 @@ process.stdout.write(JSON.stringify(states));
                 self.assertTrue(marker.exists())
             db.close()
 
+    def test_overtime_idle_renewal(self):
+        from unittest.mock import patch
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
+        def access(action, **values):
+            return self.client.post("/admin/overtime/access", headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,**values))
+        with patch("time.time",return_value=1800000000) as clock:
+            self.assertEqual(access("renew").status_code,403)
+            signed = access("setup",password="synthetic-test",admin="admin-test")
+            self.assertIn("Max-Age=3600",signed.headers["Set-Cookie"])
+            clock.return_value += 3300
+            status = access("status")
+            self.assertNotIn("Set-Cookie",status.headers)
+            self.assertEqual(status.json["remaining"],300)
+            self.assertEqual(access("renew").json["remaining"],3600)
+            clock.return_value += 3599
+            self.assertEqual(access("status").json["remaining"],1)
+            clock.return_value += 1
+            self.assertFalse(access("status").json["unlocked"])
+            self.assertEqual(access("renew").status_code,403)
+
     def test_overtime_independent_worker(self):
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
@@ -3829,8 +3850,10 @@ process.stdout.write(JSON.stringify(states));
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
         os.environ["CREDENTIAL_SYNC_TOKEN"]="gui-test"
         browser={"X-Sinpo-Overtime":"1"}
-        self.client.post("/admin/overtime/access",headers=browser,
-                        json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        import time
+        with mock.patch("time.time",return_value=time.time()-2):
+            self.client.post("/admin/overtime/access",headers=browser,
+                             json=dict(action="setup",password="synthetic-test",admin="admin-test"))
         def team(action,**kw):
             return self.client.post("/admin/overtime/team",headers=browser,
                 json=dict(action=action,month="115-12",mode="rest",leader="甲",book="sample",**kw))
@@ -3850,6 +3873,8 @@ process.stdout.write(JSON.stringify(states));
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                 db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
             job=team("preview").json["job"]
+            renewed=self.client.post("/admin/overtime/access",headers=browser,json=dict(action="renew"))
+            self.assertEqual(renewed.status_code,200)
             choices=team("read").json["choices"]
             self.assertEqual(len(choices),2)
             token=next(k for k,v in choices.items() if "1 日" in v)

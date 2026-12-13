@@ -14,6 +14,12 @@ test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(r.state,"error");assert.equal(r.gap,0);
   assert.equal(run({top:["⊙休4","休2","⊙"]}).hours,2);
 });
+test("approved public leave timing is informational, other source warnings remain actionable",()=>{
+  const info="公假核准區間 12/14 08:00～12/18 19:00（依差勤每日時數核對分段）";
+  assert.equal(run({warnings:[info]}).state,"done");
+  assert.equal(run({warnings:[info],notes:{3:"無 Excel 原排"}},2).state,"future");
+  assert.deepEqual(run({warnings:[info,"公假時段待核"]}).issues,["來源待核"]);
+});
 test("future dates are not overdue, due gaps still matter",()=>{
   const x={top:["⊙","休2","⊙停1"],pending:[3],warnings:["本人補查未見核准列 3 日"]};
   assert.equal(run(x,2).state,"future");
