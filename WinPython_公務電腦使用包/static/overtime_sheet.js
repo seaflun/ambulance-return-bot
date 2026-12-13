@@ -10,8 +10,61 @@ function repaymentDays(p,day,hours,extra,plan){
   for(const [from,to,h] of p.moves){
     if(from!==day)spare[to]=(spare[to]||0)-h;
   }
-  return Object.keys(spare).map(Number).filter(d=>d>day&&spare[d]>=hours&&plan?.[d]!=="公假"&&
-    (!extra||Object.keys(spare).some(k=>plan?.[k]!=="公假"&&spare[k]-(+k===d?hours:0)>=extra)));
+  const eligible=Object.keys(spare).map(Number).filter(d=>plan?.[d]!=="公假");
+  if(eligible.reduce((sum,d)=>sum+spare[d],0)-hours<extra)return [];
+  return eligible.filter(d=>d>day&&spare[d]>=hours);
+}
+
+function moveError(p,moves,extra,plan){
+  const left={...p.gaps}, spare={...p.capacity};
+  for(const day of Object.keys(spare))if(plan?.[day]==="公假")delete spare[day];
+  for(const [from,to,h,why] of moves){
+    if(!why)return "請填寫每筆遞補的原因。";
+    if(from>=to)return "補回日須晚於原日。";
+    if(plan?.[from]==="公假"||!(left[from]>=h))return from+" 日剩餘缺額不足，請核對原日。";
+    if(!(spare[to]>=h))return to+" 日可再補 "+Math.max(0,spare[to]||0)+" 小時，請調整分配。";
+    left[from]-=h;spare[to]-=h;
+  }
+  if(moves.length&&Object.values(spare).reduce((n,h)=>n+h,0)<extra)return "須保留本月加休 "+extra+" 小時。";
+  return "";
+}
+
+function suggestedMoves(p,extra,plan,reasons={}){
+  const spare={...p.capacity}, left={...p.gaps}, result=[], reserved=new Set();
+  for(const d of Object.keys(spare))if(plan?.[d]==="公假")delete spare[d];
+  for(const [day,to,h] of p.moves){
+    reserved.add(day);
+    spare[to]=(spare[to]||0)-h;
+  }
+  let available=Object.values(spare).reduce((a,b)=>a+b,0)-extra;
+  function take(day,to,h,why){
+    if(!h||day>=to||plan?.[day]==="公假"||!(left[day]>=h&&spare[to]>=h&&available>=h))return;
+    result.push([day,to,h,why]);
+    spare[to]-=h;left[day]-=h;available-=h;
+  }
+  const manual=new Set(reserved);
+  for(const [day,h,why,to] of p.rest_sheet||[]){
+    reserved.add(day);
+    if(!manual.has(day)&&to)take(day,to,h,reasons[day]||why);
+  }
+  for(const d of Object.keys(spare)){
+    const hold=Math.min(extra,Math.max(0,spare[d]));
+    spare[d]-=hold;extra-=hold;
+  }
+  for(const day of Object.keys(left).map(Number)){
+    if(reserved.has(day))continue;
+    for(const to of Object.keys(spare).map(Number)){
+      if(spare[to]>0)take(day,to,Math.min(left[day],spare[to]),reasons[day]||"");
+    }
+  }
+  return result;
+}
+
+function hourlyDay(p,d){
+  return /^\s*[補△請]\d+\s*休[1-9]\d*\s*$/.test(p.top[d-1]);
+}
+function verifiedDeparture(p,d){
+  return hourlyDay(p,d)&&!!p.hourly_leave?.[d]?.length&&!!p.duty_slots?.[d]?.length&&!p.notes[d];
 }
 
 function monthlyEvents(p,month){
@@ -111,12 +164,13 @@ function auditRow(p,rule,month,through,plan={}){
       return;
     }
     hours+=Array.from(cell.matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((a,b)=>a+b,0);
+    if(hourlyDay(p,day)&&!verifiedDeparture(p,day))when(day,p.notes[day]||"小時假核准時段待核");
     const moved=invalid?0:p.moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
     if(missing){
       if(day>through)later.add("休息時數");
       else gap+=missing;
-    }else if(plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
+    }else if(!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
       else if(!cell.trim()&&!p.lower[i].trim())issues.add("基準表空白");
       else if(!p.notes[day].includes("無 Excel")||Object.keys(p.plan).length){
@@ -130,7 +184,7 @@ function auditRow(p,rule,month,through,plan={}){
   const monthIssue=monthly!==rule.monthly;
   if(monthIssue)(open&&monthly<rule.monthly?later:issues).add("月輪休 "+monthly+"/"+rule.monthly);
   if(expected===null)issues.add("上班日待核");
-  else if(hours<expected||p.summary.includes("固定加休待核")){
+  else if(hours<expected){
     restIssue=true;
     if(!gap)(open?later:issues).add(hours<expected?"月休息缺 "+(expected-hours)+"h":"加休待核");
   }
@@ -194,4 +248,4 @@ function restGroups(choices, by, person="", day=""){
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups,delayText,repaymentDays};
+if(typeof module!=="undefined")module.exports={auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

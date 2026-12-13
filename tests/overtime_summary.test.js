@@ -88,7 +88,35 @@ test("rest delays use available later dates and reserve fixed extra",()=>{
   assert.equal(delayText("12",6,"火警出勤"),"12/06休息時間因火警出勤延誤。");
   assert.equal(delayText("12",6,"救護出勤",8),"12/06休息時間因救護出勤延誤，補於12/08");
   const person={capacity:{5:1,7:2,8:1,9:1},moves:[[3,9,1,"勤務"]]};
-  assert.deepEqual(repaymentDays(person,6,1,2,{}),[8]);
-  assert.deepEqual(repaymentDays(person,6,1,2,{8:"公假"}),[]);
-  assert.deepEqual(repaymentDays(person,6,2,2,{}),[]);
+  assert.deepEqual(repaymentDays(person,6,1,2,{}),[7,8]);
+  assert.deepEqual(repaymentDays(person,6,1,2,{8:"公假"}),[7]);
+  assert.deepEqual(repaymentDays(person,6,2,2,{}),[7]);
+});
+
+test("annual rest credits, split payments and sheet precedence",()=>{
+  const {suggestedMoves,verifiedDeparture}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const p={moves:[],capacity:{2:2,3:2},gaps:{1:4}};
+  assert.deepEqual(suggestedMoves(p,0,{}),[[1,2,2,""],[1,3,2,""]]);
+  assert.deepEqual(suggestedMoves(p,2,{}),[[1,3,2,""]]);
+  p.rest_sheet=[[1,2,"火警",2]];
+  assert.deepEqual(suggestedMoves(p,2,{}),[[1,2,2,"火警"]]);
+  p.moves=[[1,3,2,"救護"]];
+  assert.deepEqual(suggestedMoves(p,2,{}),[]);
+  const day={top:["補8 休12"],notes:{},duty_slots:{1:[8,9,10,11]}};
+  assert.equal(verifiedDeparture(day,1),false);
+  day.hourly_leave={1:["12-20"]};
+  assert.equal(verifiedDeparture(day,1),true);
+});
+
+test("multiple missed days share one officer credit without double counting",()=>{
+  const {suggestedMoves,moveError}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const p={moves:[],capacity:{4:4},gaps:{1:2,2:2,3:1}};
+  const rows=[[1,4,2,"火警"],[2,4,2,"救護"]];
+  assert.deepEqual(suggestedMoves(p,0,{}, {1:"火警",2:"救護"}),rows);
+  assert.equal(moveError(p,rows,0,{}),"");
+  assert.match(moveError(p,[...rows,[3,4,1,"火警"]],0,{}),/4 日可再補 0/);
+  p.rest_sheet=[[1,2,"火警",4],[2,2,"救護",4]];
+  assert.deepEqual(suggestedMoves(p,0,{}),rows);
+  p.moves=[rows[0]];
+  assert.deepEqual(suggestedMoves(p,0,{}),[rows[1]]);
 });

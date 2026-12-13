@@ -895,6 +895,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            (row["month"],row["job"],now,now,"claimed"))
                 command = json.loads(row["command"])
                 command.setdefault("rule", annual_rule(db, row["month"]))
+                if command["action"]=="query" and not command.get("teamDays"):
+                    source = storage() / "overtime" / "rest_sheet.txt"
+                    if source.is_file():
+                        key = source.read_text("utf-8-sig").strip()
+                        if re.fullmatch(r"[\w-]{20,128}",key):
+                            command["restSheet"] = key
                 return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                                           previous=safe_result(row)))
             job, lease = data.get("job"), data.get("lease")
@@ -1044,9 +1050,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if command["action"]=="duty" and any(w.startswith("統計查詢未確認") for w in after["warnings"]):
                         info = f"{after['number']} 番 · 勤務明細已更新，停休統計待核對"
                     elif command["action"]=="verify" and not after["stats"] and not any(
-                            "停" in a+b or "公" in b for a,b in zip(after["top"],after["lower"])):
-                        info = f"{after['number']} 番 · 基準表無公假或停休，未登入差勤系統"
-                    elif command["action"]=="verify" and any(w.startswith(("本人補查","公假時段待核")) for w in after["warnings"]):
+                            "停" in a+b or "公" in b or re.search(r"[補△請]\s*\d",a+b) for a,b in zip(after["top"],after["lower"])):
+                        info = f"{after['number']} 番 · 基準表無公假、小時假或停休，未登入差勤系統"
+                    elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
                         info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
 
                 if command.get("teamDays"):
@@ -1087,6 +1093,10 @@ def missed_rest(person, day):
     rows = details.get(str(day), [])
     if not isinstance(rows, list) or any(not isinstance(r, list) or len(r)<3 for r in rows):
         return False
+    gaps = person.get("gaps")
+    shortage = isinstance(gaps,dict) and gaps.get(str(day),0)
+    if shortage and re.fullmatch(r"休[23]",person["top"][day-1].strip()):
+        return True
     rests = [r for r in rows if r[0]=="休息"]
     if not rests:
         return bool(re.fullmatch(r"\s*休\s*1\s*", str(person["top"][day-1]))
@@ -1195,16 +1205,24 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
-    return all(isinstance(p,dict) and (set(p) - {"public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
                        for k in ("duty_hours","overtime_hours"))
                and valid_notices(p.get("notices",{}),days)
-               and isinstance(p.get("public_leave",{}),dict)
+               and isinstance(p.get("duty_slots",{}),dict)
+               and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)
+                       and all(type(h)==int and 8<=h<32 for h in slots)
+                       for d,slots in p.get("duty_slots",{}).items())
+               and isinstance(p.get("rest_sheet",[]),list)
+               and all(isinstance(r,list) and len(r)==4 and all(type(r[i])==int for i in (0,1,3))
+                       and 1<=r[0]<=days and 1<=r[1]<=24 and isinstance(r[2],str) and len(r[2])<=40
+                       and (not r[3] or r[0]<r[3]<=days) for r in p.get("rest_sheet",[]))
+               and all(isinstance(p.get(key,{}),dict)
                and all(str(day) in {str(i) for i in range(1,days+1)} and isinstance(periods,list)
                        and 1 <= len(periods) <= 24 and all(isinstance(t,str) and re.fullmatch(
                            r"(?:翌日 )?(?:[01]\d|2[0-3])(?::[0-5]\d)?-(?:翌日 )?(?:[01]\d|2[0-4])(?::[0-5]\d)?",t)
-                           for t in periods) for day,periods in p.get("public_leave",{}).items())
+                           for t in periods) for day,periods in p.get(key,{}).items()) for key in ("hourly_leave","public_leave"))
                and all(isinstance(p[field],list) and len(p[field])==n
                        for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)

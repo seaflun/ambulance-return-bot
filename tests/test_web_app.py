@@ -4110,6 +4110,11 @@ process.stdout.write(JSON.stringify(states));
         person["details"] = {"6":[["休息","08–08","0",""]],"7":[["休息","08–10","2",""]]}
         from ambulance_bot.overtime_web import valid_result
         self.assertTrue(valid_result(stored,"115-11"))
+        person["hourly_leave"]={"3":["12-17","17-20"]}
+        person["duty_slots"]={"3":[8,9,10,11]}
+        person["rest_sheet"]=[[1,4,"救護",3]]
+        self.assertTrue(valid_result(dict(stored,people=[person]),"115-11"))
+        self.assertFalse(valid_result(dict(stored,people=[dict(person,hourly_leave={"3":["不詳"]})]),"115-11"))
         person["public_leave"]={"1":["08-18"],"2":["18-翌日 08"]}
         self.assertTrue(valid_result(stored,"115-11"))
         self.assertFalse(valid_result(dict(stored,people=[dict(person,public_leave={"31":["08-18"]})]),"115-11"))
