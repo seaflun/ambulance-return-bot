@@ -1,0 +1,37 @@
+"use strict";
+const test=require("node:test"), assert=require("node:assert/strict");
+const {auditRow,notesText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+const rule={monthly:2,member:2,officer:2,extra:0};
+const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
+  stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
+const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("complete, incomplete evidence and rotation error take precedence",()=>{
+  assert.equal(run().state,"done");
+  assert.equal(run({workdays:null}).state,"review");
+  assert.equal(run({reports:["","","統計與本人用途不符"]}).state,"error");
+  assert.deepEqual(run({notes:{2:"原排4，實登2"}}).differences,["2 日 原排4，實登2"]);
+  const r=run({top:["○休0停2","休2","⊙"],gaps:{1:2},pending:[1]});
+  assert.equal(r.state,"error");assert.equal(r.gap,0);
+  assert.equal(run({top:["⊙休4","休2","⊙"]}).hours,2);
+});
+test("future dates are not overdue, due gaps still matter",()=>{
+  const x={top:["⊙","休2","⊙停1"],pending:[3],warnings:["本人補查未見核准列 3 日"]};
+  assert.equal(run(x,2).state,"future");
+  assert.equal(run(x,3).state,"review");
+  assert.equal(run({top:["⊙","休0","⊙"],gaps:{2:2}},2).gap,2);
+  assert.equal(run({top:["○","休2","⊙"]},2).state,"future");
+  assert.equal(run({top:["○","休2","⊙"]}).state,"review");
+});
+test("two stops, approved uses and public leave only",()=>{
+  const r=run({top:["⊙停1","休2","⊙停1"],details:{2:[["婚假","08–10","2","婚假"],["公假","10–12","2","受訓"]]},
+    approvals:{1:[[1,"補休","08–09","火警"]],3:[[1,"超勤加班費","08–09","緊急救護"]]}});
+  assert.deepEqual(r.stops.map(s=>s.reason),["火警出勤","救護出勤"]);
+  assert.deepEqual(r.stops.map(s=>s.use),["補休1小時","超勤加班費1小時"]);
+  assert.equal(r.state,"done");
+  assert.match(notesText([r]),/受訓/);assert.doesNotMatch(notesText([r]),/婚假/);
+  assert.equal(run({details:{1:[["公假","08–10","2",""]]}}).state,"review");
+});
+test("moved rest and no spreadsheet formula injection",()=>{
+  const r=run({moves:[[1,2,2,"火警"]],name:"=test"});
+  assert.match(notesText([r]),/補於12\/02/);assert.ok(notesText([r]).startsWith("'="));
+});
