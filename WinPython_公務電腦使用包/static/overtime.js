@@ -217,7 +217,7 @@ for(let y=today.getFullYear()-1911+1;y>=100;y--) $("year").add(new Option(y+" �
 for(let m=1;m<=12;m++) $("month").add(new Option(m+" 月",String(m).padStart(2,"0"),false,m===today.getMonth()+1));
 $("year").onchange=$("month").onchange=openMonth;
 function openMonth(){
-  current={};selected=0;filter="all";$("search").value="";$("editor").close();error();
+  current={};selected=0;filter="all";tab="1";$("search").value="";$("editor").close();error();
   $("results").hidden=$("empty").hidden=true;$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
   reload();
@@ -281,13 +281,13 @@ function list(){
   $("list").replaceChildren(...items.map(({p,i})=>{
     const btn=el("button",p.name+(p.number?"（"+p.number+" 番）":""));
     const tag=el("span",p.pending.length?"待查 "+p.pending.length:outstanding(p)>0?"待補 "+outstanding(p)+"h":p.warnings.length?"待核":"");
-    btn.append(tag);btn.setAttribute("aria-pressed",String(i===selected));
-    btn.onclick=()=>{selected=i;list();$("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});};
+    btn.append(tag);btn.setAttribute("aria-pressed",String(tab==="daily"&&i===selected));
+    btn.onclick=()=>{selected=i;tab="daily";showPage();$("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});};
     return btn;
   }));
   $("detail").hidden=!items.length;
   if(!items.length)$("list").append(el("p","沒有符合的人員"));
-  else render();
+  else if(tab==="daily")render();
 }
 $("search").oninput=list;
 $("filters").onclick=e=>{if(e.target.dataset.filter){filter=e.target.dataset.filter;list();}};
@@ -296,8 +296,8 @@ function showPage(){
   mark("tabs","page",tab);
   $("persons").hidden=tab!=="daily";
   $("report").hidden=tab==="daily";
-  if(tab==="daily")list();
-  else teamReport();
+  list();
+  if(tab!=="daily")teamReport();
 }
 function teamReport(){
     const group=data().people;

@@ -114,3 +114,12 @@ summary{cursor:pointer}
 #preview.stopLines td,#days td{white-space:pre-line;vertical-align:top}
 #preview.stopLines td[rowspan]{font-weight:600}
 #preview.stopLines tr:not(:has(td[rowspan])) td{border-top:1px solid #8895a62b}
+
+.workspacePane{min-width:0;padding:16px 22px 20px}
+.workspacePane #tabs{margin-top:0}
+.workspacePane article{padding:0}
+.workspacePane #report{margin:0}
+.split aside h2{margin:6px 0 15px}
+.split aside{background:var(--bg)}
+.split #list button:not([aria-pressed=true]){background:transparent}
+.split #list button:hover{background:var(--tint)}
