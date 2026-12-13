@@ -825,10 +825,13 @@ function teamReport(group){
   };
   for(const r of group){
     if(notes){
-      r.events.forEach(([,bodyText,date],i)=>{
+      const rows=noteRows(r);
+      rows.forEach(([,bodyText,date],i)=>{
         const row=el("tr");
-        if(!i)append(row,personLink(r),r.events.length);
-        append(row,date);append(row,bodyText);
+        if(!i)append(row,personLink(r),rows.length);
+        if(date)append(row,date);
+        append(row,bodyText);
+        if(!date)row.lastElementChild.colSpan=2;
         body.append(row);
       });
       continue;
@@ -879,9 +882,9 @@ function teamReport(group){
   }
   $("preview").classList.toggle("notesTable",notes);
   $("preview").replaceChildren(head,body);
-  $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+(notes?group.filter(r=>r.events.length).length:group.length)+" 人";
-  $("destination").textContent=!group.length?"沒有符合的人員":!body.children.length?"沒有符合的備註":
-    notes?"只列公假、停休及休息遞補":"月輪休與休息為已登 / 應登，服勤與超勤為實際 / 每月上限（小時）。";
+  $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+group.length+" 人";
+  $("destination").textContent=!group.length?"沒有符合的人員":
+    notes?"公假、停休及休息遞補，沒有項目時顯示「無」":"月輪休與休息為已登 / 應登，服勤與超勤為實際 / 每月上限（小時）。";
   $("sheetWarning").hidden=!notes||!group.some(r=>r.events.some(([,s])=>/待核|待補/.test(s)));
   $("sheetWarning").textContent="部分備註仍有待核或待補資料，請先核對。";
   exportText=notes?notesText(group):"";

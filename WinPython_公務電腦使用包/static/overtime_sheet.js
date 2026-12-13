@@ -297,13 +297,16 @@ function auditRow(p,rule,month,through,plan={}){
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 
+function noteRows(r){
+  return r.events.length?r.events:[[null,"無",""]];
+}
 function notesText(group){
   function safe(v){
     v=String(v);
     if(/^\s*[=+\-@]/.test(v))v="'"+v;
     return /["\n\t\r]/.test(v)?'"'+v.replaceAll('"','""')+'"':v;
   }
-  return group.filter(r=>r.events.length).map(r=>r.events.map(([,body,date],i)=>
+  return group.map(r=>noteRows(r).map(([,body,date],i)=>
     [i?"":r.p.name,date,body].map(safe).join("\t")).join("\n")).join("\n\n");
 }
 

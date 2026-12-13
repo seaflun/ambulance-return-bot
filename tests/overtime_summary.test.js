@@ -24,6 +24,13 @@ test("combined leave labels stay with their own approved intervals",()=>{
   assert.equal(show("補8",["12-17","17-20"]),"補8 (12-17、17-20)");
   assert.match(show("補9\n補3",["08-17"]),/待核/);
 });
+test("notes keep people without events in filtered order and preserve the date column",()=>{
+  const empty=run(),other=run({name:"乙",top:["○停2","休2","⊙"],lower:["停2","",""]});
+  assert.equal(notesText([]),"");
+  assert.equal(notesText([empty]),"甲\t\t無");
+  assert.equal(notesText([empty,other]),"甲\t\t無\n\n"+notesText([other]));
+  assert.deepEqual(empty.events,[]);
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
