@@ -4039,11 +4039,22 @@ process.stdout.write(JSON.stringify(states));
             db.execute("INSERT INTO person_checks VALUES ('once','115-11',?,4102444800,'waiting')",
                        (json.dumps([["28","測試"]]),))
         self.assertIsNone(worker("claim",team=True).json["task"])
-        task = worker("claim",completedList=True).json["task"]
+        independent = dict(channel="independent",pid=456,version="2026.12.13.2141",completedList=True,books=True)
+        self.assertIsNone(worker("claim",**independent).json["task"])
+        worker("worker",pid=456,version=independent["version"],state="waiting")
+        self.assertIsNone(worker("claim",**dict(independent,pid=457)).json["task"])
+        self.assertEqual(worker("claim",**independent,team=True).status_code,400)
+        task = worker("claim",**independent).json["task"]
+        self.assertIsNone(worker("claim",**independent).json["task"])
+        self.assertEqual(month("leaders").json["worker"]["state"],"busy")
         self.assertEqual(task["targets"],[["28","測試"]])
         self.assertEqual(task["action"],"missing")
         self.assertEqual(worker("done",job="once",lease=task["lease"],result=stored).status_code,200)
         self.assertIsNone(worker("claim",completedList=True).json["task"])
+        worker("claim",**independent,leaders=["甲"])
+        self.assertEqual(month("query",job="once").status_code,200)
+        self.assertIsNone(worker("claim",**independent).json["task"])
+        self.assertEqual(worker("claim",**independent,leaders=["甲"]).json["task"]["action"],"query")
 
     def test_nas_index_shows_entry_buttons_only(self):
         response = self.client.get("/", headers={"Host": "100.114.126.58:8080"})

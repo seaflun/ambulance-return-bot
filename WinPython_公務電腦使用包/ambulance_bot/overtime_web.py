@@ -510,6 +510,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     worker = dict(version=runner["version"],pid=runner["pid"],pending=bool(runner["restart"]),
                                   state=runner["state"] if runner["updated"]>=now-90 else "offline",
                                   target=worker_release().get("version",""))
+                    if worker["state"]=="waiting":
+                        if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
+                            worker["state"] = "busy"
+                        elif names:
+                            worker["state"] = "idle"
                     blocked = db.execute("SELECT version FROM query_blocked WHERE id=1").fetchone()
                     worker["blocked"] = blocked[0] if blocked else ""
                     fault = db.execute("SELECT * FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
@@ -636,8 +641,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response(restart=restart,release=worker_release())
             if data.get("action") == "claim":
                 channel = data.get("channel","legacy")
-                if channel not in ("desk","query","legacy"):
+                if channel not in ("desk","query","legacy","independent"):
                     abort(400)
+                independent = channel=="independent"
+                if independent:
+                    if data.get("team") or data.get("cleanup") or data.get("directReview"):
+                        abort(400)
+                    runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+                    if (not runner or runner["updated"]<now-90 or runner["restart"]
+                            or runner["state"] not in ("waiting","idle","busy")
+                            or runner["pid"]!=data.get("pid") or runner["version"]!=data.get("version")):
+                        return response(task=None)
                 if channel == "legacy" and db.execute("SELECT 1 FROM query_worker").fetchone():
                     return response(task=None)
                 names = data.get("leaders", [])
@@ -645,7 +659,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         not isinstance(n,str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z·・]{1,20}",n) for n in names)
                         or len(set(names))!=len(names)):
                     abort(400)
-                db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
+                if names or not independent:
+                    db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
                 if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
                     return response(task=None)
                 if team and team["state"] in ("previewing","writing"):
@@ -653,7 +668,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 mounted = BOOK_ROOT.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
                 if mounted and data.get("books") is not True:
                     return response(task=None)
-                if team and team["state"] in ("queued","confirmed") and channel=="query":
+                if team and team["state"] in ("queued","confirmed") and channel in ("query","independent"):
                     return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
                     direct = team["mode"] in ("rest","rotation")
@@ -697,9 +712,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if channel=="desk":
                     return response(task=None)
                 row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
+                if independent and row:
+                    queued = json.loads(row["command"])
+                    if queued["action"]=="query" and queued.get("leader") not in names:
+                        row = None
                 if not row and data.get("completedList") is True:
                     row = claim_person_checks(db, now)
-                if not row and data.get("daily") is True:
+                if not row and data.get("daily") is True and not db.execute(
+                        "SELECT 1 FROM months WHERE state='queued'").fetchone():
                     row = schedule_query(db, now, names)
                 if not row:
                     return response(task=None)
