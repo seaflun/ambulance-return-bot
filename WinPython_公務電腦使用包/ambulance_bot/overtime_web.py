@@ -79,6 +79,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
                        "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -189,15 +190,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(403)
             owner = hmac.digest(auth["secret"].encode(), request.cookies["ot_session"].encode(), "sha256")
             row = team_row(db, now)
+            selection = db.execute("SELECT * FROM team_selection WHERE id=1 AND job=?", (row["job"],)).fetchone() if row else None
             action = payload.get("action")
             if action == "read":
                 if not row:
                     return response(state="empty")
                 return response(**{key:row[key] for key in ("job","state","month","leader","mode","info")},
+                                choices=json.loads(selection["choices"]) if selection and row["state"] == "ready"
+                                and row["owner"] == owner else {},
                                 can_confirm=row["state"] == "ready" and row["owner"] == owner)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
-                    or mode not in ("initial","correct")):
+                    or mode not in ("initial","correct","cleanup")):
                 abort(400)
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
@@ -214,7 +218,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if (not row or row["state"] != "ready" or row["owner"] != owner or
                     any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
                 abort(409)
-            db.execute("UPDATE team SET state='confirmed', updated=?, info='已確認，等待公務機逐人登打'", (now,))
+            if mode == "cleanup":
+                ids = payload.get("selected")
+                if (not selection or not isinstance(ids,list) or not ids or len(ids)>1240 or
+                        not all(isinstance(k,str) for k in ids) or len(ids)!=len(set(ids)) or
+                        not set(ids).issubset(json.loads(selection["choices"]))):
+                    abort(400)
+                db.execute("UPDATE team_selection SET selected=? WHERE job=?", (json.dumps(ids),row["job"]))
+            info = "已確認，等待公務機逐筆核對刪除" if mode == "cleanup" else "已確認，等待公務機逐人登打"
+            db.execute("UPDATE team SET state='confirmed', updated=?, info=?", (now,info))
             return response()
 
     @app.post("/admin/overtime/month")
@@ -326,14 +338,21 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if team and team["state"] in ("previewing","writing"):
                     return response(task=None)
                 if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
-                    if team["leader"] not in names:
+                    cleanup = team["mode"] == "cleanup"
+                    if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
                         return response(task=None)
                     preview = team["state"] == "queued"
+                    extra = {}
+                    if cleanup and not preview:
+                        selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
+                        if not selection or not selection[0]:
+                            abort(409)
+                        extra["selected"] = json.loads(selection[0])
                     lease = secrets.token_hex(24)
                     db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
                                ("previewing" if preview else "writing", lease, now,
-                                "公務機正在預覽" if preview else "公務機正在逐人登打"))
-                    return response(task=dict(action="preview" if preview else "confirm", lease=lease,
+                                "公務機正在預覽" if preview else "公務機正在核對刪除" if cleanup else "公務機正在逐人登打"))
+                    return response(task=dict(action="preview" if preview else "confirm", lease=lease, **extra,
                                               **{k:team[k] for k in ("job","month","leader","mode")}))
                 row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
                 if not row and data.get("daily") is True:
@@ -363,6 +382,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("UPDATE team SET updated=?,info=?", (now,text))
                 elif data["action"] == "team_result":
                     ready = team["state"] == "previewing" and data.get("ready") is True
+                    if ready and team["mode"] == "cleanup":
+                        choices = data.get("choices")
+                        if (not isinstance(choices,dict) or not choices or len(choices)>1240 or any(
+                                not re.fullmatch("[0-9a-f]{32}",k) or not isinstance(label,str)
+                                or not 1 <= len(label) <= 120 or re.search(r"[a-z][1289]\d{8}|tyfd\d+",label,re.I)
+                                for k,label in choices.items())):
+                            abort(400)
+                        db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
+                                   (job,json.dumps(choices,ensure_ascii=False)))
                     db.execute("UPDATE team SET state=?,updated=?,lease='',info=?",
                                ("ready" if ready else "done", now,text))
                 else:

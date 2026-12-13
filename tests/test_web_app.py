@@ -3766,6 +3766,25 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(task["action"],"confirm")
         self.assertEqual(worker("team_result",job=task["job"],lease=task["lease"],text="完成",ready=False).status_code,200)
         self.assertEqual(team("read").json["state"],"done")
+        def cleanup(action, **fields):
+            return client.post(page+"/team", headers=browser,
+                               json=dict(action=action, month="115-11", leader="甲", mode="cleanup", **fields))
+        job = cleanup("preview").json["job"]
+        self.assertIsNone(worker("claim", leaders=["甲"], team=True).json["task"])
+        task = worker("claim", leaders=["甲"], team=True, cleanup=True).json["task"]
+        a,b = "a"*32,"b"*32
+        choices = {a:"甲 1日",b:"乙 3日"}
+        self.assertEqual(worker("team_result",job=job,lease=task["lease"],text="預覽",ready=True,choices=choices).status_code,200)
+        self.assertEqual(team("read").json["choices"],choices)
+        self.assertEqual(stranger.post(page+"/team",headers=browser,json={"action":"read"}).json["choices"],{})
+        for ids in ([], [a,a], [b,"forged"], [False]):
+            self.assertEqual(cleanup("confirm",job=job,selected=ids).status_code,400)
+        self.assertEqual(cleanup("confirm",job=job,selected=[b]).status_code,200)
+        self.assertEqual(cleanup("confirm",job=job,selected=[a]).status_code,409)
+        self.assertIsNone(worker("claim", leaders=["甲"], team=True).json["task"])
+        task = worker("claim", leaders=["甲"], team=True, cleanup=True).json["task"]
+        self.assertEqual(task["selected"],[b])
+        self.assertEqual(worker("team_result",job=job,lease=task["lease"],text="完成").status_code,200)
         self.assertIsNone(worker("claim", leaders=["甲"], team=True).json["task"])
         worker("claim", leaders=["甲","乙"])
         self.assertEqual(month("query",leader="丙").status_code,409)

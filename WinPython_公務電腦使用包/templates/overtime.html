@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='1112') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='1112') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -46,17 +46,20 @@
     <section class="row panel" id="teamCard">
       <div><strong>全隊勤務基準表</strong><div id="teamHint">用上方幹部與年月預覽，確認後才會登打。</div></div>
       <button id="teamOpen">預排與校正</button>
+      <button id="cleanupOpen" class="plain">輪休錯誤修正</button>
     </section>
     <dialog id="teamDialog" aria-labelledby="teamTitle">
       <div class="row"><h2 id="teamTitle">全隊勤務基準表</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
       <label>作業方式<select id="teamMode">
         <option value="initial">月初預排 · Google 輪休基準表</option>
+        <option value="cleanup">輪休錯誤修正 · 刪除誤登休息</option>
         <option value="correct">校正休息 · Excel 勤務表</option>
       </select></label>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
       <pre id="teamOutput" tabindex="0" hidden></pre>
+      <div id="cleanupList" role="group" aria-label="勾選誤登休息"></div>
       <p id="teamError" role="alert"></p>
       <div class="row"><button id="teamPreview">預覽全隊差異</button>
         <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
