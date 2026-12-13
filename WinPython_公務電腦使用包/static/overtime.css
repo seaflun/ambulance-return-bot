@@ -84,7 +84,9 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #preview{min-width:980px;font-size:14px}
 #preview th{white-space:nowrap;z-index:1}
 #preview td{padding-block:13px}
-#preview tr.firstEntry{border-top:1px solid var(--line)}
+#preview:not(.notesTable) th:nth-child(6){width:34%;min-width:320px}
+#preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
+#preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}
 #preview.notesTable{min-width:660px}
 #preview.notesTable th:last-child{width:155px}
 #preview.notesTable th:nth-child(2){width:105px}

@@ -346,7 +346,7 @@ function showPage(){
 function teamReport(group){
   const notes=tab==="0";
   const headings=notes?["姓名","日期","備註","操作"]:
-    ["番號","姓名","月輪休","休息時數","公假","停休日期及時間","停休事由","用途別","查核結果"];
+    ["番號","姓名","月輪休","休息時數","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
   for(const title of headings)tr.append(el("th",title));
   head.append(tr);
@@ -355,39 +355,42 @@ function teamReport(group){
     cell.rowSpan=span;cell.append(value||"—");row.append(cell);
   };
   for(const r of group){
-    const n=notes?r.events.length:Math.max(1,r.stops.length);
-    for(let i=0;i<n;i++){
-      const row=el("tr");
-      if(!i)row.className="firstEntry";
-      if(notes){
-        if(!i)append(row,personLink(r),n);
-        append(row,r.events[i][2]);append(row,r.events[i][1]);
+    if(notes){
+      r.events.forEach(([,bodyText,date],i)=>{
+        const row=el("tr");
+        if(!i)append(row,personLink(r),r.events.length);
+        append(row,date);append(row,bodyText);
         if(!i){
           const btn=el("button","複製個人備註");
           btn.setAttribute("aria-label","複製"+r.p.name+"的備註");
           btn.onclick=()=>copyNotes(notesText([r]),btn);
-          append(row,btn,n);
+          append(row,btn,r.events.length);
         }
-      }else{
-        if(!i){
-          append(row,r.p.number,n);append(row,personLink(r),n);
-          append(row,r.monthly+" / "+r.quota,n);
-          append(row,r.hours+" / "+(r.expected??"待核"),n);
-          append(row,r.leave.join("\n"),n);
-        }
-        const stop=r.stops[i];
-        append(row,stop?.time);append(row,stop?.reason);append(row,stop?.use);
-        if(!i){
-          const status=el("div"),tag=el("strong",states[r.state]);
-          tag.className="badge "+r.state;status.append(tag);
-          const reasons=r.issues.flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
-            .concat(r.later.map(s=>"未到期 · "+s));
-          if(reasons.length)status.append(el("small",reasons.join("\n")));
-          append(row,status,n);
-        }
-      }
-      body.append(row);
+        body.append(row);
+      });
+      continue;
     }
+    const row=el("tr");
+    append(row,r.p.number);append(row,personLink(r));
+    append(row,r.monthly+" / "+r.quota);
+    append(row,r.hours+" / "+(r.expected??"待核"));
+    append(row,r.leave.join("\n"));
+    const stops=el("div");
+    for(const stop of r.stops){
+      const time=stop.time.replace("("," ").replace(/\)$/,"").replace(/(\d)-(?=\d)/g,"$1–");
+      const use=stop.use.replace(/(\d+)小時$/," $1 小時");
+      const line=el("div",[time,stop.reason,use].join("｜"));
+      line.className="stopItem";
+      stops.append(line);
+    }
+    append(row,r.stops.length?stops:"—");
+    const status=el("div"),tag=el("strong",states[r.state]);
+    tag.className="badge "+r.state;status.append(tag);
+    const reasons=r.issues.flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
+      .concat(r.later.map(s=>"未到期 · "+s));
+    if(reasons.length)status.append(el("small",reasons.join("\n")));
+    append(row,status);
+    body.append(row);
   }
   $("preview").classList.toggle("notesTable",notes);
   $("preview").replaceChildren(head,body);
