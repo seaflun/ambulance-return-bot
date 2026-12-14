@@ -4104,6 +4104,14 @@ process.stdout.write(JSON.stringify(states));
             (folder/copy).rename(folder/"changed.xlsm")
             self.assertEqual(worker("book", **ticket).status_code,409)
 
+    def test_overtime_sync_receipt(self):
+        from ambulance_bot.overtime_web import stats_sync_info
+        report=dict(state="submitted",start="1151201",end="1151214")
+        self.assertIn("已送出，未見完成訊息",stats_sync_info(report,"115-12"))
+        report["state"]="confirmed"
+        self.assertIn("1151201～1151214 · 系統已確認完成",stats_sync_info(report,"115-12"))
+        self.assertIn("日期待核對",stats_sync_info(report,"115-11"))
+
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months
         def stamp(day, hour, minute=0):
@@ -4138,6 +4146,7 @@ process.stdout.write(JSON.stringify(states));
             self.assertIsNone(worker(names=("乙",))["task"])
             for month in ("116-01","115-12"):
                 task=worker()["task"]
+                self.assertTrue(task["syncStats"])
                 self.assertEqual((task["month"],task["leader"],task["scheduled"]),(month,"甲",True))
                 self.assertIsNone(worker()["task"])
                 worker("failed",job=task["job"],lease=task["lease"],code="unavailable")
@@ -4240,6 +4249,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(month("query",job=job).status_code,409)
         first = worker("claim",leaders=["甲","乙"]).json["task"]
         self.assertEqual(first["leader"],"甲")
+        self.assertTrue(first["syncStats"])
         self.assertIsNone(worker("claim",leaders=["甲"]).json["task"])
         self.assertEqual(worker("failed",job=job,lease="wrong",code="closed").status_code,409)
         self.assertEqual(month("cancel",job=job).status_code,200)

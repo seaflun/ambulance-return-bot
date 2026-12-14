@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.14.2201">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.14.2201') }}</p>
+          <h3>超勤管理自動同步停補休時數</h3>
+        </div>
+        <span class="update-card__versions">2026.12.14.2201</span>
+      </header>
+      <ul>
+        <li>查詢全隊和每日排程先同步當月 1 日至當日的停補休時數，每月 1 至 5 日查上月時同步上月整月。</li>
+        <li>查核結果顯示同步區間與確認狀態，回應不明時不自動重送。個人查詢與校正回查維持唯讀。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.14.1911">
       <header class="update-card__header">
         <div>

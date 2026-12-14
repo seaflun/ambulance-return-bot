@@ -356,6 +356,25 @@ def due_months(now):
     return [(local.date().isoformat(), f"{d.year-1911:03}-{d.month:02}") for d in dates]
 
 
+def stats_sync_info(report,month):
+    if not isinstance(report,dict):
+        return "停休同步未回報"
+    state = report.get("state")
+    if state=="outside":
+        return "非同步月份，僅查詢停休統計"
+    if state=="unavailable":
+        return "未確認停休同步欄位，未執行"
+    prefix = month.replace("-","")
+    end = report.get("end")
+    if (report.get("start")!=prefix+"01" or not isinstance(end,str)
+            or not re.fullmatch(prefix+r"\d\d",end)
+            or not 1<=int(end[-2:])<=calendar.monthrange(int(month[:3])+1911,int(month[-2:]))[1]):
+        return "停休同步日期待核對"
+    label = {"confirmed":"系統已確認完成","submitted":"已送出，未見完成訊息",
+             "mismatch":"提示日期不符，未確認同步"}.get(str(state),"結果待核對，請勿重送")
+    return f"停休同步 {prefix}01～{end} · {label}"
+
+
 def schedule_query(db, now, names):
     config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
     if not config or config[0] not in names:
@@ -364,7 +383,7 @@ def schedule_query(db, now, names):
         if db.execute("SELECT 1 FROM runs WHERE month=? AND day=?", (month,day)).fetchone():
             continue
         job = secrets.token_hex(16)
-        command = dict(action="query", leader=config[0], month=month, scheduled=True)
+        command = dict(action="query", leader=config[0], month=month, scheduled=True, syncStats=True)
         db.execute("INSERT INTO runs VALUES(?,?) ON CONFLICT(month) DO UPDATE SET day=excluded.day", (month,day))
         enqueue(db, command, now, job)
         return db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
@@ -936,6 +955,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if not record or data.get("leader") not in json.loads(record[0]):
                     abort(409)
                 command["leader"] = data["leader"]
+                command["syncStats"] = True
             if action in ("verify","duty","review","signed"):
                 index = data.get("index")
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
@@ -1290,6 +1310,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            (now,"running" if phase=="progress" else "failed",info,job))
             elif phase == "done":
                 result = data.get("result")
+                sync = result.pop("statsSync",None) if isinstance(result,dict) else None
                 if not valid_result(result,row["month"]):
                     if isinstance(result, dict) and "people" in result:
                         db.execute("UPDATE months SET updated=?,state='failed',lease='',info=? WHERE job=?",
@@ -1346,6 +1367,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核","小時假未見")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
                         info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
 
+                if command.get("syncStats") and command["action"]=="query":
+                    info += " · "+stats_sync_info(sync,row["month"])
                 if command.get("refreshSource") and command["action"]=="duty":
                     info += " · 本人勤務帳密已核實並回讀"
                 if command.get("teamDays"):

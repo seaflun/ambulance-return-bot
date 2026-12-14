@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.1911') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.1911') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1911') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.2201') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.2201') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.2201') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -35,7 +35,7 @@
       <div class="row controls">
         <label class="picker officer">查詢幹部<select id="leader" disabled></select></label>
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
-        <button disabled id="query" class="primary">查詢全隊</button>
+        <button disabled id="query" class="primary" title="同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊">查詢全隊</button>
         <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
       </div>
     </div>
@@ -51,7 +51,7 @@
           <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span><button type="button" id="restartWorker" disabled>重啟超勤</button></div>
           <small id="workerFault" hidden></small>
           <div id="dailyState" role="status"></div>
-          <small>台灣時間 · 每月 1 至 5 日加查上月，公務機忙碌時當日補跑</small>
+          <small>台灣時間 · 同步本月 1 日至當日的停補休時數，每月 1 至 5 日另同步上月整月。公務機忙碌時當日補跑</small>
           <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
         </div>
       </details>
@@ -106,7 +106,7 @@
       <p id="liveWarning" role="status" hidden></p>
     </section>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
-      <p>選擇幹部與月份後按「查詢全隊」。公務機會比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
+      <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
     <div id="results" hidden>
       <section class="panel completion" aria-label="全隊完成進度">
         <strong id="resultCaption">全隊檢核完成度</strong><span id="progressCount"></span>
