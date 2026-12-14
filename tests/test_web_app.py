@@ -3663,6 +3663,53 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_rest_history_only_verified_and_fresh(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        web.ensure_corrections(db)
+        p=dict(personId="a"*32,name="甲",number="2",top=["休2","○停2休0"],
+               details={"1":[["休息","08–10","2",""]],"2":[["休息","06–06","0",""]]})
+        team=dict(month="115-12",mode="rest",job="one")
+        items=[dict(no=2,day=d,name="甲",personId="a"*32,hours=[30,31],before=web.rest_signature(p,d))
+               for d in (1,2)]
+        web.log_corrections(db,team,items,[],10)
+        self.assertFalse(web.correction_history(db,"115-12",p))
+        web.log_corrections(db,team,items,[[2,1],[2,1],[8,2]],11)
+        def history():return web.correction_history(db,"115-12",p)
+        self.assertEqual(list(history()),["1"])
+        self.assertIsNone(history()["1"][0]["current"])
+        p["number"]="25"
+        p["details"]["1"]=[["休息","06–08","2",""]]
+        def refresh(command):
+            web.compare_corrections(db,dict(month="115-12",people=[p]),command,20)
+        refresh(dict(action="query"))
+        self.assertEqual(history()["1"][0]["current"],[30,31])
+        p["details"]["1"]=[["休息","08–10","2",""]]
+        refresh(dict(action="verify",index=0))
+        refresh(dict(action="query",teamDays=[[25,"甲",2]]))
+        self.assertEqual(history()["1"][0]["current"],[30,31])
+        refresh(dict(action="duty",index=0))
+        self.assertEqual(history()["1"][0]["current"],[8,9])
+        self.assertFalse(web.correction_history(db,"115-12",dict(p,personId="b"*32)))
+        self.assertFalse(web.correction_history(db,"115-12",dict(p,name="乙")))
+        self.assertFalse(web.correction_history(db,"116-12",p))
+        web.log_corrections(db,dict(team,job="two"),items,[[2,1]],30)
+        self.assertEqual(len(history()["1"]),2)
+        self.assertIsNone(history()["1"][0]["current"])
+        web.log_corrections(db,dict(team,job="three",mode="rotation"),items,[[2,2]],31)
+        p["top"][1]="○停2"
+        p["details"]["2"]=[["停休","08–10","2",""]]
+        refresh(dict(action="query"))
+        self.assertEqual(history()["2"][0]["current"],"none")
+        p["top"][1]="○停2休0"
+        p["details"]["2"].append(["休息","06–06","0",""])
+        refresh(dict(action="query"))
+        self.assertEqual(history()["2"][0]["current"],[])
+        self.assertEqual(history()["2"][0]["after"],"none")
+
     def test_rest_settlement(self):
         from ambulance_bot.overtime_web import correction_items, settle_rest
         for old in (0,1):
@@ -4038,7 +4085,7 @@ process.stdout.write(JSON.stringify(states));
             worker()
             self.assertEqual(team("preview").status_code,409)
             p=dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
-            p.update(name="甲",role="隊員",number="2",top=["休2"]*31,lower=[""]*31,reports=[""]*3,
+            p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["休2"]*31,lower=[""]*31,reports=[""]*3,
                      details={str(i):[["休息","08–10","2",""]] for i in [1,2]})
             saved=dict(month="115-12",people=[p],queried="test",rule={})
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
@@ -4069,7 +4116,10 @@ process.stdout.write(JSON.stringify(states));
             task=worker(**caps)["task"]
             self.assertIsNone(worker(**caps)["task"])
             self.assertEqual([item["day"] for item in task["review"]],[1])
-            worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False)
+            worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False,verified=[[2,1],[2,2]])
+            with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
+                self.assertEqual(db.execute("SELECT day,original,target FROM rest_corrections").fetchall(),
+                                 [(1,"[8, 9]","[12, 13]")])
             self.assertIsNone(worker(channel="query")["task"])
             refresh=worker(channel="query",teamRefresh=True)["task"]
             self.assertEqual(refresh["teamDays"],[[2,"甲",1]])

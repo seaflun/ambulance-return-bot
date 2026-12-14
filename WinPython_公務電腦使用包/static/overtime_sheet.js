@@ -411,6 +411,10 @@ function trainingBreaks(p,d){
   return parts.length?"推算"+parts.join("、"):"";
 }
 
+function correctionChanged(record){
+  return record.current!=null&&JSON.stringify(record.current)!==JSON.stringify(record.after);
+}
+
 function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}){
   const invalid=p.summary.includes("遞補無效");
   const moves=invalid?[]:[...p.moves,...autoMoves(p,plan,reasons)];
@@ -422,6 +426,10 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   const issues=new Set(), errors=new Set(), later=new Set(), rotationDays=new Set();
   let hours=0,monthly=0,gap=0,scheduled=0,restIssue=false;
   const differences=[],slotDays=[],futureSlots=[];
+  for(const [day,[latest]] of Object.entries(p.corrections||{})){
+    if(correctionChanged(latest))errors.add(day+" 日校正後再次異動");
+    else if(latest.current==null)issues.add(day+" 日校正後明細待核");
+  }
   const when=(d,msg)=> (d>through?later:issues).add(msg);
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){

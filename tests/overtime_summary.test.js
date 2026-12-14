@@ -66,6 +66,16 @@ test("sheet repayment closes daily gap independently of monthly extra and preser
   assert.equal(check().events.length,1);
   assert.doesNotMatch(notesText([check()]),/換車|跨月/);
 });
+test("only latest verified correction affects status and never official notes",()=>{
+  const h={before:[8,9],after:[30,31],current:[8,9],at:"12/01 09:00"};
+  const check=rows=>run({corrections:{2:rows}});
+  assert.equal(check([h]).state,"error");
+  assert.match(check([h]).issues.join(),/2 日校正後再次異動/);
+  assert.deepEqual(check([h]).events,[]);
+  assert.equal(check([{...h,current:[30,31]},h]).state,"done");
+  assert.notEqual(check([{...h,current:null}]).state,"error");
+  assert.equal(check([{...h,after:"none",current:[]}]).state,"error");
+});
 test("one stop per period across duty, approval and statistics",()=>{
   const base={top:["○停2","休2","⊙"],lower:["停2","",""],details:{1:[["停休","08–10","2","火警出勤"]]}};
   const stats={1:[[2,2]]}, approvals={1:[[2,"超勤加班費","08:00–10:00","火警出勤"]]};

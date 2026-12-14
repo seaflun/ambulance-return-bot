@@ -890,7 +890,13 @@ function teamReport(group){
     tag.className="badge "+r.state;status.append(tag);
     const reasons=r.issues.filter(s=>!s.startsWith("月休息缺 ")).flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
       .concat(futureNotes(r));
-    if(reasons.length)status.append(el("small",reasons.join("\n")));
+    for(const text of reasons.filter(s=>s.endsWith("校正後再次異動"))){
+      const flag=el("strong",text);
+      flag.className="badge error";
+      status.append(flag);
+    }
+    const other=reasons.filter(s=>!s.endsWith("校正後再次異動"));
+    if(other.length)status.append(el("small",other.join("\n")));
     for(const {d,ref} of r.evidence){
       if(ref.travel)continue;
       const line=noticeLine(ref,true);
@@ -1001,6 +1007,32 @@ function loadRest(){
     if(cache===restCache&&data())overview();
   });
 }
+function correctionLabel(slots){
+  if(slots==="none")return "無休息紀錄";
+  if(slots==null)return "明細待核";
+  return slots.length?"休"+slots.length+"（"+restText(slots).replaceAll("\n","、")+"）":"休0";
+}
+
+function showCorrections(cell,records){
+  const [last]=records;
+  if(correctionChanged(last)){
+    const flag=el("strong","校正後再次異動");
+    flag.className="badge error";
+    const detail=el("div",last.at+" 已校正為"+correctionLabel(last.after)+"，目前為"+correctionLabel(last.current));
+    cell.prepend(flag,detail);
+  }else if(last.current==null){
+    cell.prepend(el("div","校正後明細待核，請重新查詢勤務"));
+  }
+  const list=el("details");
+  list.append(el("summary","校正紀錄（"+records.length+"）"));
+  for(const record of records){
+    const mode=record.mode==="rotation"?"輪休錯誤修正":"休息時間校正";
+    list.append(el("div",record.at+" · "+mode),el("div",correctionLabel(record.before)+" → "+correctionLabel(record.after)));
+    if(record.checked)list.append(el("small",record.checked+" 查核 · "+correctionLabel(record.current)));
+  }
+  cell.append(list);
+}
+
 function render(){
   const p=person();
   for(const id of ["duty","verify"])$(id).hidden=p.role==="分隊長";
@@ -1099,6 +1131,7 @@ function render(){
       row.cells[5].prepend(note,el("br"));
     }
     if(["manual","confirmed"].includes(p.travel?.[d]))row.cells[5].append(travelButton(audit,d));
+    if(p.corrections?.[d]?.length)showCorrections(row.cells[5],p.corrections[d]);
     if(different&&!delayed)for(const i of [3,4])row.cells[i].className="different";
     return row;
   }));

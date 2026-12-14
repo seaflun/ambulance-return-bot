@@ -416,6 +416,90 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
     return items
 
 
+def ensure_corrections(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS rest_corrections (
+        id INTEGER PRIMARY KEY, month TEXT NOT NULL, person TEXT NOT NULL, name TEXT NOT NULL,
+        day INTEGER NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, confirmed INTEGER NOT NULL,
+        original TEXT NOT NULL, target TEXT NOT NULL, observed TEXT, checked INTEGER,
+        UNIQUE(month,person,name,day,job))""")
+
+
+def rest_signature(person,day):
+    """Sorted duty-hour slots. An explicit zero and an absent row are distinct."""
+    top = "".join(person["top"][day-1].split())
+    counts = re.findall(r"休(\d+)",top)
+    rows = [r for r in person["details"].get(str(day),[]) if r and r[0]=="休息"]
+    if not rows:
+        return "none" if not counts and re.search("[○⊙]",top) else None
+    slots = []
+    for row in rows:
+        if len(row)<3 or not str(row[2]).isdigit():
+            return None
+        pair = re.fullmatch(r"([01]?\d|2[0-3])(?::00)?[–-]([01]?\d|2[0-4])(?::00)?",str(row[1]))
+        if not pair:
+            return None
+        start,end,hours = int(pair[1]),int(pair[2]),int(row[2])
+        start += 24 if start<8 else 0
+        if start+hours>32 or (start+hours)%24!=end%24:
+            return None
+        slots.extend(range(start,start+hours))
+    if not counts or sum(map(int,counts))!=len(slots) or len(set(slots))!=len(slots):
+        return None
+    return sorted(slots)
+
+
+def log_corrections(db,team,selected,verified,now):
+    if not isinstance(verified,list) or len(verified)>len(selected)*2:
+        return
+    confirmed = {tuple(pair) for pair in verified if isinstance(pair,list) and len(pair)==2
+                 and all(type(n)==int for n in pair)}
+    for item in selected:
+        if (item["no"],item["day"]) not in confirmed or not item.get("personId") or item.get("before") is None:
+            continue
+        target = "none" if team["mode"]=="rotation" else sorted(item["hours"])
+        db.execute("""INSERT OR IGNORE INTO rest_corrections
+            (month,person,name,day,job,mode,confirmed,original,target) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (team["month"],item["personId"],item["name"],item["day"],team["job"],team["mode"],
+             now,json.dumps(item["before"]),json.dumps(target)))
+
+
+def compare_corrections(db,result,command,now):
+    # Only compare dates actually reread from the duty system.
+    if command["action"] not in ("query","duty") or command.get("targets"):
+        return
+    people = result["people"]
+    if command["action"]=="duty":
+        people = [people[command["index"]]]
+    selected = {(name,day) for _,name,day in command.get("teamDays",[])}
+    for person in people:
+        if not person.get("personId"):
+            continue
+        records = db.execute("""SELECT day,max(id) AS id FROM rest_corrections
+            WHERE month=? AND person=? AND name=? GROUP BY day""",
+            (result["month"],person["personId"],person["name"])).fetchall()
+        for row in records:
+            if selected and (person["name"],row["day"]) not in selected:
+                continue
+            current = rest_signature(person,row["day"])
+            db.execute("UPDATE rest_corrections SET observed=?,checked=? WHERE id=?",
+                       (json.dumps(current),now,row["id"]))
+
+
+def correction_history(db,month,person):
+    history = {}
+    if not person.get("personId"):
+        return history
+    def stamp(ts):
+        return datetime.fromtimestamp(ts,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")
+    for r in db.execute("""SELECT * FROM rest_corrections WHERE month=? AND person=? AND name=?
+                           ORDER BY id DESC""",(month,person["personId"],person["name"])):
+        history.setdefault(str(r["day"]),[]).append(dict(
+            at=stamp(r["confirmed"]), checked=stamp(r["checked"]) if r["checked"] else "",
+            mode=r["mode"],before=json.loads(r["original"]),after=json.loads(r["target"]),
+            current=json.loads(r["observed"]) if r["observed"] else None))
+    return history
+
+
 def due_months(now):
     local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
     if local.hour < 2:
@@ -639,6 +723,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
                        "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
+            ensure_corrections(db)
             db.execute("CREATE TABLE IF NOT EXISTS team_review (id INTEGER PRIMARY KEY,job TEXT,source TEXT,digest TEXT,items TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
@@ -839,6 +924,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                                  closed=month<fire_month(now))
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
+                    members = {staff_key(p):p for p in saved["people"] if p.get("personId")}
+                    histories = {key:correction_history(db,month,p) for key,p in members.items()}
+                    for item in items.values():
+                        key = (item["name"],item.get("personId"))
+                        if key not in members:
+                            continue
+                        item["before"] = rest_signature(members[key],item["day"])
+                        records = histories[key].get(str(item["day"]))
+                        if records and item["before"] is not None and item["before"]!=records[0]["after"]:
+                            item["label"] += "（校正後再次異動）"
                     choices = {k:v["label"] for k,v in items.items()}
                     db.execute("INSERT OR REPLACE INTO team_review VALUES(1,?,?,?,?)",
                                (job,prior["job"],hashlib.sha256(raw).hexdigest(),json.dumps(items,ensure_ascii=False)))
@@ -998,6 +1093,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             app.logger.warning("Cannot verify signed training hours")
                     for person in result["people"]:
                         person["warnings"] = identity_warnings(person)
+                        history = correction_history(db,month,person)
+                        if history:
+                            person["corrections"] = history
                     travel_review(db,month,result)
                     attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
@@ -1328,9 +1426,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if team["state"]=="writing" and team["mode"] in ("rest","rotation"):
                         review = db.execute("SELECT * FROM team_review WHERE job=?",(job,)).fetchone()
                         prior = db.execute("SELECT * FROM months WHERE month=?",(team["month"],)).fetchone()
-                        if review and prior and prior["state"]=="done" and prior["job"]==review["source"]:
+                        if review:
                             items = json.loads(review["items"])
                             ids = json.loads(db.execute("SELECT selected FROM team_selection WHERE job=?",(job,)).fetchone()[0])
+                            log_corrections(db,team,[items[k] for k in ids],data.get("verified",[]),now)
+                        if review and prior and prior["state"]=="done" and prior["job"]==review["source"]:
                             days = [[items[k]["no"],items[k]["name"],items[k]["day"]] for k in ids]
                             enqueue(db,dict(action="query",month=team["month"],leader=team["leader"],teamDays=days),
                                     now,secrets.token_hex(16))
@@ -1475,6 +1575,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     info += "，部分或全部人員未比對 Excel"
                 if any(p["pending"] for p in result["people"]):
                     info += "，仍有停休待查"
+                compare_corrections(db,result,command,now)
                 db.execute("UPDATE months SET result=?,stamp=?,updated=?,state='done',lease='',info=? WHERE job=?",
                            (json.dumps(result,ensure_ascii=False),now,now,info,job))
             else:
