@@ -62,9 +62,14 @@ $("bookPreview").onclick=()=>books("roster");
 $("bookClose").onclick=()=>$("bookDialog").close();
 let assigned="",savingDaily=false;
 document.addEventListener("click",event=>{
-  if(!event.target.closest("#schedule")||event.target.closest("#rules"))$("schedule").open=false;
+  if(!event.target.closest("#bookMenu"))$("bookMenu").open=false;
+  if(!event.target.closest("#schedule,#workerBadge")||event.target.closest("#rules"))$("schedule").open=false;
 });
 document.addEventListener("keydown",event=>{
+  if(event.key==="Escape"&&$("bookMenu").open){
+    $("bookMenu").open=false;
+    $("bookMenu").querySelector("summary").focus();
+  }
   if(event.key==="Escape"&&$("schedule").open){
     $("schedule").open=false;
     $("schedule").querySelector("summary").focus();
@@ -117,10 +122,38 @@ $("restartWorker").onclick=async()=>{
   }catch(e){error(e.message);}
   officers();
 };
+function terrain(){
+ const c=$('terrain'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio;
+ c.width=w*d;c.height=h*d;const ctx=c.getContext('2d');ctx.scale(d,d);
+ const curve=(x,t)=>[w*(x+.06*t),h*(.68+.32*t-.13*Math.sin(x*12+t*3)-.44*Math.exp(-((x-.43+.15*t)**2)/.009)*(.95-t*.85)-.21*Math.exp(-((x-.66)**2)/.006)+.03*Math.sin(x*43+t*5))];
+ function draw(points,col,l=.75){ctx.beginPath();points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.strokeStyle=col;ctx.lineWidth=l;ctx.stroke()}
+ for(let i=0;i<21;i++)draw(Array.from({length:201},(_,j)=>curve(j/200,i/20)),i===0?'#65e6ff9c':'rgba(35,191,255,'+(.31-i*.012)+')',i===0?1.3:.7);
+ for(let i=0;i<90;i++)draw(Array.from({length:21},(_,j)=>curve(i/90,j/20)),'#31cbff23');
+ for(let i of [.24,.32,.4,.46,.58,.71]){
+ const [x,y]=curve(i,0);draw([[x,y],[x,y-16]],'#56e5ff70');ctx.fillStyle='#77edff';ctx.shadowColor='#00d9ff';ctx.shadowBlur=7;ctx.beginPath();ctx.arc(x,y,2,0,7);ctx.fill();ctx.shadowBlur=0}
+}
+new ResizeObserver(terrain).observe($("terrain"));
+const taipeiTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Taipei",timeStyle:"medium"});
+function tick(){ $("taipei").textContent=taipeiTime.format(new Date()); }
+tick();
+setInterval(tick,1000);
+$("workerBadge").onclick=()=>{
+  $("schedule").open=true;
+  $("schedule").querySelector("summary").focus();
+};
+function placeTools(){
+  const slot=$($("results").hidden?"toolHome":"toolSlot");
+  if(!slot.contains($("tools")))slot.append($("tools"));
+}
+placeTools();
 let workerPaused=false;
 function showWorker(w){
   workerPaused=w?.state==="paused";
   const label={paused:"連續 3 次異常，已暫停接單",idle:"待命",busy:"執行中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
+  const badge=$("workerBadge");
+  badge.hidden=$("workspace").hidden;
+  badge.className=w?.state==="idle"?"done":w?.state==="busy"?"future":"review";
+  badge.textContent="超勤 Worker "+(w?.state==="idle"?"線上":label[w?.state]||"等待連線");
   $("workerState").textContent=w?"超勤 "+w.version+" · "+label[w.state]+
     (w.target>w.version?(w.blocked>=w.target?" · 已回退，停用 "+w.target:" · 待更新至 "+w.target):"")+
     (w.pending?(w.state==="busy"?" · 查完後重啟":" · 等待重啟"):""):"等待公務機啟動超勤 Worker";
@@ -443,7 +476,7 @@ function gate(initial) {
   $("leader").replaceChildren();delete $("leader").dataset.names;
   $("preview").replaceChildren();$("destination").textContent="";
   clearLive();
-  current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;
+  current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;$("workerBadge").hidden=true;$("bookMenu").open=$("schedule").open=false;
   for(const id of ["list","days","warnings","progressCount","percent","cutoff","name","role","summary","status","pairs","candidates","metrics","resultCount","reportTitle","time","editTitle"]) $(id).replaceChildren();
   audits=[];$("business").replaceChildren();$("progressBar").value=0;
   $("search").value=""; tab="1"; $("gate").reset();
@@ -583,7 +616,7 @@ function openMonth(){
   clearLive();showTeamLive(null);
   $("business").value="all";audits=[];exportText="";
   current={};selected=0;filter="all";tab=lastReport="1";$("search").value="";$("editor").close();error();
-  $("results").hidden=$("empty").hidden=true;$("status").textContent="讀取查詢狀態…";
+  $("results").hidden=$("empty").hidden=true;placeTools();$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
   clearBooks();books();reload();
 }
@@ -610,7 +643,7 @@ async function reload(){
     queryState();
     for(const id of ["missing","transfer"])$(id).disabled=busy||!data();
     $("empty").hidden=!!data()||busy;
-    $("results").hidden=!data();
+    $("results").hidden=!data();placeTools();
     if(data()){
       $("time").textContent="勤務資料查詢於 "+data().queried.replace("T"," ")+
         (Number.isInteger(next.seconds)?" · 耗時 "+Math.floor(next.seconds/60)+" 分 "+next.seconds%60+" 秒":"");
@@ -652,6 +685,9 @@ const business={
 };
 const abnormal=r=>r.state==="error"||r.state==="review";
 
+function matchesStatus(r,key){
+  return key==="all" || (key==="issues"?abnormal(r):key==="shortage"?!!r.shortage:key===r.state);
+}
 function overview(){
   const {people,rule,queried}=data();
   const first=String(1911+Number($("year").value))+"-"+$("month").value;
@@ -684,10 +720,20 @@ function overview(){
   $("progressBar").value=done;
   $("percent").textContent=Math.floor(done/total*100)+"%";
   $("cutoff").textContent=through===end?"整月查核":through?"查核至 "+Number($("month").value)+" 月 "+through+" 日":"查核月份尚未開始";
-  $("metrics").replaceChildren(...Object.entries(states).map(([key,label])=>{
+  const cards={all:"group",done:"ok",review:"clock",error:"error",shortage:"moon"};
+  $("metrics").replaceChildren(...Object.entries(cards).map(([key,icon])=>{
+    const label=key==="shortage"?"休息不足":key==="all"?"全隊人員":states[key];
     const btn=el("button");
     btn.dataset.filter=key;btn.className=key;
-    btn.append(el("span",label),el("strong",key==="all"?total:audits.filter(r=>r.state===key).length));
+    const count=audits.filter(r=>matchesStatus(r,key)).length;
+    const glyph=el("span"),caption=el("span");
+    glyph.className="ic";
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    const use=document.createElementNS(svg.namespaceURI,"use");
+    use.setAttribute("href","#ot-"+icon);
+    svg.append(use);glyph.append(svg);
+    caption.append(el("small",label),el("strong",String(count).padStart(2,"0")));
+    btn.append(glyph,caption);
     btn.onclick=()=>{filter=key;applyFilter();};
     return btn;
   }));
@@ -702,7 +748,7 @@ function mark(id,key,value){
 }
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
-  const button=el("button",side?p.name+(p.number?"（"+p.number+" 番）":""):p.name);
+  const button=el("button",p.name);
   button.onclick=()=>{
     selected=index;tab="daily";showPage();
     $("list").querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
@@ -711,7 +757,8 @@ function personLink(r,side=false){
   button.className=side?state:"plain personLink";
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
-    button.append(el("span",hint+(issues.length>1?" +"+(issues.length-1):"")));
+    button.prepend(el("b",p.number?String(p.number).padStart(2,"0"):"—"));
+    button.setAttribute("aria-label",[p.number?p.number+" 番":"",p.name,hint].join(" "));
     if(r.shortage)button.classList.add("shortage");
     button.setAttribute("aria-pressed",String(tab==="daily"&&index===selected));
   }
@@ -720,12 +767,13 @@ function personLink(r,side=false){
 }
 function list(){
   mark("metrics","filter",filter);
+  $("futureFilter").setAttribute("aria-pressed",String(filter==="future"));
   $("onlyIssues").setAttribute("aria-pressed",String(filter==="issues"));
   const needle=$("search").value.trim().normalize("NFKC");
   const numeric=/^\d+番?$/.test(needle);
   const kind=$("business").value;
   const items=audits.filter(r=>
-    (filter==="all"||(filter==="issues"?abnormal(r):filter===r.state))&&business[kind][1](r)&&
+    matchesStatus(r,filter)&&business[kind][1](r)&&
     (numeric?Number(r.p.number)===parseInt(needle,10):r.p.name.includes(needle)));
   $("resultCount").textContent="顯示 "+items.length+" / "+audits.length+" 人";
   $("resetFilter").disabled=!needle&&filter==="all"&&kind==="all";
@@ -736,9 +784,10 @@ function list(){
 }
 function applyFilter(){tab=lastReport;showPage();}
 $("search").oninput=$("business").onchange=applyFilter;
+$("futureFilter").onclick=()=>{filter=filter==="future"?"all":"future";applyFilter();};
 $("onlyIssues").onclick=()=>{filter=filter==="issues"?"all":"issues";applyFilter();};
 $("resetFilter").onclick=()=>{filter="all";$("search").value="";$("business").value="all";applyFilter();};
-$("tabs").onclick=e=>{if(e.target.dataset.page){tab=lastReport=e.target.dataset.page;showPage();}};
+$("tabs").onclick=e=>{const page=e.target.closest("button")?.dataset.page;if(page){tab=lastReport=page;showPage();}};
 function showPage(){
   const group=list();
   mark("tabs","page",tab);

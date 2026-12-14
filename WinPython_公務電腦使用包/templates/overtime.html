@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0206') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0206') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0206') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0230') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0230') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0230') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -16,8 +16,22 @@
   <symbol id="back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
   <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
   <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M3 10h18M8 3v4m8-4v4M8 15h3"/></symbol>
+  <symbol id="ot-user" viewBox="0 0 24 24"><path d="M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-2q0-5 8-5t8 5v2"/></symbol>
+  <symbol id="ot-group" viewBox="0 0 24 24"><path d="M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20v-1q0-5 7-5t7 5v1m1-16q5 4 0 8m2 3q3 1 3 5"/></symbol>
+  <symbol id="ot-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-5L3 9m0-5v5h5m-4 4a8 8 0 0 0 14 5l3-3m0 5v-5h-5"/></symbol>
+  <symbol id="ot-ok" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM7.5 12l3 3 6-6"/></symbol>
+  <symbol id="ot-clock" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 6v6l4 2"/></symbol>
+  <symbol id="ot-error" viewBox="0 0 24 24"><path d="M10.4 4a1.8 1.8 0 0 1 3.2 0l8 14a1.8 1.8 0 0 1-1.6 2.8H4A1.8 1.8 0 0 1 2.4 18ZM12 9v5m0 3v.2"/></symbol>
+  <symbol id="ot-moon" viewBox="0 0 24 24"><path d="M21 15a9.6 9.6 0 0 1-12-12A9.6 9.6 0 1 0 21 15Zm-5-12v6m-3-3h6m1 3v4m-2-2h4"/></symbol>
+  <symbol id="ot-sheet" viewBox="0 0 24 24"><path d="M3 4h18v16H3ZM3 10h18M3 15h18M10 10v10"/></symbol>
+  <symbol id="ot-note" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5ZM14 3v5h5M9 12h6m-6 4h4"/></symbol>
+  <symbol id="ot-edit" viewBox="0 0 24 24"><path d="M12 5H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-6M9 15l1-4L19 2l3 3-9 9Zm8-11 3 3"/></symbol>
+  <symbol id="ot-server" viewBox="0 0 24 24"><path d="M3 4h18v6H3ZM3 14h18v6H3ZM6 7h1m-1 10h1m8-10h3m-3 10h3"/></symbol>
 </svg>
-<header><nav><a href="/"><svg><use href="#back"/></svg> SinpoSmart</a><span>新坡分隊</span>
+<header><nav><a href="/" class="brand">
+<svg viewBox="0 0 40 44"><path stroke="#50e3ff" stroke-width="2.4" fill="#0b324c" d="M20 2 37 9v12Q36 34 20 42 4 34 3 21V9Z"/><path fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
+<div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
+  <button id="workerBadge" hidden></button><time id="taipei"></time>
   <button id="logout" hidden><svg><use href="#lock"/></svg>鎖定</button></nav></header>
 <main>
   <form id="gate" hidden>
@@ -31,22 +45,25 @@
     <button type="button" class="plain" id="switch">重設承辦密碼</button>
   </form>
   <div id="workspace" hidden>
-    <div class="title row"><div><h1>超勤管理</h1><span id="time">每月勤務查核</span></div>
+    <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
+      <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time">每月勤務查核</span></div>
       <div class="row controls">
-        <label class="picker officer">查詢幹部<select id="leader" disabled></select></label>
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
-        <button disabled id="query" class="primary" title="同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊">查詢全隊</button>
+        <label class="picker officer"><svg aria-hidden="true"><use href="#ot-user"/></svg>查詢幹部<select id="leader" disabled></select></label>
+        <button disabled id="query" class="primary" title="同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊"><svg aria-hidden="true"><use href="#ot-refresh"/></svg>查詢全隊</button>
         <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
       </div>
     </div>
-    <div class="panel dutyTools">
-      <section id="bookCard">
+    <div id="toolHome"></div>
+    <div class="dutyTools" id="tools">
+      <details id="bookMenu"><summary><svg aria-hidden="true"><use href="#ot-server"/></svg>NAS 勤務表</summary>
+      <section class="panel" id="bookCard">
         <label for="bookPick"><strong>NAS 勤務表</strong></label>
         <select id="bookPick" disabled></select>
         <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button>
-      </section>
+      </section></details>
       <details id="schedule">
-        <summary>每日 02:00 更新 <span id="dailyBadge"></span></summary>
+        <summary><svg aria-hidden="true"><use href="#ot-clock"/></svg>每日更新 <span id="dailyBadge"></span></summary>
         <div class="panel">
           <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span><button type="button" id="restartWorker" disabled>重啟超勤</button></div>
           <small id="workerFault" hidden></small>
@@ -56,8 +73,7 @@
         </div>
       </details>
       <section id="teamCard">
-        <strong>全隊勤務基準表</strong>
-        <button id="teamOpen">預排與校正</button>
+        <button id="teamOpen" title="全隊勤務基準表"><svg aria-hidden="true"><use href="#ot-edit"/></svg>預排與校正</button>
       </section>
     </div>
     <div id="teamLive" class="panel" role="status" hidden></div>
@@ -109,23 +125,24 @@
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
       <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
     <div id="results" hidden>
-      <section class="panel completion" aria-label="全隊完成進度">
+          <div id="metrics" role="group" aria-label="人員篩選"></div>
+      <section class="completion" aria-label="全隊完成進度">
         <strong id="resultCaption">全隊檢核完成度</strong><span id="progressCount"></span>
         <progress id="progressBar" aria-label="已完成人數"></progress><strong id="percent"></strong>
         <span id="cutoff"></span><button id="onlyIssues" aria-pressed="false">只看異常</button>
+        <button id="futureFilter" aria-pressed="false">待勤務日確認</button>
         <button id="missing">全隊補查缺漏</button>
       </section>
-      <section class="panel split">
-        <aside>
-          <div class="row"><h2>人員</h2><button id="resetFilter" class="plain" type="button">清除篩選</button></div>
+      <section class="split">
+        <aside class="panel">
+          <div class="row"><h2><svg aria-hidden="true"><use href="#ot-group"/></svg>人員名單</h2><button id="resetFilter" class="plain" type="button">清除篩選</button></div>
           <input type="search" id="search" placeholder="搜尋番號或姓名" aria-label="搜尋番號或姓名">
-          <div id="metrics" role="group" aria-label="人員篩選"></div>
-          <label class="kind">依業務篩選<select id="business"></select></label>
+          <label class="kind"><select id="business" aria-label="依業務篩選"></select></label>
           <div class="rosterCount"><span id="resultCount" role="status"></span></div>
           <div id="list"></div>
         </aside>
-        <div class="workspacePane">
-          <div id="tabs" class="segments"><button data-page="1">基準表總表</button><button data-page="0">備註</button></div>
+        <div class="workspacePane panel">
+          <div class="bar"><div id="tabs" class="segments"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button></div><div id="toolSlot"></div></div>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="noticeOpen" type="button">全隊公假通報</button><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
