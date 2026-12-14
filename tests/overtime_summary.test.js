@@ -39,6 +39,15 @@ test("hide only the routine approval reuse notice, preserving actionable warning
   assert.equal(run({warnings:[reuse]}).state,"done");
   assert.equal(run({warnings:[reuse,alerts[1]]}).state,"review");
 });
+test("overtime keeps the desktop layout on narrow screens without limiting zoom",()=>{
+  const read=file=>require("node:fs").readFileSync(require("node:path").join(__dirname,"../WinPython_公務電腦使用包",file),"utf8");
+  const viewport=read("templates/overtime.html").match(/<meta name="viewport" content="([^"]+)"/)[1];
+  const css=read("static/overtime.css");
+  assert.match(viewport,/\bwidth=1440\b/);
+  assert.doesNotMatch(viewport,/initial-scale|maximum-scale|user-scalable=no/);
+  assert.match(css,/@media screen\s*\{\s*body\s*\{\s*min-width:\s*1440px/);
+  assert.doesNotMatch(css,/@media[^{]*max-width/);
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
