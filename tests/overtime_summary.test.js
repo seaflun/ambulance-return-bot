@@ -5,6 +5,30 @@ const rule={monthly:2,member:2,officer:2,extra:0};
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("roster splits only the exact carried slots from the original plan",()=>{
+  const {restText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const rows=[[2,[29],"return"],[2,[31],"missed"]];
+  assert.equal(restText([29,30,31],rows),"05-06(跨月)\n06-08");
+  assert.equal(restText([16,17,18],[[2,[18],"return"]]),"16-18\n18-19(跨月)");
+  assert.equal(restText([29,30,31]),"翌日 05-08");
+  assert.equal(restText([29,30,31],[[2,[29],"away"]]),"翌日 05-08");
+});
+test("calendar repayment retains actual dates and requires matching readback",()=>{
+  const item={...p,rest_changes:[[2,[29],"return","救護","2026-11-27","2026-12-03"]]};
+  const check=time=>auditRow({...item,details:{2:[["休息",time,"2",""]]}},rule,12,3,{2:[29,30,31]});
+  assert.match(JSON.stringify(check("06-08").events),/11.27.*救護.*12.03/);
+  assert.doesNotMatch(JSON.stringify(check("05-07").events),/11.27/);
+});
+test("calendar cause and repayment across midnight use verified slots",()=>{
+  const item={...p,top:["休0","休4","⊙"],rest_changes:[
+    [1,[30,31],"missed","火警出勤","2026-12-02","2026-12-03"],
+    [2,[28,29],"paid","火警出勤","2026-12-02","2026-12-03"]],
+    details:{2:[["休息","04-08","4",""]]}};
+  const check=hours=>auditRow(item,rule,12,3,{1:hours,2:[28,29,30,31]});
+  assert.match(JSON.stringify(check([30,31]).events),/12.02.*火警出勤.*補於12.03/);
+  assert.equal(check([16,17]).events.length,0);
+  assert.match(check([16,17]).issues.join(),/異動待核/);
+});
 test("one stop per period across duty, approval and statistics",()=>{
   const base={top:["○停2","休2","⊙"],lower:["停2","",""],details:{1:[["停休","08–10","2","火警出勤"]]}};
   const stats={1:[[2,2]]}, approvals={1:[[2,"超勤加班費","08:00–10:00","火警出勤"]]};

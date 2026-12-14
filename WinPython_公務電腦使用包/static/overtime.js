@@ -207,7 +207,7 @@ function showTeamTarget(){
   $("teamConfirm").classList.toggle("destructive",cleanup);
   $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":manual?"確認校正 0 筆":"確認逐人登打";
   $("teamHelp").textContent=manual?
-    "依所選 Excel 校正時段不同的休2、暫排及符合條件的休4。休4改休2須維持每月應休時數，保留休0、遞補與特殊假別。確認後逐人校正並回查。":cleanup?
+    "依 Excel 和異動表校正。曆日 08 時前歸前一勤務日，同月扣未休，跨月扣補回時段。校正後須達月應休時數。確認後逐人校正並回查。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
@@ -655,7 +655,7 @@ function overview(){
   loadRest();
   audits=people.map((p,index)=>{
     const plan=personPlan(p);
-    const r=auditRow(p,rule,$("month").value,through,plan,current.limits||{},data().redDays);
+    const r=auditRow(p,rule,$("month").value,through,plan,current.limits||{},data().redDays,current.restReasons?.[index]);
     if(!plan&&r.state==="done"&&p.workdays){
       r.state="review";
       r.issues.push(restCache&&!restCache.failed&&!restCache.plans?"班表讀取中":"休息時段待比對");
@@ -913,23 +913,12 @@ function teamReport(group){
   $("copy").disabled=!exportText;
   $("copy").textContent=$("resetFilter").disabled?"複製全部備註":"複製篩選備註";
 }
-function restText(hours){
-  if(!hours?.length)return "—";
-  const ranges=[];
-  for(const h of hours){
-    const last=ranges.at(-1);
-    if(last&&last[1]===h)last[1]++;
-    else ranges.push([h,h+1]);
-  }
-  const clock=h=>String(h%24).padStart(2,"0");
-  return ranges.map(([a,b])=>(a>=24?"翌日 ":"")+clock(a)+"-"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
-}
 let reasonTarget;
 function editRestReason(day,previous){
-  reasonTarget={month:month(),job:current.job,index:selected,personId:person().personId,day,previous};
+  reasonTarget={month:month(),job:current.job,index:selected,personId:person().personId,day,previous:current.restReasons?.[selected]?.[day]||""};
   $("reasonDate").textContent=person().name+" · "+month().replace("-"," 年 ")+" 月 "+day+" 日";
   $("reasonValue").value=previous;
-  $("reasonClear").hidden=!previous||person().moves.some(([from])=>from===day);
+  $("reasonClear").hidden=!reasonTarget.previous||person().moves.some(([from])=>from===day);
   $("reasonError").textContent="";
   $("restReason").showModal();
   $("reasonValue").focus();
@@ -1030,13 +1019,22 @@ function render(){
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
     for(const [start,span,body] of office?.notes||[])if(start===d)msg.push(span+" "+body);
-    const reason=current.restReasons?.[selected]?.[d]||"";
+    const adjustment=changeTarget(p,d,plan);
+    const reason=current.restReasons?.[selected]?.[d]||p.moves.find(([src])=>src===d)?.[3]||
+      (adjustment?.rows||[]).filter(r=>r[2]==="missed").map(r=>r[3]).join("、");
+    if(adjustment?.pending)msg.push("異動表與原班表不符，請核對曆日及時段");
+    else if(adjustment){
+      for(const [,slots,kind,why,from,to] of adjustment.rows){
+        if(kind==="return"||kind==="away")msg.push("跨月 · "+from+" "+why+" → "+to+" 補回 "+slots.length+" 小時");
+      }
+      if(!adjustment.verified)msg.push("異動表應登 "+(adjustment.target.length?restText(adjustment.target):"休0"));
+    }
     const away=verifiedDeparture(p,d);
     if(hourlyDay(p,d)&&!away&&!p.notes[d])msg.push("小時假核准時段待核");
     for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!p.moves.some(([src])=>src===day))
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，補於 "+to+" 日":"，待補回"));
     const linked=p.moves.filter(([from])=>from===d);
-    const delayed=reason&&!audit.rotationDays.has(d);
+    const delayed=reason&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息 · "+states.future:remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
@@ -1058,7 +1056,7 @@ function render(){
     if(different&&!delayed)msg.unshift("休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=travel?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected);
+    const planned=travel?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
     const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     const short=actual?.length===1||(!actual&&/^\s*休\s*1\s*$/.test(upper));

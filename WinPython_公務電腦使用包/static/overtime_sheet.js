@@ -45,6 +45,8 @@ function suggestedMoves(p,extra,plan,reasons={}){
   const manual=new Set(reserved);
   for(const [day,h,why,to] of p.rest_sheet||[]){
     reserved.add(day);
+    if(p.rest_changes?.some(r=>r[0]===day)&&
+       (!changeTarget(p,day,plan)?.verified||!changeTarget(p,to,plan)?.verified))continue;
     if(!manual.has(day)&&to)take(day,to,h,reasons[day]||why);
   }
   for(const d of Object.keys(spare)){
@@ -118,7 +120,7 @@ function stopChecks(p,d,stops,through){
   }
   return checks;
 }
-function monthlyEvents(p,month){
+function monthlyEvents(p,month,plan,reasons){
   const two=n=>String(n).padStart(2,"0"), date=d=>two(month)+"/"+two(d);
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
   const clean=v=>String(v??"").replace(/[\t\r\n]+/g," ").trim();
@@ -178,6 +180,7 @@ function monthlyEvents(p,month){
   });
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
     record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
+  changeNotes(p,plan,record,reasons);
   for(const [day,span,body] of p.office?.notes||[])events.push([day,clean(body),span]);
   events.sort((a,b)=>a[0]-b[0]);
   return {events,leave,stops};
@@ -213,12 +216,62 @@ function actualRest(p,d){
   if(!entries.length)return /休\s*0(?!\d)/.test(p.top[d-1])?[]:null;
   return hours.sort((a,b)=>a-b);
 }
+function restText(hours,changes=[]){
+  if(!hours?.length)return "—";
+  const carried=new Set(changes.filter(r=>r[2]==="return").flatMap(r=>r[1]));
+  const ranges=[];
+  for(const h of hours){
+    const last=ranges.at(-1), cross=carried.has(h);
+    if(last&&last[1]===h&&last[2]===cross)last[1]++;
+    else ranges.push([h,h+1,cross]);
+  }
+  const clock=h=>String(h%24).padStart(2,"0");
+  return ranges.map(([a,b,cross])=>carried.size?
+    clock(a)+"-"+clock(b)+(cross?"(跨月)":""):
+    (a>=24?"翌日 ":"")+clock(a)+"-"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
+}
+
+function changeTarget(p,day,plan){
+  const rows=(p.rest_changes||[]).filter(r=>r[0]===day);
+  if(!rows.length)return null;
+  const original=plan?.[day], seen=new Set(), cut=new Set();
+  if(!Array.isArray(original)||!original.length||p.lower[day-1]?.trim()||
+     !/^(休\d+)+$/.test(p.top[day-1].replace(/\s/g,""))||
+     p.warnings.some(w=>w.startsWith("休息異動表")))return {pending:true};
+  for(const [,slots,kind] of rows){
+    for(const h of slots){
+      if(!original.includes(h)||seen.has(h))return {pending:true};
+      seen.add(h);
+      if(kind==="return"||kind==="missed")cut.add(h);
+    }
+  }
+  const target=original.filter(h=>!cut.has(h)), actual=actualRest(p,day);
+  const count=(p.top[day-1].match(/\d+/g)||[]).reduce((n,h)=>n+Number(h),0);
+  return {rows,target,verified:count===target.length&&actual?.join(",")===target.join(",")};
+}
+
+function changeNotes(p,plan,record,reasons){
+  for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
+    if(kind==="paid"||!changeTarget(p,d,plan)?.verified)continue;
+    const date=iso=>iso.slice(5).replace("-","/");
+    const cause=date(from)+"因"+(kind==="missed"&&reasons?.[d]||why)+"未休"+slots.length+"小時";
+    if(kind==="return"||kind==="away"){
+      record(d,cause+"，跨月補於"+date(to)+"（曆日，本月依原排登打）");
+    }else if(!p.moves.some(([src])=>src===d)){
+      const paid=(p.rest_changes||[]).find(r=>r[2]==="paid"&&r[4]===from&&r[5]===to&&r[3]===why);
+      const verified=paid&&changeTarget(p,paid[0],plan)?.verified;
+      record(d,cause+(verified?"，補於"+date(to):"，待核對補回")+"（曆日）");
+    }
+  }
+}
+
 function restComparison(p,day,plan){
   const actual=actualRest(p,day);
   const expected=plan?.[day];
   const exempt=travelPassed(p,day)||hourlyDay(p,day)||expected==="公假";
   const comparable=!exempt&&Array.isArray(expected)&&expected.length>0;
-  const different=!!(comparable&&actual&&expected.join(",")!==actual.join(","));
+  const adjustment=changeTarget(p,day,plan);
+  const different=!!(comparable&&actual&&(adjustment?.target||expected).join(",")!==actual.join(","));
   return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual};
 }
 
@@ -316,8 +369,8 @@ function trainingBreaks(p,d){
   return parts.length?"推算"+parts.join("、"):"";
 }
 
-function auditRow(p,rule,month,through,plan={},settings={},redDays=[]){
-  const {events,leave,stops}=monthlyEvents(p,month);
+function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}){
+  const {events,leave,stops}=monthlyEvents(p,month,plan,reasons);
   const end=p.top.length, open=through<end;
   const base=p.role==="隊員"?rule.member:rule.officer;
   const expected=Number.isInteger(p.workdays)?p.workdays*base+(p.workdays?rule.extra:0):null;
@@ -358,7 +411,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[]){
     if(missing){
       if(day>through)later.add("休息時數");
       else gap+=missing;
-    }else if(!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
+    }else if(!changeTarget(p,day,plan)?.verified&&!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
       else if(!cell.trim())return;
       else if(!p.notes[day].includes("無 Excel")||Object.keys(p.plan).length){
@@ -367,6 +420,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[]){
       }
     }
     const comparison=restComparison(p,day,plan);
+    const adjustment=changeTarget(p,day,plan);
+    if(adjustment&&!adjustment.verified)when(day,day+" 日休息異動待核");
     if(!(moved&&!missing&&p.gaps[day])){
       if(comparison.different)(day>through?futureSlots:slotDays).push(day);
       else if(comparison.unknown)when(day,"無登打時段可比對");
@@ -445,4 +500,4 @@ function restGroups(choices, by, person="", day=""){
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

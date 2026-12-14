@@ -194,6 +194,63 @@ def bind_current(db, data, now):
                (json.dumps(result,ensure_ascii=False),month,row["job"]))
 
 
+def valid_changes(rows,days):
+    return isinstance(rows,list) and len(rows)<=2*days*24 and all(
+        isinstance(r,list) and len(r)==6 and type(r[0])==int and 1<=r[0]<=days
+        and isinstance(r[1],list) and 1<=len(r[1])<=24
+        and all(type(h)==int and 8<=h<32 for h in r[1])
+        and r[1]==list(range(r[1][0],r[1][-1]+1))
+        and r[2] in ("missed","paid","away","return")
+        and isinstance(r[3],str) and 0<len(r[3])<=40 and r[3].isprintable()
+        and all(isinstance(v,str) and re.fullmatch(r"\d{4}-\d\d-\d\d",v)
+                for v in (r[4:5] if r[2]=="missed" and r[5]=="" else r[4:])) for r in rows)
+
+
+def change_review(p,day,top,lower,plan,changes,base,total,floor):
+    if (lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
+            or any(day in move[:2] for move in p["moves"]) or floor is None
+            or p.get("notices",{}).get(str(day)) or p.get("public_leave",{}).get(str(day))
+            or any(str(v).strip() for v in p.get("hourly_leave",{}).get(str(day),[]))):
+        return
+    seen,cut = set(),set()
+    for _,slots,kind,*_ in changes:
+        if seen.intersection(slots) or not set(slots)<=set(plan):
+            return
+        seen.update(slots)
+        if kind in ("missed","return"):
+            cut.update(slots)
+    hours = sorted(set(plan)-cut)
+    if len(hours)+sum(len(r[1]) for r in changes if r[2]=="missed")<base:
+        return
+    actual = []
+    for row in p["details"].get(str(day),[]):
+        if row[0]!="休息" or any(str(v).strip() for v in row[3:]):
+            return
+        pair = re.fullmatch(r"([01]\d|2[0-3])(?::00)?[–-]([01]\d|2[0-4])(?::00)?",row[1])
+        if not pair or not str(row[2]).isdigit() or not 0<int(row[2])<=24:
+            return
+        start = int(pair[1])+(24 if int(pair[1])<8 else 0)
+        if (start+int(row[2]))%24!=int(pair[2])%24:
+            return
+        actual.extend(range(start,start+int(row[2])))
+    if (sorted(actual)!=plan or hours==plan or "休0" in top
+            or sum(map(int,re.findall(r"\d+",top)))!=len(plan)):
+        return
+    def fmt(slots):
+        ranges = []
+        for h in slots:
+            if ranges and ranges[-1][1]==h:
+                ranges[-1][1] += 1
+            else:
+                ranges.append([h,h+1])
+        return "、".join(("翌日" if a>=24 else "")+f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
+    why = "、".join(("跨月補回 "+r[5] if r[2]=="return" else "未休 "+r[4])+" "+r[3]
+                   for r in changes if r[2] in ("missed","return"))
+    label = f"{fmt(plan)} → {fmt(hours)}（{why}，校正後 {total-len(cut)}／應休 {floor}）"
+    return dict(original=plan,hours=hours,old=len(plan),changes=changes,total=total,floor=floor,
+                workdays=p["workdays"],label=label)
+
+
 def correction_items(people, plans, mode, year, rule=None):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
@@ -208,6 +265,8 @@ def correction_items(people, plans, mode, year, rule=None):
         else:
             plan = by_person.get((no,name))
         if plan is None or "實習" in p["role"]:
+            continue
+        if mode=="rest" and any(w.startswith("休息異動表") for w in p.get("warnings",[])):
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
         protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
@@ -224,6 +283,16 @@ def correction_items(people, plans, mode, year, rule=None):
         for day,(top,lower) in enumerate(zip(p["top"],p["lower"]),1):
             top, lower = "".join(top.split()), "".join(lower.split())
             earlier_zero |= "休0" in top
+            changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
+            if mode=="rest" and changes:
+                item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor)
+                if item:
+                    item.update(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
+                                label=f"{no} 番 {name}　{day} 日　"+item["label"])
+                    if p.get("personId"):
+                        item["personId"] = p["personId"]
+                    items[secrets.token_hex(16)] = item
+                continue
             rows = [r for r in p["details"].get(str(day),[]) if r[0]=="休息"]
             if len(rows)!=1 or not str(rows[0][2]).isdigit():
                 continue
@@ -1048,6 +1117,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             items = json.loads(review["items"])
                             extra["review"] = [items[k] for k in extra["selected"]]
                             extra["digest"] = review["digest"]
+                            if team["mode"]=="rest":
+                                source = storage() / "overtime" / "rest_sheet.txt"
+                                if source.is_file():
+                                    extra["restSheet"] = source.read_text("utf-8-sig").strip()
                     lease = secrets.token_hex(24)
                     db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
                                ("previewing" if preview else "writing", lease, now,
@@ -1661,7 +1734,7 @@ def valid_result(result, month):
     red = result.get("redDays",[])
     if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
         return False
-    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
@@ -1672,6 +1745,7 @@ def valid_result(result, month):
                and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)
                        and all(type(h)==int and 8<=h<32 for h in slots)
                        for d,slots in p.get("duty_slots",{}).items())
+               and valid_changes(p.get("rest_changes",[]),days)
                and isinstance(p.get("rest_sheet",[]),list)
                and all(isinstance(r,list) and len(r)==4 and all(type(r[i])==int for i in (0,1,3))
                        and 1<=r[0]<=days and 1<=r[1]<=24 and isinstance(r[2],str) and len(r[2])<=40

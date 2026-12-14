@@ -3663,6 +3663,29 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_calendar_changes(self):
+        from ambulance_bot.overtime_web import correction_items
+        r=[1,[29],"return","救護","2026-11-27","2026-12-02"]
+        p=dict(number="6",name="甲",role="隊員",top=["休3","休4"],lower=["",""],moves=[],
+               details={"1":[["休息","05-08","3",""]]},workdays=2,rest_total=7,rest_changes=[r])
+        def items():return list(correction_items([p],[(6,"甲",{1:[29,30,31]})],"rest",115).values())
+        self.assertEqual(items()[0]["hours"],[30,31])
+        from ambulance_bot.overtime_web import over_budget
+        self.assertIsNone(over_budget(items()))
+        self.assertEqual(over_budget(items()*2),6)
+        r[2]="missed"
+        r[1]=[29,30]
+        self.assertEqual(items()[0]["hours"],[31])
+        r[1]=[29]
+        r[2]="return"
+        p["rest_changes"]*=2
+        self.assertFalse(items())
+        p.update(top=["休2","休4"],rest_total=6,details={"1":[["休息","06-08","2",""]]})
+        p["rest_changes"]=[r]
+        self.assertFalse(items())
+        p.update(top=["休3","休4"],rest_total=7,details={"1":[["休息","05-08","3","更正"]]})
+        self.assertFalse(items())
+
     def test_overtime_staff_identity(self):
         from ambulance_bot.overtime_web import staff_key, bind_legacy, check_person, correction_items
         import sqlite3
