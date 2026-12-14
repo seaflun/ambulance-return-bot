@@ -38,6 +38,34 @@ test("calendar cause and repayment across midnight use verified slots",()=>{
   assert.equal(check([16,17]).events.length,0);
   assert.match(check([16,17]).issues.join(),/異動待核/);
 });
+test("sheet repayment closes daily gap independently of monthly extra and preserves manual choices",()=>{
+  const {suggestedMoves,moveError}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const plan={1:[30,31],2:[24,25,26,27]},moves=[[1,2,2,"火警"]];
+  const member={...p,workdays:2,top:["休0","休4","⊙"],gaps:{1:2},capacity:{2:2},
+    rest_sheet:[[1,2,"火警",2]],rest_changes:[[1,[30,31],"missed","火警","2026-12-01","2026-12-02"],
+      [2,[26,27],"paid","火警","2026-12-01","2026-12-02"]],
+    details:{1:[["休息","06-06","0",""]],2:[["休息","00-04","4",""]]}};
+  const check=(changes={},through=2)=>auditRow({...member,...changes},{...rule,extra:2},12,through,plan);
+  assert.equal(check().gap,0);
+  assert.equal(check().shortage,2);
+  assert.equal(check().remaining[1],0);
+  assert.deepEqual(check().moves,moves);
+  assert.deepEqual(check({moves}).moves,moves);
+  assert.equal(check({moves}).events.length,1);
+  assert.equal(check({},1).gap,2);
+  assert.ok(check({},1).later.includes("已排補回 2h"));
+  assert.equal(require("../WinPython_公務電腦使用包/static/overtime_sheet.js").delayText(12,1,"火警",2,1),"12/01休息時間因火警延誤，預計補於12/02");
+  assert.deepEqual(check({},1).events,[]);
+  assert.equal(check({details:{2:[["休息","01-05","4",""]]}}).gap,2);
+  assert.deepEqual(suggestedMoves(member,2,plan),moves);
+  assert.equal(moveError(member,moves,2,plan),"");
+  assert.ok(moveError({...member,rest_changes:[]},moves,2,plan));
+  plan[1]=[13,30,31];
+  member.rest_changes.push([1,[13],"return","換車","2026-11-28","2026-12-01"]);
+  assert.equal(check().gap,0);
+  assert.equal(check().events.length,1);
+  assert.doesNotMatch(notesText([check()]),/換車|跨月/);
+});
 test("one stop per period across duty, approval and statistics",()=>{
   const base={top:["○停2","休2","⊙"],lower:["停2","",""],details:{1:[["停休","08–10","2","火警出勤"]]}};
   const stats={1:[[2,2]]}, approvals={1:[[2,"超勤加班費","08:00–10:00","火警出勤"]]};
