@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
-  <title>超勤業務 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.0951') }}">
+  <title>超勤管理 · SinpoSmart</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.1149') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.1050') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1050') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1149') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -22,7 +22,7 @@
 <main>
   <form id="gate" hidden>
     <div class="icon"><svg><use href="#clock"/></svg></div>
-    <h1>超勤業務</h1>
+    <h1>超勤管理</h1>
     <p id="gateHint">輸入承辦密碼，查核每月勤務與休息紀錄。</p>
     <label id="adminGroup" hidden>後台管理密碼<input id="admin" type="password" autocomplete="off"></label>
     <label><span id="passLabel">超勤承辦密碼</span><input id="password" type="password" autocomplete="current-password" required maxlength="256"></label>
@@ -31,7 +31,7 @@
     <button type="button" class="plain" id="switch">重設承辦密碼</button>
   </form>
   <div id="workspace" hidden>
-    <div class="title row"><div><h1>超勤業務</h1><span id="time">每月勤務查核</span></div>
+    <div class="title row"><div><h1>超勤管理</h1><span id="time">每月勤務查核</span></div>
       <div class="row controls">
         <label class="picker officer">查詢幹部<select id="leader" disabled></select></label>
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
@@ -182,7 +182,7 @@
 </dialog>
 <dialog id="idleWarning" aria-labelledby="idleTitle">
   <h2 id="idleTitle">即將自動登出</h2>
-  <p>閒置滿 60 分鐘會自動登出。要繼續使用超勤業務嗎？</p>
+  <p>閒置滿 60 分鐘會自動登出。要繼續使用超勤管理嗎？</p>
   <p id="idleError" role="alert" hidden></p>
   <div class="row"><button id="idleLogout">登出</button><button class="primary" id="stay">繼續使用</button></div>
 </dialog>

@@ -815,13 +815,20 @@ $("printNotices").onclick=()=>{
 function teamReport(group){
   const notes=tab==="0";
   const headings=notes?["姓名","日期","備註"]:
-    ["番號","姓名","月輪休","休息時數","服勤","超勤","公假","停休","查核結果"];
+    ["番號","姓名","休假與休息","勤務時數","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
   for(const title of headings)tr.append(el("th",title));
   head.append(tr);
   const append=(row,value,span=1)=>{
     const cell=el("td");
     cell.rowSpan=span;cell.append(value||"—");row.append(cell);
+  };
+  const metric=(label,actual,limit,alert="")=>{
+    const line=el("div"), value=el("span",actual+" / "+limit);
+    line.className="metricLine";
+    if(alert)value.className=alert;
+    line.append(el("span",label),value);
+    return line;
   };
   for(const r of group){
     if(notes){
@@ -838,16 +845,15 @@ function teamReport(group){
     }
     const row=el("tr");
     append(row,r.p.number);append(row,personLink(r));
-    append(row,r.monthly+" / "+r.quota);
-    append(row,r.hours+" / "+(r.expected??"待核"));
-    if(r.shortage)row.lastElementChild.classList.add("shortage");
-    for(const key of ["duty","overtime"]){
+    const rest=el("div"), hours=el("div");
+    rest.append(metric("月輪休",r.monthly,r.quota),
+                metric("休息",r.hours,r.expected??"待核",r.shortage?"shortage":""));
+    for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
       const actual=r.p[key+"_hours"], limit=current.limits?.[key];
-      const value=el("span",(actual??"待查")+" / "+(limit??"未設定"));
-      value.className="hoursTotal";
-      if(actual!=null&&limit!=null&&actual>limit)value.classList.add("exceeded");
-      append(row,value);
+      const exceeded=actual!=null&&limit!=null&&actual>limit;
+      hours.append(metric(label,actual??"待查",limit??"未設定",exceeded?"exceeded":""));
     }
+    append(row,rest);append(row,hours);
     append(row,r.leave.length?el("div",r.leave.join("\n")):"—");
     const stops=el("div");
     for(const stop of r.stops){

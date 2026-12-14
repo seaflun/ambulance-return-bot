@@ -74,9 +74,12 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #preview{min-width:0;font-size:14px}
 #preview th{white-space:nowrap;z-index:1}
 #preview td{padding-block:13px}
-#preview:not(.notesTable) th:nth-child(8){width:27%}
-.hoursTotal{white-space:nowrap;font-variant-numeric:tabular-nums}
-.hoursTotal.exceeded{font-weight:650;color:var(--amber)}
+#preview:not(.notesTable) th:nth-child(-n+4){width:1%}
+#preview:not(.notesTable) th:nth-child(6){width:29%}
+.metricLine{display:flex;justify-content:space-between;gap:8px;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums}
+.metricLine+.metricLine{margin-top:4px}
+.metricLine>span:first-child{font-size:13px;color:var(--muted)}
+.metricLine .exceeded{font-weight:650;color:var(--amber)}
 #teamLive button{float:right;padding:2px 12px;min-height:26px}
 #limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0;border-top:1px solid var(--line)}
 #preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
@@ -120,7 +123,7 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #report>.row{justify-content:space-between;margin-top:0}
 #days td{overflow-wrap:anywhere}
 #report{margin-bottom:32px}
-#preview:not(.notesTable) th:last-child{width:16%}
+#preview:not(.notesTable) th:last-child{width:22%}
 #restSource{font-size:14px;color:var(--muted)}
 #daily table{table-layout:fixed}
 #daily th:first-child{width:6%}
@@ -205,5 +208,5 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamLive{margin:10px 0;padding:12px 18px;border-left:4px solid var(--accent);white-space:pre-wrap;overflow-wrap:anywhere}
 #teamLive.warn{border-left-color:currentColor}
 #teamSending:not(:empty){padding:10px 0;color:var(--accent)}
-#list button.shortage,#summary .shortage,#preview td.shortage{font-weight:700;color:#b1420a}
-@media(prefers-color-scheme:dark){#list button.shortage,#summary .shortage,#preview td.shortage{color:#ffac77}}
+#list button.shortage,#summary .shortage,#preview .metricLine .shortage{font-weight:700;color:#b1420a}
+@media(prefers-color-scheme:dark){#list button.shortage,#summary .shortage,#preview .metricLine .shortage{color:#ffac77}}

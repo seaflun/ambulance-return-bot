@@ -54,6 +54,14 @@ test("office leave adds one range to notes and surfaces errors or uncertain hour
   assert.equal(run({office:{...office,errors:{2:"內勤連休不可夾月輪休"}}}).state,"error");
   assert.equal(run({office:{...office,pending:{2:"內勤連休小時假待查"}}}).state,"review");
 });
+test("overtime portal and page use the same name",()=>{
+  const read=file=>require("node:fs").readFileSync(require("node:path").join(__dirname,"../WinPython_公務電腦使用包/templates",file),"utf8");
+  assert.match(read("nas_home.html"),/id="overtime-title">超勤管理</);
+  const page=read("overtime.html");
+  assert.match(page,/<title>超勤管理 · SinpoSmart<\/title>/);
+  assert.equal(page.match(/<h1>超勤管理<\/h1>/g)?.length,2);
+  assert.doesNotMatch(page,/超勤業務/);
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
