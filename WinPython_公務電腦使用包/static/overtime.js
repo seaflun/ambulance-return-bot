@@ -401,8 +401,11 @@ async function teamRequest(action){
   $("teamError").textContent="";
   $("teamSending").textContent=action==="confirm"?"正在送出"+(selectable?" "+selected.length+" 筆":"")+"，請稍候…":"";
   showTeamTarget();
+  if(selectable&&current.canPreviewSaved){
+    $("teamTarget").textContent+=" · 補查已取消，沿用 "+data().queried.replace("T"," ")+" 的總表";
+  }
   try{
-    if(action==="preview"&&selectable&&(!data()||current.state!=="done")){
+    if(action==="preview"&&selectable&&(!data()||(current.state!=="done"&&!current.canPreviewSaved))){
       $("teamPreview").disabled=$("teamMode").disabled=false;
       $("teamError").textContent="請先完成當月全隊查詢，再依查詢結果預覽。";
       return;
@@ -669,7 +672,18 @@ async function submit(action,fields={}){
   }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
   finally{working=false;queryState();$("year").disabled=$("month").disabled=false;}
 }
-for(const id of ["query","missing","duty","verify","cancel"])$(id).onclick=()=>submit(id);
+for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
+  const period=$("year").value+" 年 "+Number($("month").value)+" 月";
+  let target="全隊 · 只補查缺漏資料";
+  if(id==="query"){
+    target="查詢幹部："+$("leader").value+"\n符合同步日期時，會先同步全隊停補休時數。";
+  }else if(id==="duty"||id==="verify"){
+    const person=data().people[selected];
+    target=(person.number?person.number+" 番 · ":"")+person.name+"（使用本人帳號）";
+  }
+  if(confirm("確定要"+$(id).textContent+"？\n"+period+" · "+target))submit(id);
+};
+$("cancel").onclick=()=>submit("cancel");
 let audits=[],through=0;
 const states={all:"全部人員",error:"登打錯誤",review:"尚待處理",future:"待勤務日確認",done:"已完成"};
 function futureNotes(row){
@@ -841,28 +855,50 @@ function showNotices(){
   const panel=$("noticeContent");
   panel.replaceChildren();
   const all=audits.flatMap(r=>r.evidence.map(e=>({...e,p:r.p})));
-  const missing=all.filter(e=>!e.ref.source).length;
-  $("noticeTitle").textContent=month()+" 全隊公假通報 · "+all.length+" 筆 · 缺來源 "+missing+" 筆";
+  const pending=({ref})=>!ref.source||(!ref.travel&&ref.state!=="符合");
+  const grouped=new Map();
+  for(const entry of all){
+    const {ref}=entry;
+    const key=ref.source?[ref.source,ref.tab,ref.row].join("/"):"missing";
+    if(!grouped.has(key))grouped.set(key,[]);
+    grouped.get(key).push(entry);
+  }
+  $("noticeTitle").textContent=month()+" 全隊公假通報";
+  $("noticeCount").textContent=all.length+" 筆公假紀錄 · 待確認 "+all.filter(pending).length+" 筆（含缺來源 "+(grouped.get("missing")?.length||0)+" 筆）";
   $("printNotices").disabled=!all.length;
   if(!all.length)panel.append(el("p","所選月份未見公假。"));
-  const grouped=new Map();
-  for(const {p,d,ref,reason} of all){
-    const key=ref.source?[ref.source,ref.tab,ref.row].join("/"):"missing";
-    if(!grouped.has(key)){
-      const block=el("article");
-      if(ref.source){
-        const sheet=el("a","開啟整月電子通報");
-        sheet.href="https://docs.google.com/spreadsheets/d/"+encodeURIComponent(ref.source)+"/edit";
-        sheet.target="_blank";sheet.rel="noopener noreferrer";
-        block.append(noticeLink(ref),el("p",ref.excerpt||"通報未列工時計算，請查看原文及附件。"),sheet);
-      }else block.append(el("strong","待確認 · 缺通報，請補齊後再送件"));
-      grouped.set(key,block);
-      panel.append(block);
+  const priority=rows=>!rows[0].ref.source?0:rows.some(pending)?1:2;
+  for(const rows of [...grouped.values()].sort((a,b)=>priority(a)-priority(b))){
+    const ref=rows[0].ref, block=el("details"),summary=el("summary");
+    const names=[...new Set(rows.map(({p})=>p.number+" 番 "+p.name))];
+    const count=rows.filter(pending).length;
+    const badge=el("span",count?"待確認 "+count+" 筆":"已核對");
+    badge.className="badge "+(count?"review":"done");
+    const title=el("div");
+    title.append(el("strong",ref.source?ref.title:"缺少通報來源"),el("small",names.join("、")));
+    summary.append(title,badge);
+    block.append(summary);
+    const table=el("table"),head=table.createTHead().insertRow(),body=table.createTBody();
+    for(const label of ["日期","人員","事由","差勤","工時","檢核結果"])head.append(el("th",label));
+    for(const {p,d,reason,ref:item} of rows.sort((a,b)=>a.d-b.d)){
+      const period=p.public_leave?.[d]?.join("、")||"待確認";
+      const hours=item.travel?"—":item.hours?.join("、")||"待確認";
+      const tr=body.insertRow();
+      for(const value of [d+" 日",p.number+" 番 "+p.name,reason,period,hours,noticeStatus(item)])
+        tr.insertCell().textContent=value;
     }
-    const period=(p.public_leave?.[d]||[]).join("、");
-    const label=noticeStatus(ref);
-    grouped.get(key).append(el("div",p.number+" 番 "+p.name+"　"+d+" 日　"+reason+
-      "　差勤 "+(period||"待確認")+(ref.travel?"":"　工時 "+(ref.hours?.join("、")||"待確認"))+"　"+label));
+    block.append(table);
+    if(ref.source){
+      const link=noticeLink(ref),sheet=el("a","整月電子通報");
+      link.title=link.textContent;
+      link.textContent=ref.month+" 月 "+ref.tab+" 日 · 第 "+ref.row+" 列原文";
+      sheet.href="https://docs.google.com/spreadsheets/d/"+encodeURIComponent(ref.source)+"/edit";
+      sheet.target="_blank";sheet.rel="noopener noreferrer";
+      const links=el("div");
+      links.className="row";links.append(link,sheet);
+      block.append(el("p",ref.excerpt||"通報未列工時計算，請查看原文及附件。"),links);
+    }else block.append(el("p","請補齊通報後再送件。"));
+    panel.append(block);
   }
   $("noticeDialog").showModal();
 }
@@ -873,6 +909,7 @@ $("printNotices").onclick=()=>{
   const printout=el("section");
   printout.id="noticePrint";
   printout.append($("noticeTitle").cloneNode(true),$("noticeContent").cloneNode(true));
+  for(const group of printout.querySelectorAll("details"))group.open=true;
   document.body.append(printout);
   $("noticeDialog").close();
   try{window.print();}finally{printout.remove();}

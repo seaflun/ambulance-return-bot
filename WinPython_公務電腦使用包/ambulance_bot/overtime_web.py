@@ -914,7 +914,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if mode in ("rest","rotation"):
                     prior = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
                     saved = safe_result(prior)
-                    if not saved or prior["state"]!="done":
+                    if not saved or not correction_source(prior):
                         abort(409)
                     filename, files, folder = book_list(db,month)
                     if filename not in files or filename!=payload.get("book"):
@@ -955,8 +955,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(409)
             if mode in ("rest","rotation"):
                 review = db.execute("SELECT * FROM team_review WHERE job=?",(row["job"],)).fetchone()
-                if not review or not db.execute("SELECT 1 FROM months WHERE month=? AND job=? AND state='done'",
-                                               (month,review["source"])).fetchone():
+                if not review_current(db, month, review):
                     abort(409)
             if mode in ("cleanup","manual","rest","rotation"):
                 ids = payload.get("selected")
@@ -1103,6 +1102,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
+                                canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
                                 restReasons=rest_reasons(db, month, result))
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
@@ -1315,8 +1315,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         extra["selected"] = json.loads(selection[0])
                         if direct:
                             review = db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
-                            if not review or not db.execute("SELECT 1 FROM months WHERE month=? AND job=? AND state='done'",
-                                                           (team["month"],review["source"])).fetchone():
+                            if not review_current(db, team["month"], review):
                                 db.execute("UPDATE team SET state='failed',info='總表已變動，請重新預覽'")
                                 return response(task=None)
                             items = json.loads(review["items"])
@@ -1432,7 +1431,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             items = json.loads(review["items"])
                             ids = json.loads(db.execute("SELECT selected FROM team_selection WHERE job=?",(job,)).fetchone()[0])
                             log_corrections(db,team,[items[k] for k in ids],data.get("verified",[]),now)
-                        if review and prior and prior["state"]=="done" and prior["job"]==review["source"]:
+                        if review and correction_source(prior) and prior["job"]==review["source"]:
                             days = [[items[k]["no"],items[k]["name"],items[k]["day"]] for k in ids]
                             enqueue(db,dict(action="query",month=team["month"],leader=team["leader"],teamDays=days),
                                     now,secrets.token_hex(16))
@@ -1920,6 +1919,28 @@ def attach_office(db, result, month, calendar_file):
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
             p["office"] = dict(info,source=source)
+
+
+def correction_source(row):
+    if not row:
+        return False
+    if row["state"] == "done":
+        return True
+    if row["state"] != "cancelled":
+        return False
+    # A missing-only job leaves the previous monthly snapshot intact on cancellation.
+    try:
+        command = json.loads(row["command"])
+    except (ValueError, TypeError):
+        return False
+    return command == {"action":"missing", "month":row["month"]} and safe_result(row) is not None
+
+
+def review_current(db, month, review):
+    if not review:
+        return False
+    row = db.execute("SELECT * FROM months WHERE month=? AND job=?", (month,review["source"])).fetchone()
+    return correction_source(row)
 
 
 def safe_result(row):

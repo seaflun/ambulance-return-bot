@@ -4062,6 +4062,12 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual([v["day"] for v in items.values()],[day])
 
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
+        self._check_direct_refresh(False)
+
+    def test_overtime_cancelled_missing_keeps_correction_source(self):
+        self._check_direct_refresh(True)
+
+    def _check_direct_refresh(self, cancelled):
         import sqlite3, json
         from contextlib import closing
         from pathlib import Path
@@ -4090,6 +4096,16 @@ process.stdout.write(JSON.stringify(states));
             saved=dict(month="115-12",people=[p],queried="test",rule={})
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                 db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
+            if cancelled:
+                for state, action in [("cancelled","query"),("running","missing"),("cancelled","missing")]:
+                    with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
+                        db.execute("UPDATE months SET state=?,command=? WHERE month='115-12'",
+                                   (state,json.dumps(dict(action=action,month="115-12"))))
+                    if state!="cancelled" or action!="missing":
+                        self.assertEqual(team("preview").status_code,409)
+                read=self.client.post("/admin/overtime/month",headers=browser,json=dict(action="read",month="115-12"))
+                self.assertEqual(read.json["state"],"cancelled")
+                self.assertTrue(read.json["canPreviewSaved"])
             job=team("preview").json["job"]
             renewed=self.client.post("/admin/overtime/access",headers=browser,json=dict(action="renew"))
             self.assertEqual(renewed.status_code,200)

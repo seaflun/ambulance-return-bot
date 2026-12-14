@@ -161,13 +161,31 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 .noticeLine a,#noticeContent a{display:block;color:#0562bf;text-decoration:underline;text-underline-offset:3px}
 #preview .noticeLine a{display:inline-block;margin-left:8px;white-space:nowrap}
 #noticeDialog{width:min(1080px,90vw);max-height:85vh}
-#noticeContent article{border-top:1px solid #9da8b55c;padding:16px 0;line-height:1.65;break-inside:avoid}
+#noticeCount{margin:4px 0 18px;font-size:14px}
+#noticeContent details{border:1px solid var(--edge);border-radius:12px;margin-top:10px;padding:0 16px;background:#081627}
+#noticeContent summary{display:flex;align-items:center;gap:14px;cursor:pointer;color:var(--text);font-size:16px}
+#noticeContent summary:before{content:"";border:solid var(--cyan);border-width:0 2px 2px 0;width:7px;height:7px;transform:rotate(-45deg);flex:none}
+#noticeContent details[open] summary:before{transform:rotate(45deg)}
+#noticeContent summary div{min-width:0;overflow-wrap:anywhere}
+#noticeContent summary small{display:block;margin-top:4px;color:var(--muted)}
+#noticeContent .badge{margin-left:auto;font-size:13px}
+#noticeContent details p{white-space:pre-line;overflow-wrap:anywhere;font-size:14px;margin:14px 0}
+#noticeContent .row{margin-bottom:16px;font-size:14px}
+#noticeContent td:nth-child(-n+2){white-space:nowrap}
+#noticeContent td{overflow-wrap:anywhere}
+#noticeContent th{position:static;white-space:nowrap}
+#noticeDialog>.row #printNotices{margin-left:auto}
+#noticeDialog>.row #closeNotices{margin-left:0}
 #noticePrint{display:none}
 @media print{
  body:has(#noticePrint)>:not(#noticePrint){display:none!important}
  body:has(#noticePrint){min-width:0;background:white;color:black;margin:0}
  #noticePrint{display:block;font:11pt/1.5 sans-serif}
- #noticeContent a{color:black;text-decoration:none;font-weight:600}
+ #noticePrint :is(summary,p,a,th,small,.badge){color:black;background:white}
+ #noticePrint summary{font-size:12pt}
+ #noticePrint details{break-before:auto;border:0}
+ #noticePrint tr,#noticePrint summary{break-inside:avoid}
+ #noticePrint summary{break-after:avoid}
 }
 
 #queryLive{margin:0 0 16px;padding:16px 20px}

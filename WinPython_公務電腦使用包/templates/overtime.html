@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0230') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0230') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0230') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0240') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0240') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0240') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -195,7 +195,7 @@
 </dialog>
 <dialog id="noticeDialog" aria-labelledby="noticeTitle">
   <div class="row"><h2 id="noticeTitle"></h2><button id="printNotices">列印通報摘要</button><button id="closeNotices" class="plain">關閉</button></div>
-  <p>列出全隊公假，不受人員篩選影響。點選主旨可開啟該列通報原文並列印。送件前請確認主旨及內容。</p>
+  <p id="noticeCount"></p>
   <div id="noticeContent"></div>
 </dialog>
 <dialog id="idleWarning" aria-labelledby="idleTitle">
