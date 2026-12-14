@@ -3663,6 +3663,26 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_rest_settlement(self):
+        from ambulance_bot.overtime_web import correction_items, settle_rest
+        for old in (0,1):
+            p=dict(number="6",name="甲",role="隊員",top=[f"休{old}"],lower=[""],moves=[],
+                   details={"1":[["休息",f"06-0{6+old}",str(old),""]]},workdays=1,rest_total=old,
+                   rest_changes=[[1,list(range(30+old,32)),"missed","救護","2026-12-02",""]],
+                   rest_sheet=[[1,2-old,"救護",0]])
+            def items():
+                return list(correction_items([p],[(6,"甲",{1:[30,31]})],"rest",115,closed=True).values())
+            self.assertEqual(items()[0]["hours"],[30,31])
+            self.assertEqual(items()[0]["old"],old)
+            p["details"]["1"][0][3]="人工"
+            self.assertFalse(items())
+            p["details"]["1"]=[["休息","06-08","2",""]]
+            p.update(top=["休2"],rest_total=2)
+            self.assertFalse(items())
+            settle_rest(p)
+            self.assertEqual(p["rest_changes"][0][2],"away")
+            self.assertEqual(p["rest_sheet"],[])
+
     def test_overtime_calendar_changes(self):
         from ambulance_bot.overtime_web import correction_items
         r=[1,[29],"return","救護","2026-11-27","2026-12-02"]
@@ -3968,7 +3988,8 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(web.over_budget(items),8)
         stamp=datetime(2026,12,31,23,59,tzinfo=timezone(timedelta(hours=8))).timestamp()
         self.assertIsNone(web.over_budget(items,"115-12",stamp))
-        self.assertEqual(web.over_budget(items,"115-12",stamp+60),8)
+        self.assertIsNone(web.over_budget(items,"115-12",stamp+8*3600))
+        self.assertEqual(web.over_budget(items,"115-12",stamp+8*3600+60),8)
         self.assertIsNone(web.over_budget(items[:1]))
         p["moves"]=[[1,2,2,"勤務"]]
         self.assertEqual(candidates(),[])

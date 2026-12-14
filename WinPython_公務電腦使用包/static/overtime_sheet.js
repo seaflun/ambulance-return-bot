@@ -4,21 +4,26 @@ function delayText(month,day,reason,to){
   const date=d=>String(month).padStart(2,"0")+"/"+String(d).padStart(2,"0");
   return date(day)+"休息時間因"+reason+"延誤"+(to?"，補於"+date(to):"。");
 }
+function carried(p,day){
+  return p.rest_changes?.some(([d,,kind])=>d===day&&(kind==="away"||kind==="return"));
+}
 function repaymentDays(p,day,hours,extra,plan){
+  if(carried(p,day))return [];
   if(!(hours>0))return [];
   const spare={...p.capacity};
   for(const [from,to,h] of p.moves){
     if(from!==day)spare[to]=(spare[to]||0)-h;
   }
-  const eligible=Object.keys(spare).map(Number).filter(d=>plan?.[d]!=="公假");
+  const eligible=Object.keys(spare).map(Number).filter(d=>plan?.[d]!=="公假"&&!carried(p,d));
   if(eligible.reduce((sum,d)=>sum+spare[d],0)-hours<extra)return [];
   return eligible.filter(d=>d>day&&spare[d]>=hours);
 }
 
 function moveError(p,moves,extra,plan){
   const left={...p.gaps}, spare={...p.capacity};
-  for(const day of Object.keys(spare))if(plan?.[day]==="公假")delete spare[day];
+  for(const day of Object.keys(spare))if(plan?.[day]==="公假"||carried(p,+day))delete spare[day];
   for(const [from,to,h,why] of moves){
+    if(carried(p,from)||carried(p,to))return "跨月異動不可重複列入當月遞補。";
     if(!why)return "請填寫每筆遞補的原因。";
     if(from>=to)return "補回日須晚於原日。";
     if(plan?.[from]==="公假"||!(left[from]>=h))return from+" 日剩餘缺額不足，請核對原日。";
@@ -31,7 +36,8 @@ function moveError(p,moves,extra,plan){
 
 function suggestedMoves(p,extra,plan,reasons={}){
   const spare={...p.capacity}, left={...p.gaps}, result=[], reserved=new Set();
-  for(const d of Object.keys(spare))if(plan?.[d]==="公假")delete spare[d];
+  for(const d of Object.keys(spare))if(plan?.[d]==="公假"||carried(p,+d))delete spare[d];
+  for(const d of Object.keys(left))if(carried(p,+d))reserved.add(+d);
   for(const [day,to,h] of p.moves){
     reserved.add(day);
     spare[to]=(spare[to]||0)-h;
@@ -179,7 +185,7 @@ function monthlyEvents(p,month,plan,reasons){
     }
   });
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
-    record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
+    if(!carried(p,from)&&!carried(p,to))record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
   changeNotes(p,plan,record,reasons);
   for(const [day,span,body] of p.office?.notes||[])events.push([day,clean(body),span]);
   events.sort((a,b)=>a[0]-b[0]);
@@ -252,12 +258,10 @@ function changeTarget(p,day,plan){
 
 function changeNotes(p,plan,record,reasons){
   for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
-    if(kind==="paid"||!changeTarget(p,d,plan)?.verified)continue;
+    if(kind!=="missed"||!changeTarget(p,d,plan)?.verified)continue;
     const date=iso=>iso.slice(5).replace("-","/");
     const cause=date(from)+"因"+(kind==="missed"&&reasons?.[d]||why)+"未休"+slots.length+"小時";
-    if(kind==="return"||kind==="away"){
-      record(d,cause+"，跨月補於"+date(to)+"（異動表日期，本月依原排登打）");
-    }else if(!p.moves.some(([src])=>src===d)){
+    if(!p.moves.some(([src])=>src===d)){
       const paid=(p.rest_changes||[]).find(r=>r[2]==="paid"&&r[4]===from&&r[5]===to&&r[3]===why);
       const verified=paid&&changeTarget(p,paid[0],plan)?.verified;
       record(d,cause+(verified?"，補於"+date(to):"，待核對補回")+"（異動表日期）");
@@ -395,6 +399,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   else if(p.basic_hours!=null&&(calc.overtime===null||p.duty_hours==null||p.overtime_hours==null))issues.add("工時待核");
   p.top.forEach((cell,i)=>{
     const day=i+1, isOff=/[○⊙]/.test(cell);
+    if(p.rest_changes?.some(r=>r[0]===day&&r[2]==="away"&&!r[5]))issues.add(day+" 日跨月待補");
     if(!cell.trim())(day>through?later:errors).add(day+" 日基準表空白");
     else if(!isOff&&!/休\s*\d/.test(cell)&&/[公△補●]\s*\d/.test(cell))
       (day>through?later:errors).add(day+" 日缺休息紀錄");

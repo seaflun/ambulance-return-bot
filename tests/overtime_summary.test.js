@@ -13,11 +13,20 @@ test("roster splits only the exact carried slots from the original plan",()=>{
   assert.equal(restText([29,30,31]),"翌日 05-08");
   assert.equal(restText([29,30,31],[[2,[29],"away"]]),"翌日 05-08");
 });
-test("calendar repayment retains actual dates and requires matching readback",()=>{
+test("cross-month repayment stays out of official remarks",()=>{
   const item={...p,rest_changes:[[2,[29],"return","救護","2026-11-27","2026-12-03"]]};
   const check=time=>auditRow({...item,details:{2:[["休息",time,"2",""]]}},rule,12,3,{2:[29,30,31]});
-  assert.match(JSON.stringify(check("06-08").events),/11.27.*救護.*12.03/);
+  assert.deepEqual(check("06-08").events,[]);
+  assert.equal(notesText([check("06-08")]),"甲\t\t無");
+  assert.doesNotMatch(JSON.stringify(check("06-08").events),/跨月|救護/);
   assert.doesNotMatch(JSON.stringify(check("05-07").events),/11.27/);
+});
+test("settled carry stays internal even when an old move exists",()=>{
+  const item={...p,top:["休2","休4","⊙"],rest_changes:[[1,[12],"away","火警","2026-12-01",""]],
+    moves:[[1,2,1,"火警"]],details:{1:[["休息","12-14","2",""]]}};
+  const row=auditRow(item,rule,12,3,{1:[12,13]});
+  assert.deepEqual(row.events,[]);
+  assert.doesNotMatch(notesText([row]),/火警|跨月/);
 });
 test("calendar cause and repayment across midnight use verified slots",()=>{
   const item={...p,top:["休0","休4","⊙"],rest_changes:[

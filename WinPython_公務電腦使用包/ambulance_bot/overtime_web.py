@@ -148,8 +148,23 @@ def rest_edges(db,month):
 
 
 def current_duty_month(month, now):
-    today = datetime.fromtimestamp(now,timezone(timedelta(hours=8)))
-    return month==f"{today.year-1911:03}-{today.month:02}"
+    return month == fire_month(now)
+
+
+def fire_month(now):
+    duty = datetime.fromtimestamp(now,timezone(timedelta(hours=8))) - timedelta(hours=8)
+    return f"{duty.year-1911:03}-{duty.month:02}"
+
+
+def settle_rest(person):
+    """Project closed, unpaid slots for display only. Keep the raw sheet for Worker checks."""
+    waiting = set()
+    for row in person.get("rest_changes",[]):
+        if row[2]=="missed" and not row[5]:
+            waiting.add(row[0])
+            row[2] = "away"
+    if waiting:
+        person["rest_sheet"] = [r for r in person.get("rest_sheet",[]) if r[0] not in waiting or r[3]]
 
 
 def over_budget(items, month=None, now=None):
@@ -159,6 +174,8 @@ def over_budget(items, month=None, now=None):
     for item in items:
         if "floor" in item:
             no = item["no"]
+            if item["old"]<=len(item["hours"]):
+                continue
             reductions[no] = reductions.get(no,0)+item["old"]-len(item["hours"])
             if item["total"]-reductions[no]<item["floor"]:
                 return no
@@ -245,35 +262,47 @@ def valid_changes(rows,days):
                 for v in (r[4:5] if r[2]=="missed" and r[5]=="" else r[4:])) for r in rows)
 
 
-def change_review(p,day,top,lower,plan,changes,base,total,floor):
+def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
     if (lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
             or any(day in move[:2] for move in p["moves"]) or floor is None
             or p.get("notices",{}).get(str(day)) or p.get("public_leave",{}).get(str(day))
             or any(str(v).strip() for v in p.get("hourly_leave",{}).get(str(day),[]))):
         return
     seen,cut = set(),set()
-    for _,slots,kind,*_ in changes:
+    carry = set()
+    for _,slots,kind,_,_,dest in changes:
         if seen.intersection(slots) or not set(slots)<=set(plan):
             return
         seen.update(slots)
-        if kind in ("missed","return"):
+        if kind=="away" or (closed and kind=="missed" and not dest):
+            carry.update(slots)
+        elif kind in ("missed","return"):
             cut.update(slots)
     hours = sorted(set(plan)-cut)
     if len(hours)+sum(len(r[1]) for r in changes if r[2]=="missed")<base:
         return
+    restore = bool(carry)
+    if restore and (cut or any(r[2]=="paid" for r in changes)):
+        return
     actual = []
-    for row in p["details"].get(str(day),[]):
+    rows = p["details"].get(str(day),[])
+    if not rows:
+        return
+    for row in rows:
         if row[0]!="休息" or any(str(v).strip() for v in row[3:]):
             return
         pair = re.fullmatch(r"([01]\d|2[0-3])(?::00)?[–-]([01]\d|2[0-4])(?::00)?",row[1])
-        if not pair or not str(row[2]).isdigit() or not 0<int(row[2])<=24:
+        if not pair or not str(row[2]).isdigit() or not 0<=int(row[2])<=24:
             return
         start = int(pair[1])+(24 if int(pair[1])<8 else 0)
         if (start+int(row[2]))%24!=int(pair[2])%24:
             return
+        if not int(row[2]) and (not restore or len(rows)!=1 or start not in plan or top!="休0"):
+            return
         actual.extend(range(start,start+int(row[2])))
-    if (sorted(actual)!=plan or hours==plan or "休0" in top
-            or sum(map(int,re.findall(r"\d+",top)))!=len(plan)):
+    expected = sorted(set(plan)-carry)
+    if (sorted(actual)!=expected or hours==expected or len(set(plan))!=len(plan)
+            or sum(map(int,re.findall(r"\d+",top)))!=len(actual)):
         return
     def fmt(slots):
         ranges = []
@@ -285,12 +314,14 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor):
         return "、".join(("翌日" if a>=24 else "")+f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
     why = "、".join(("跨月補回 "+r[5] if r[2]=="return" else "未休 "+r[4])+" "+r[3]
                    for r in changes if r[2] in ("missed","return"))
-    label = f"{fmt(plan)} → {fmt(hours)}（{why}，校正後 {total-len(cut)}／應休 {floor}）"
-    return dict(original=plan,hours=hours,old=len(plan),changes=changes,total=total,floor=floor,
+    if restore:
+        why = "跨月待補，恢復原排" if any(not r[5] for r in changes) else "跨月補回，恢復原排"
+    label = f"{fmt(expected)} → {fmt(hours)}（{why}，校正後 {total+len(hours)-len(actual)}／應休 {floor}）"
+    return dict(original=plan,hours=hours,old=len(actual),restore=restore,changes=changes,total=total,floor=floor,
                 workdays=p["workdays"],label=label)
 
 
-def correction_items(people, plans, mode, year, rule=None, *, open_month=False):
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
@@ -324,7 +355,7 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False):
             earlier_zero |= "休0" in top
             changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
             if mode=="rest" and changes:
-                item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor)
+                item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor,closed)
                 if item:
                     item.update(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                                 label=f"{no} 番 {name}　{day} 日　"+item["label"])
@@ -804,7 +835,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     raw = book_bytes(folder,filename)
                     try:
                         items = correction_items(saved["people"],book_roster(raw,month,with_hours=True),
-                                                 mode,int(month[:3]),saved.get("rule"),open_month=current_duty_month(month,now))
+                                                 mode,int(month[:3]),saved.get("rule"),open_month=current_duty_month(month,now),
+                                                 closed=month<fire_month(now))
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
                     choices = {k:v["label"] for k,v in items.items()}
@@ -837,6 +869,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(400)
                 if mode=="rest":
                     items = json.loads(review["items"])
+                    if any(bool(items[k].get("restore")) != (month<fire_month(now))
+                           for k in ids for r in items[k].get("changes",[]) if r[2]=="missed" and not r[5]):
+                        abort(409)
                     blocked = over_budget([items[k] for k in ids],month,now)
                     if blocked is not None:
                         return response(overBudget=blocked)
@@ -950,6 +985,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
                     progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
                 if result:
+                    if month < fire_month(now):
+                        for person in result["people"]:
+                            settle_rest(person)
                     evidence = storage() / "overtime" / "signed_hours.json"
                     if evidence.is_file():
                         try:
@@ -1732,7 +1770,24 @@ def attach_office(db, result, month, calendar_file):
             if identity and p.get("personId"):
                 members[identity] = p if identity not in members else None
         return members
-    before = adjacent(first-timedelta(days=1))
+    previous = first-timedelta(days=1)
+    before = adjacent(previous)
+    if f"{previous.year-1911:03}-{previous.month:02}" < fire_month(time.time()):
+        for p in result["people"]:
+            prior = before.get(staff_key(p))
+            if prior:
+                returned = [(r[4],r[3],len(r[1])) for r in p.get("rest_changes",[]) if r[2]=="return"]
+                pending = []
+                for r in prior.get("rest_changes",[]):
+                    if r[2]!="missed" or r[5]:
+                        continue
+                    match = (r[4],r[3],len(r[1]))
+                    if match in returned:
+                        returned.remove(match)
+                    else:
+                        pending.append(r)
+                if pending:
+                    p["priorRest"] = pending
     after = adjacent(first+timedelta(days=31))
     red = result.get("redDays") or None
     source = "輪休基準表"

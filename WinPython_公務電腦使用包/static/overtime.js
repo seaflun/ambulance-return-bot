@@ -1014,6 +1014,8 @@ function render(){
   if(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效"))$("summary").append("　已補足");
   if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
   $("warnings").replaceChildren(...p.warnings.filter(visibleWarning).map(v=>el("p",v)));
+  for(const [,slots,,why,from] of p.priorRest||[])
+    $("warnings").append(el("p",from+" "+why+" 未休 "+slots.length+" 小時，跨月待補（依上月查核）"));
   loadRest();
   const plan=personPlan(p);
   $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
@@ -1027,14 +1029,15 @@ function render(){
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
     for(const [start,span,body] of office?.notes||[])if(start===d)msg.push(span+" "+body);
+    for(const [day,slots,kind,why,from,to] of p.rest_changes||[]){
+      if(day===d&&(kind==="return"||kind==="away"))
+        msg.push(from+" 因"+why+"未休 "+slots.length+" 小時，"+(to?"跨月補於 "+to:"跨月待補")+"（本月依原排登打）");
+    }
     const adjustment=changeTarget(p,d,plan);
     const reason=current.restReasons?.[selected]?.[d]||p.moves.find(([src])=>src===d)?.[3]||
       (adjustment?.rows||[]).filter(r=>r[2]==="missed").map(r=>r[3]).join("、");
     if(adjustment?.pending)msg.push("異動表與原班表不符，請核對勤務日及時段");
     else if(adjustment){
-      for(const [,slots,kind,why,from,to] of adjustment.rows){
-        if(kind==="return"||kind==="away")msg.push("跨月 · "+from+" "+why+" → "+to+" 補回 "+slots.length+" 小時");
-      }
       if(!adjustment.verified)msg.push("異動表應登 "+(adjustment.target.length?restText(adjustment.target):"休0"));
     }
     const away=verifiedDeparture(p,d);
@@ -1042,7 +1045,7 @@ function render(){
     for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!p.moves.some(([src])=>src===day))
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，補於 "+to+" 日":"，待補回"));
     const linked=p.moves.filter(([from])=>from===d);
-    const delayed=reason&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
+    const delayed=reason&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.rotationDays.has(d)?0:(p.gaps[d]||0)-p.moves.reduce((sum,[a,b,h])=>sum+(a===d&&b<=through?h:0),0);
     if(p.gaps[d]&&!audit.rotationDays.has(d))msg.push(d>through?"休息 · "+states.future:remaining>0?"尚缺 "+remaining+" 小時":"已補足");
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
