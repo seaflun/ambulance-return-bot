@@ -171,6 +171,15 @@ def staff_key(person):
     return (person["name"],str(person["number"])) if person["number"] else None
 
 
+def identity_warnings(person):
+    warnings = list(person.get("warnings",[]))
+    if person.get("role")=="分隊長":
+        return [w for w in warnings if w not in ("固定身分待核，已略過本人補查","固定身分待核，未連結跨月資料")]
+    if person.get("personId")=="":
+        warnings.append("固定身分待核，未連結跨月資料")
+    return warnings
+
+
 def check_person(result, data):
     i = data.get("index")
     if not result or type(i)!=int or not 0<=i<len(result["people"]):
@@ -529,6 +538,8 @@ def claim_readback(db,folder,now,names,version):
         command = dict(month=prior["month"])
         if request["action"] in ("verify","duty","signed"):
             index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
+            if request["action"] in ("verify","duty") and result["people"][index].get("role")=="分隊長":
+                return None
             command.update(action=request["action"],index=index)
             if request.get("refresh") is True:
                 if request["action"]!="duty" or request["number"]!="5" or prior["month"]!="115-12":
@@ -762,10 +773,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action == "read":
                 if not row:
                     return response(state="empty")
+                can_confirm = row["state"] == "ready" and row["owner"] == owner
+                choices = json.loads(selection["choices"]) if selection and can_confirm else {}
+                change_ids = []
+                if choices and row["mode"] == "rest":
+                    review = db.execute("SELECT items FROM team_review WHERE job=?", (row["job"],)).fetchone()
+                    if review:
+                        change_ids = [k for k,v in json.loads(review[0]).items() if k in choices and v.get("changes")]
                 return response(**team_status(db), job=row["job"], leader=row["leader"],
-                                choices=json.loads(selection["choices"]) if selection and row["state"] == "ready"
-                                and row["owner"] == owner else {},
-                                can_confirm=row["state"] == "ready" and row["owner"] == owner)
+                                choices=choices, changeIds=change_ids, can_confirm=can_confirm)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
                     or mode not in ("initial","correct","cleanup","manual","rest","rotation")):
@@ -943,8 +959,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         except (OSError,ValueError,TypeError,KeyError):
                             app.logger.warning("Cannot verify signed training hours")
                     for person in result["people"]:
-                        if person.get("personId")=="":
-                            person["warnings"].append("固定身分待核，未連結跨月資料")
+                        person["warnings"] = identity_warnings(person)
                     travel_review(db,month,result)
                     attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
@@ -990,6 +1005,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 index = data.get("index")
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
                     abort(400)
+                if action in ("verify","duty") and previous["people"][index].get("role")=="分隊長":
+                    abort(403)
                 command["index"] = check_person(previous,data)
                 if action=="signed":
                     if not attachment_target(previous["people"][index],data.get("day")):

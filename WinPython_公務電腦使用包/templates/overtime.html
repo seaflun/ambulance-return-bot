@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0043') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0043') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0043') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0100') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0100') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0100') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -83,6 +83,7 @@
             <button id="restByPerson" aria-pressed="true">依人員</button>
             <button id="restByDay" aria-pressed="false">依日期</button>
           </div>
+          <select id="restSourceFilter" aria-label="篩選校正來源" title="只看異動表校正時，會取消其他來源的勾選"></select>
           <select id="restPerson" aria-label="篩選番號及姓名"></select>
           <select id="restDay" aria-label="篩選日期"></select>
           <button id="restReset" class="plain">重設篩選</button>

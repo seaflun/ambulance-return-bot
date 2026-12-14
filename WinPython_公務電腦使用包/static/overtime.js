@@ -232,7 +232,7 @@ function refreshRest(){
     box.indeterminate=picked>0&&!box.checked;
     count.textContent=picked+" / "+items.length;
   }
-  const filtered=$("restPerson").value||$("restDay").value;
+  const filtered=$("restSourceFilter").value||$("restPerson").value||$("restDay").value;
   const picked=visible.filter(id=>ids.has(id)).length;
   const hidden=ids.size-picked;
   $("restAll").textContent=(filtered?"全選篩選結果":"全選")+" "+visible.length+" 筆";
@@ -260,7 +260,7 @@ function renderRest(){
   $("restByDay").setAttribute("aria-pressed",by==="day");
   restSelection.groups=[];
   restSelection.visible=[];
-  for(const {title,items} of restGroups(choices,by,person,day)){
+  for(const {title,items} of restGroups(choices,by,person,day,$("restSourceFilter").value,restSelection.changeIds)){
     const section=el("div");
     if(items[0].bulk){
       const header=el("label"),box=el("input"),count=el("small");
@@ -296,8 +296,9 @@ function renderRest(){
   if(!list.childElementCount)list.append(el("p","此範圍沒有可校正的休息時間。"));
   refreshRest();
 }
-function startRest(choices){
-  restSelection={choices,by:"person",ids:new Set()};
+function startRest(choices,changeIds=[]){
+  restSelection={choices,by:"person",ids:new Set(),changeIds:new Set(changeIds)};
+  $("restSourceFilter").replaceChildren(new Option("全部校正",""),new Option("異動表校正","changes"));
   $("restTools").hidden=false;
   const people=restGroups(choices,"person").filter(g=>g.items[0].bulk);
   const days=restGroups(choices,"day").filter(g=>g.items[0].bulk);
@@ -308,7 +309,13 @@ function startRest(choices){
 $("restByPerson").onclick=()=>{restSelection.by="person";renderRest();};
 $("restByDay").onclick=()=>{restSelection.by="day";renderRest();};
 $("restPerson").onchange=$("restDay").onchange=renderRest;
-$("restReset").onclick=()=>{$("restPerson").value=$("restDay").value="";renderRest();};
+$("restSourceFilter").onchange=()=>{
+  if($("restSourceFilter").value==="changes"){
+    for(const id of restSelection.ids)if(!restSelection.changeIds.has(id))restSelection.ids.delete(id);
+  }
+  renderRest();
+};
+$("restReset").onclick=()=>{$("restSourceFilter").value=$("restPerson").value=$("restDay").value="";renderRest();};
 $("restAll").onclick=()=>setRest(restSelection.visible,true);
 $("restNone").onclick=()=>setRest(restSelection.visible,false);
 $("cleanupList").onchange=()=>{
@@ -387,7 +394,7 @@ async function teamRequest(action){
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
     $("teamConfirm").disabled=!reviewed||selectable;
     if(reviewed&&target.mode==="rest"){
-      startRest(r.choices||{});
+      startRest(r.choices||{},r.changeIds);
     }else if(reviewed&&selectable){
       for(const [id,text] of Object.entries(r.choices||{})){
         const label=document.createElement("label"), box=document.createElement("input");
@@ -996,6 +1003,7 @@ function loadRest(){
 }
 function render(){
   const p=person();
+  for(const id of ["duty","verify"])$(id).hidden=p.role==="分隊長";
   $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
   $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
   const audit=audits[selected];

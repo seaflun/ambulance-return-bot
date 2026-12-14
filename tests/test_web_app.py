@@ -3686,6 +3686,15 @@ process.stdout.write(JSON.stringify(states));
         p.update(top=["休3","休4"],rest_total=7,details={"1":[["休息","05-08","3","更正"]]})
         self.assertFalse(items())
 
+    def test_overtime_captain_warnings(self):
+        from ambulance_bot.overtime_web import identity_warnings
+        captain=dict(role="分隊長",number="9",personId="",warnings=[
+            "固定身分待核，已略過本人補查","統計查詢未確認"])
+        member=dict(captain,role="隊員",number="1")
+        self.assertEqual(identity_warnings(captain),["統計查詢未確認"])
+        self.assertIn("固定身分待核，未連結跨月資料",identity_warnings(member))
+        self.assertEqual(len(captain["warnings"]),2)
+
     def test_overtime_staff_identity(self):
         from ambulance_bot.overtime_web import staff_key, bind_legacy, check_person, correction_items
         import sqlite3
@@ -4016,9 +4025,18 @@ process.stdout.write(JSON.stringify(states));
             job=team("preview").json["job"]
             renewed=self.client.post("/admin/overtime/access",headers=browser,json=dict(action="renew"))
             self.assertEqual(renewed.status_code,200)
-            choices=team("read").json["choices"]
+            preview=team("read").json
+            self.assertEqual(preview["changeIds"],[])
+            choices=preview["choices"]
             self.assertEqual(len(choices),2)
             token=next(k for k,v in choices.items() if "1 日" in v)
+            with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
+                raw=db.execute("SELECT items FROM team_review WHERE job=?",(job,)).fetchone()[0]
+                items=json.loads(raw)
+                other=next(k for k in choices if k!=token)
+                items[other]["changes"]=[[2,[14],"missed","火警出勤","12/02",""]]
+                db.execute("UPDATE team_review SET items=? WHERE job=?",(json.dumps(items),job))
+            self.assertEqual(team("read").json["changeIds"],[other])
             self.assertEqual(team("confirm",job=job,selected=["invalid"]).status_code,400)
             self.assertEqual(team("confirm",job=job,selected=[token]).status_code,200)
             self.assertEqual(team("read").json["count"], 1)

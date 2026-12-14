@@ -477,9 +477,10 @@ function notesText(group){
     [i?"":r.p.name,date,body].map(safe).join("\t")).join("\n")).join("\n\n");
 }
 
-function restGroups(choices, by, person="", day=""){
+function restGroups(choices, by, person="", day="", source="", changeIds=new Set()){
   const rows=[];
   for(const [id,text] of Object.entries(choices)){
+    if(source==="changes"&&!changeIds.has(id))continue;
     const match=/^(\d+) 番 (.+?)　(\d{1,2}) 日　(.+?) → (.+)$/.exec(text);
     if(!match){
       if(!person&&!day)rows.push({id,text,bulk:false});
