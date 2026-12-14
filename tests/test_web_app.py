@@ -3936,6 +3936,17 @@ process.stdout.write(JSON.stringify(states));
                     details={"1":[["休息","08–10","2",""]]})
         self.assertEqual(correction_items([person],plans,"rest",115),{})
 
+    def test_overtime_neighbor_excel_dates(self):
+        from ambulance_bot import overtime_web as web
+        from unittest.mock import patch
+        with patch.object(web,"book_list",return_value=("book",{"book":0},None)), \
+                patch.object(web,"book_bytes",return_value=b"test"), \
+                patch.object(web,"book_roster",return_value=[(1,"甲",{30:[30,31],1:[28,29],5:[13,14,15]})]):
+            edges=web.rest_edges(None,"115-12")
+            self.assertEqual(edges["2026-11-30"]["甲"],[30,31])
+            self.assertEqual(edges["2027-01-01"]["甲"],[28,29])
+            self.assertEqual(edges["2027-01-05"]["甲"],[13,14,15])
+
     def test_overtime_reduce_four(self):
         from ambulance_bot import overtime_web as web
         p=dict(name="甲",number="8",role="隊員",moves=[],top=["休4","休4","休2"],
@@ -3946,6 +3957,9 @@ process.stdout.write(JSON.stringify(states));
         items=candidates()
         self.assertEqual([i["day"] for i in items],[1,2])
         self.assertEqual(web.over_budget(items),8)
+        stamp=datetime(2026,12,31,23,59,tzinfo=timezone(timedelta(hours=8))).timestamp()
+        self.assertIsNone(web.over_budget(items,"115-12",stamp))
+        self.assertEqual(web.over_budget(items,"115-12",stamp+60),8)
         self.assertIsNone(web.over_budget(items[:1]))
         p["moves"]=[[1,2,2,"勤務"]]
         self.assertEqual(candidates(),[])
@@ -3953,6 +3967,10 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(candidates(),[])
         p.update(rest_sheet=[],workdays=4)
         self.assertEqual(candidates(),[])
+        self.assertEqual(web.correction_items([p],[(8,"甲",{1:[30,31]})],"rest",115,open_month=True),{})
+        current=dict(p,workdays=3,top=["休4","休2","休2"],rest_total=8)
+        self.assertTrue(web.correction_items([current],[(8,"甲",{1:[30,31]})],"rest",115,open_month=True))
+        self.assertFalse(web.correction_items([current],[(8,"甲",{1:[30,31]})],"rest",115))
         p.update(workdays=3,lower=["公2","補8",""])
         self.assertEqual(candidates(),[])
 

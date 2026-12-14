@@ -49,14 +49,14 @@ def book_bytes(folder, name):
     return raw
 
 
-def rest_plans(book, members, days):
+def rest_plans(book, members, days, only_day=None):
     from collections import Counter
     numbers = Counter(no for no, _, _ in members)
     names = Counter(name for _, name, _ in members)
     plans = {no: {} for no, name, role in members if numbers[no] == names[name] == 1
              and role in ("幹部","A班","B班","隊員")}
     roster = {no:name for no,name,_ in members if no in plans}
-    for day in range(1, days+1):
+    for day in ([only_day] if only_day else range(1, days+1)):
         if f"{day}號" not in book.sheetnames:
             continue
         sheet = book[f"{day}號"]
@@ -93,7 +93,7 @@ def rest_plans(book, members, days):
     return [(no,name,plans[no]) for no,name,_ in members if no in plans]
 
 
-def book_roster(raw, month, *, with_hours=False):
+def book_roster(raw, month, *, with_hours=False, only_day=None):
     import openpyxl
     year, number = map(int, month.split("-"))
     book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
@@ -118,13 +118,43 @@ def book_roster(raw, month, *, with_hours=False):
         if not members:
             raise ValueError
         if with_hours:
-            return rest_plans(book, members, calendar.monthrange(year+1911, number)[1])
+            return rest_plans(book, members, calendar.monthrange(year+1911, number)[1],only_day)
         return sorted(members)
     finally:
         book.close()
 
 
-def over_budget(items):
+def rest_edges(db,month):
+    """Read the last duty day and next month repayment evidence from the selected books."""
+    from werkzeug.exceptions import HTTPException
+    from zipfile import BadZipFile
+    year,number = map(int,month.split("-"))
+    first = datetime(year+1911,number,1)
+    edges = {}
+    for date in (first-timedelta(days=1),(first+timedelta(days=31)).replace(day=1)):
+        key = f"{date.year-1911:03}-{date.month:02}"
+        try:
+            name,files,folder = book_list(db,key)
+            if name not in files:
+                continue
+            prior = date<first
+            plans = book_roster(book_bytes(folder,name),key,with_hours=True,only_day=date.day if prior else None)
+            for day in ([date.day] if prior else range(1,calendar.monthrange(date.year,date.month)[1]+1)):
+                stamp = date.replace(day=day).date().isoformat()
+                edges[stamp] = {person:days.get(day,[]) for _,person,days in plans}
+        except (HTTPException,OSError,ValueError,TypeError,KeyError,IndexError,BadZipFile):
+            continue
+    return edges
+
+
+def current_duty_month(month, now):
+    today = datetime.fromtimestamp(now,timezone(timedelta(hours=8)))
+    return month==f"{today.year-1911:03}-{today.month:02}"
+
+
+def over_budget(items, month=None, now=None):
+    if month and current_duty_month(month,now if now is not None else time.time()):
+        return None
     reductions = {}
     for item in items:
         if "floor" in item:
@@ -251,7 +281,7 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor):
                 workdays=p["workdays"],label=label)
 
 
-def correction_items(people, plans, mode, year, rule=None):
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
@@ -312,7 +342,7 @@ def correction_items(people, plans, mode, year, rule=None):
                     pair = re.fullmatch(r"([01]\d|2[0-3])–([01]\d|2[0-3])",time_range)
                     if (len(hours)!=2 or base>2 or hours[1]!=hours[0]+1 or not pair or earlier_zero
                             or (int(pair[2])-int(pair[1]))%24!=4 or len(p["details"][str(day)])!=1
-                            or any(str(x).strip() for x in rows[0][3:]) or floor is None or total-2<floor
+                            or any(str(x).strip() for x in rows[0][3:]) or floor is None or (not open_month and total-2<floor)
                             or any(int(k)<day and v for k,v in (p.get("gaps") or {}).items())):
                         continue
                     guard = dict(total=total,floor=floor,workdays=work)
@@ -758,7 +788,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     raw = book_bytes(folder,filename)
                     try:
                         items = correction_items(saved["people"],book_roster(raw,month,with_hours=True),
-                                                 mode,int(month[:3]),saved.get("rule"))
+                                                 mode,int(month[:3]),saved.get("rule"),open_month=current_duty_month(month,now))
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
                     choices = {k:v["label"] for k,v in items.items()}
@@ -791,7 +821,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(400)
                 if mode=="rest":
                     items = json.loads(review["items"])
-                    blocked = over_budget([items[k] for k in ids])
+                    blocked = over_budget([items[k] for k in ids],month,now)
                     if blocked is not None:
                         return response(overBudget=blocked)
                 db.execute("UPDATE team_selection SET selected=? WHERE job=?", (json.dumps(ids),row["job"]))
@@ -1141,6 +1171,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 source = storage() / "overtime" / "rest_sheet.txt"
                                 if source.is_file():
                                     extra["restSheet"] = source.read_text("utf-8-sig").strip()
+                                    extra["restEdges"] = rest_edges(db,team["month"])
+                                    extra["rule"] = annual_rule(db,team["month"])
                     lease = secrets.token_hex(24)
                     db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
                                ("previewing" if preview else "writing", lease, now,
@@ -1185,6 +1217,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         key = source.read_text("utf-8-sig").strip()
                         if re.fullmatch(r"[\w-]{20,128}",key):
                             command["restSheet"] = key
+                            command["restEdges"] = rest_edges(db,row["month"])
                 return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                                           previous=safe_result(row)))
             job, lease = data.get("job"), data.get("lease")

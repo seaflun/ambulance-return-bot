@@ -256,11 +256,11 @@ function changeNotes(p,plan,record,reasons){
     const date=iso=>iso.slice(5).replace("-","/");
     const cause=date(from)+"因"+(kind==="missed"&&reasons?.[d]||why)+"未休"+slots.length+"小時";
     if(kind==="return"||kind==="away"){
-      record(d,cause+"，跨月補於"+date(to)+"（曆日，本月依原排登打）");
+      record(d,cause+"，跨月補於"+date(to)+"（異動表日期，本月依原排登打）");
     }else if(!p.moves.some(([src])=>src===d)){
       const paid=(p.rest_changes||[]).find(r=>r[2]==="paid"&&r[4]===from&&r[5]===to&&r[3]===why);
       const verified=paid&&changeTarget(p,paid[0],plan)?.verified;
-      record(d,cause+(verified?"，補於"+date(to):"，待核對補回")+"（曆日）");
+      record(d,cause+(verified?"，補於"+date(to):"，待核對補回")+"（異動表日期）");
     }
   }
 }

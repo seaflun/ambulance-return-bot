@@ -207,7 +207,7 @@ function showTeamTarget(){
   $("teamConfirm").classList.toggle("destructive",cleanup);
   $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":manual?"確認校正 0 筆":"確認逐人登打";
   $("teamHelp").textContent=manual?
-    "依 Excel 和異動表校正。曆日 08 時前歸前一勤務日，同月扣未休，跨月扣補回時段。校正後須達月應休時數。確認後逐人校正並回查。":cleanup?
+    "依 Excel 和異動表校正。先核對異動表填寫日，不符的凌晨時段再查前一勤務日。補回須有足額加休。本月可先校正，月休息不足仍會提示，結月後須達應休時數。確認後逐人校正並回查。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
@@ -1022,7 +1022,7 @@ function render(){
     const adjustment=changeTarget(p,d,plan);
     const reason=current.restReasons?.[selected]?.[d]||p.moves.find(([src])=>src===d)?.[3]||
       (adjustment?.rows||[]).filter(r=>r[2]==="missed").map(r=>r[3]).join("、");
-    if(adjustment?.pending)msg.push("異動表與原班表不符，請核對曆日及時段");
+    if(adjustment?.pending)msg.push("異動表與原班表不符，請核對勤務日及時段");
     else if(adjustment){
       for(const [,slots,kind,why,from,to] of adjustment.rows){
         if(kind==="return"||kind==="away")msg.push("跨月 · "+from+" "+why+" → "+to+" 補回 "+slots.length+" 小時");
