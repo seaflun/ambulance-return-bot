@@ -664,6 +664,8 @@ def claim_readback(db,folder,now,names,version):
                 if not attachment_target(result["people"][index],request.get("day")):
                     return None
                 command["day"]=request["day"]
+        elif request["action"]=="restSheet":
+            command.update(action="restSheet")
         elif request["action"]=="query":
             leader = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
             if not leader or leader[0] not in names:
@@ -1363,8 +1365,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            (row["month"],row["job"],now,now,"claimed"))
                 command = json.loads(row["command"])
                 command.setdefault("rule", annual_rule(db, row["month"]))
-                if command["action"]=="query" and not command.get("teamDays"):
-                    command["readCalendar"] = True
+                if command["action"] in ("query","restSheet") and not command.get("teamDays"):
+                    command["readCalendar"] = command["action"]=="query"
                     source = storage() / "overtime" / "rest_sheet.txt"
                     if source.is_file():
                         key = source.read_text("utf-8-sig").strip()
@@ -1382,7 +1384,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 else:
                     item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
                                       (job,lease)).fetchone()
-                    if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing"):
+                    if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing","restSheet"):
                         abort(409)
                     month = item["month"]
                 name, files, folder = book_list(db, month)
@@ -1518,6 +1520,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (now, "年度規則不符，請確認值班台版本後重查", job))
                     return response(), 409
                 info = "每日更新完成" if command.get("scheduled") else "核對完成"
+                if command["action"]=="restSheet":
+                    original = safe_result(row)
+                    if not original or len(result["people"])!=len(original["people"]):
+                        abort(409)
+                    for prior,fresh in zip(original["people"],result["people"]):
+                        if (prior["name"],prior.get("personId"),prior["number"])!=(fresh["name"],fresh.get("personId"),fresh["number"]):
+                            abort(409)
+                        for k in ("rest_sheet","rest_changes","gaps","capacity","notes","summary","reports"):
+                            prior[k]=fresh[k]
+                        prior["warnings"]=[w for w in prior["warnings"] if not w.startswith("休息異動表")]+[
+                            w for w in fresh["warnings"] if w.startswith("休息異動表")]
+                    result=original
+                    info="休息異動表與 Excel 已重新核對，勤務及差勤查詢時間不變"
                 if command["action"]=="signed":
                     original = safe_result(row)
                     index,key = command["index"],str(command["day"])
@@ -1947,6 +1962,20 @@ def valid_notices(items, days):
     return True
 
 
+def valid_attendance_dates(stamps,days):
+    if not isinstance(stamps,dict) or len(stamps)>3*days:
+        return False
+    for key,value in stamps.items():
+        match = re.fullmatch(r"(?:approvals|hourly_leave|public_leave):([1-9]\d?)",key)
+        if not match or int(match[1])>days or not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\d",value):
+            return False
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return False
+    return True
+
+
 def valid_result(result, month):
     if not isinstance(result,dict) or set(result)-{"redDays"} != {"month","people","rule","queried"} or result["month"] != month:
         return False
@@ -1963,7 +1992,7 @@ def valid_result(result, month):
     red = result.get("redDays",[])
     if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
         return False
-    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"attendance_checked","personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
@@ -1974,6 +2003,7 @@ def valid_result(result, month):
                and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)
                        and all(type(h)==int and 8<=h<32 for h in slots)
                        for d,slots in p.get("duty_slots",{}).items())
+               and valid_attendance_dates(p.get("attendance_checked",{}),days)
                and valid_changes(p.get("rest_changes",[]),days)
                and isinstance(p.get("rest_sheet",[]),list)
                and all(isinstance(r,list) and len(r)==4 and all(type(r[i])==int for i in (0,1,3))
