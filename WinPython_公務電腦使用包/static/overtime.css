@@ -79,8 +79,10 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 .metricLine{display:flex;justify-content:space-between;gap:8px;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums}
 .metricLine+.metricLine{margin-top:4px}
 .metricLine>span:first-child{font-size:13px;color:var(--muted)}
-.metricLine .exceeded{font-weight:650;color:var(--amber)}
+.metricLine .exceeded,#preview summary.shortage{font-weight:650;color:var(--amber)}
 #teamLive button{float:right;padding:2px 12px;min-height:26px}
+#preview details summary{margin:4px 0 0;cursor:pointer;font-size:13px}
+#preview details div{white-space:normal;line-height:1.55;font-size:13px}
 #limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0;border-top:1px solid var(--line)}
 #preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
 #preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}

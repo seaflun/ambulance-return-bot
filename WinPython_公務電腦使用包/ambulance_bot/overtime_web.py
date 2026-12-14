@@ -888,10 +888,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
                 if "limits" in data:
                     limits = data["limits"]
-                    if (not isinstance(limits,dict) or set(limits)!={"duty","overtime"}
+                    thresholds = {"leaveDays":31,"publicMin":24,"dailyCredit":24,"compCredit":24,"officeCredit":24}
+                    if (not isinstance(limits,dict) or not {"duty","overtime"}<=set(limits)
+                            or set(limits)-{"duty","overtime"}-set(thresholds)
                             or any(x is not None and (type(x) not in (int,float) or not 0<=x<=744)
-                                   for x in limits.values())):
+                                   for x in (limits["duty"],limits["overtime"]))
+                            or any(type(limits[k]) is not int or not 1<=limits[k]<=cap
+                                   for k,cap in thresholds.items() if k in limits)):
                         abort(400)
+                    for k,x in hour_limits(db,month).items():
+                        if k in thresholds:
+                            limits.setdefault(k,x)
                     db.execute("INSERT OR REPLACE INTO hour_limits VALUES(?,?)",(month[:3],json.dumps(limits)))
                     if previous and previous["rule"]==rule and annual_rule(db,month)==rule:
                         return response(saved=True)
@@ -1455,8 +1462,8 @@ def travel_review(db,month,result,edit=None):
         abort(409)
 
 
-def office_leave(person, month, red, previous, following):
-    """Use leave endpoints, never extend a run with trailing rotation days."""
+def office_leave(person, month, red, previous, following, minimum=7, public_min=8):
+    """Only explicit consecutive rotations may extend the leave endpoints."""
     year, number = map(int,month.split("-"))
     first = datetime(year+1911,number,1)
     out = dict(errors={},pending={},notes=[],days=[])
@@ -1465,9 +1472,9 @@ def office_leave(person, month, red, previous, following):
         group[day] = "、".join(filter(None,(group.get(day),text)))
 
     def finish():
-        while run and not run[-1][2]:
+        while run and not run[-1][2] and run[-1][1]!="連○":
             run.pop()
-        if len(run)<7:
+        if len(run)<minimum or not any(r[2] for r in run):
             run.clear()
             return
         local = [r for r in run if r[0].month==number]
@@ -1487,9 +1494,12 @@ def office_leave(person, month, red, previous, following):
             if uncertain or red is None:
                 continue
             registered = [r for r in person["details"].get(str(d),[]) if len(r)>=3 and str(r[0]).startswith("連休")]
-            if registered and sum(int(r[2]) for r in registered if str(r[2]).isdigit())!=8:
+            if kind and kind!="公" and registered and sum(int(r[2]) for r in registered if str(r[2]).isdigit())!=8:
                 flag(out["errors"],d,"內勤連休應登8小時")
-            if kind=="公" and ("公" in top or "□" in top) and (reason or "休" in top or "□" in top):
+            if top=="連○" and d not in red and any(r[2]=="公" for r in run):
+                flag(out["pending"],d,"非紅字連休，請核對訓練指定輪休")
+                continue
+            if kind=="公" and ("公" in top or "□" in top):
                 # Training hours remain subject to the notice check.
                 continue
             expected = "連○" if d in red else "連"+kind if kind else ""
@@ -1504,11 +1514,13 @@ def office_leave(person, month, red, previous, following):
                     flag(out["errors"],d,"內勤補休應請8小時")
                 elif kind!="補" and raw not in (kind,kind+"8"):
                     flag(out["errors"],d,"內勤應請8小時")
-        if not uncertain:
+        if not uncertain and red is not None and not out["errors"].keys() & {r[0].day for r in local}:
             public = [r for r in run if r[2]=="公"]
             title = next((r[4] for r in public if r[4]),"")
             if public and run[-1][2]!="公" and title:
                 body = title+"公假後接著"+("補休" if run[-1][2]=="補" else "請假")+"達內勤連續休假"
+            elif public and run[0][2] not in ("","公") and title:
+                body = ("補休" if run[0][2]=="補" else "請休")+"後接續"+title+"公假達內勤連續休假"
             elif public:
                 body = "達內勤連續公假" + ("與休假" if any(r[2] not in ("","公") for r in run) else "")
             else:
@@ -1530,10 +1542,19 @@ def office_leave(person, month, red, previous, following):
             leave = re.fullmatch(r"連?([△補病事公榮喪產婚特生家娩流陪安原器災疫消❤])(\d*)",raw or top)
             kind = leave[1] if leave else ""
             partial = False
-            if public or ("公" in raw and re.search("[公□]",top)):
+            if re.search(r"[公□]\d",top) or top in ("公","連公"):
+                recognized = 8 if top in ("公","連公") else sum(map(int,re.findall(r"[公□](\d+)",top)))
+                if recognized < public_min:
+                    finish()
+                    continue
                 kind = "公"
+            elif public or "●" in top or "路" in top:
+                finish()
+                continue
             elif raw.startswith("公") and (top.startswith("休") or top in ("○","⊙")):
                 kind = ""  # travel is not a full leave day
+            elif top=="補" and re.fullmatch(r"(?:補\d+){2,}",raw) and sum(map(int,re.findall(r"\d+",raw)))==12:
+                kind = "補"
             elif kind:
                 partial = bool(leave[2] and leave[2] not in ("8","12") or
                                re.search(r"[△補]\d+休",top) or kind=="補" and raw=="補8" and top!="連補")
@@ -1541,13 +1562,13 @@ def office_leave(person, month, red, previous, following):
                 kind,partial = raw[0],True
             if not kind and top not in ("○","⊙","連○","連⊙"):
                 finish()
-            elif run or kind:
+            elif run or kind or top=="連○":
                 reason = next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
                 run.append((date,top,kind,partial,reason,raw))
     finish()
     for day,top in enumerate(person["top"],1):
         if "連" in top and day not in out["days"]:
-            edge = (day<=6 and previous is None) or (day>len(person["top"])-6 and following is None)
+            edge = (day<minimum and previous is None) or (day>len(person["top"])-minimum+1 and following is None)
             flag(out["pending"] if edge else out["errors"],day,
                  "連休跨月資料待查" if edge else "連休不在連續請假區間")
     return out
@@ -1575,9 +1596,11 @@ def attach_office(db, result, month, calendar_file):
         except (OSError,ValueError,AttributeError):
             red = None
         source = "人事行政總處辦公日曆" if red else "待查"
+    limits = hour_limits(db,month)
     for p in result["people"]:
         key = staff_key(p)
-        info = office_leave(p,month,red,before.get(key),after.get(key))
+        info = office_leave(p,month,red,before.get(key),after.get(key),
+                            limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
             p["office"] = dict(info,source=source)
 
@@ -1638,11 +1661,12 @@ def valid_result(result, month):
     red = result.get("redDays",[])
     if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
         return False
-    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
                        for k in ("duty_hours","overtime_hours"))
+               and (p.get("basic_hours") is None or (type(p["basic_hours"]) is int and 0<=p["basic_hours"]<=744))
                and valid_notices(p.get("notices",{}),days)
                and isinstance(p.get("duty_slots",{}),dict)
                and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)

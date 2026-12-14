@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.1149') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.1050') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1156') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.1824') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.1824') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1824') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -150,7 +150,7 @@
 </main>
 <dialog id="editor"><form id="changes">
   <div class="row"><h2 id="editTitle"></h2><button type="button" class="plain" id="close">取消</button></div>
-  <div id="settings"><p>套用至同年度所有月份及全隊人員。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div><div id="limits"></div><small>每月時數上限同年度共用，留空表示未設定。</small></div>
+  <div id="settings"><p>套用至同年度所有月份及全隊人員。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div><div id="limits"></div><small>上限留空表示未設定。基本工時以勤務系統當月表頭為準，含天災停班調整。</small></div>
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>

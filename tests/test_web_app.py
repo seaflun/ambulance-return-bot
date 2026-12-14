@@ -3698,6 +3698,12 @@ process.stdout.write(JSON.stringify(states));
             out=check(["公8休16"]*5+["連○","連○",upper,"○"],["公11"]*5+["","",lower,""])
             self.assertFalse(out["errors"] or out["pending"])
             self.assertEqual(out["notes"][0][1],"12/14-12/21")
+        for code in ("公3休2公3","○□3□3"):
+            self.assertFalse(check(["△"]*3+[code]+["△"]*3,["△"]*3+["公10"]+["△"]*3,[])["notes"])
+        for code in ("公3休1公5","○□4□4"):
+            self.assertTrue(check(["連△"]*3+[code]+["連△"]*3,["△"]*3+["公10"]+["△"]*3,[])["notes"])
+        span=check(["連○"]*3+["連補"]*4+["連○"]*2,[""]*3+["補8"]*4+[""]*2,[14,15,16,21,22])
+        self.assertEqual(span["notes"][0][1],"12/14-12/22")
         self.assertTrue(check(["連公"]*7,["公"]*7,[])["notes"])
         self.assertFalse(check(["△"]*6,["△"]*6)["notes"])
         out=check(["△","○","△","⊙","△","○","△"],["△","","△","","△","","△"])
@@ -4154,6 +4160,11 @@ process.stdout.write(JSON.stringify(states));
             reply = client.post(page+"/month", headers=browser, json=dict(action="read", month=target))
             self.assertEqual(reply.json["annual"], expected)
             self.assertEqual(reply.json["limits"], {"duty":300,"overtime":None} if expected else {})
+        limits={"duty":300,"overtime":None,"leaveDays":7,"publicMin":8,"dailyCredit":8,"officeCredit":8,"compCredit":12}
+        for bad in [dict(limits,leaveDays=0),dict(limits,publicMin=25),dict(limits,officeCredit=True)]:
+            self.assertEqual(month("rules",rule=rule,limits=bad).status_code,400)
+        self.assertTrue(month("rules",rule=rule,limits=limits).json["saved"])
+        self.assertEqual(month("read").json["limits"],limits)
         self.assertEqual(worker("claim",leaders=["甲","乙"]).status_code,200)
         self.assertEqual(month("leaders").json["leaders"],["甲","乙"])
         def team(action, **fields):

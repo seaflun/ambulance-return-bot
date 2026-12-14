@@ -655,7 +655,7 @@ function overview(){
   loadRest();
   audits=people.map((p,index)=>{
     const plan=personPlan(p);
-    const r=auditRow(p,rule,$("month").value,through,plan);
+    const r=auditRow(p,rule,$("month").value,through,plan,current.limits||{},data().redDays);
     if(!plan&&r.state==="done"&&p.workdays){
       r.state="review";
       r.issues.push(restCache&&!restCache.failed&&!restCache.plans?"班表讀取中":"休息時段待比對");
@@ -862,6 +862,12 @@ function teamReport(group){
       const exceeded=actual!=null&&limit!=null&&actual>limit;
       hours.append(metric(label,actual??"待查",limit??"未設定",exceeded?"exceeded":""));
     }
+    const calculation=el("details");
+    const toggle=el("summary","工時驗算");
+    if(r.calc.differences.length)toggle.className="shortage";
+    calculation.append(toggle);
+    for(const line of r.calc.lines)calculation.append(el("div",line));
+    hours.append(calculation);
     append(row,rest);append(row,hours);
     append(row,r.leave.length?el("div",r.leave.join("\n")):"—");
     const stops=el("div");
@@ -1018,6 +1024,8 @@ function render(){
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[];
+    if(!upper.trim())msg.push("基準表空白");
+    else if(!/[○⊙]/.test(upper)&&!/休\s*\d/.test(upper)&&/[公△補●]\s*\d/.test(upper))msg.push("缺休息紀錄");
     const office=p.office;
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
@@ -1038,6 +1046,8 @@ function render(){
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
     }
     for(const [kind,time,h,why] of p.details[d]||[])if(!away&&!["休息","輪休","月輪休","停休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
+    const inferred=trainingBreaks(p,d);
+    if(inferred)msg.push(inferred);
     msg.push(...stopChecks(p,d,audit.stops,through));
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
     const travel=travelPassed(p,d);
@@ -1110,6 +1120,12 @@ function edit(mode){
     for(const [key,label] of [["duty","每月服勤上限（小時）"],["overtime","每月超勤上限（小時）"]]){
       const box=field(label,current.limits?.[key]??"",0,744);
       Object.assign(box.lastChild,{name:key,required:false,step:"0.01",placeholder:"未設定"});
+      $("limits").append(box);
+    }
+    for(const [key,label,value,max] of [["leaveDays","內勤連假門檻（天）",7,31],["publicMin","公假完整日門檻（小時）",8,24],
+        ["dailyCredit","日假折抵（小時）",8,24],["compCredit","補休折抵（小時）",12,24],["officeCredit","內勤假折抵（小時）",8,24]]){
+      const box=field(label,current.limits?.[key]??value,1,max);
+      box.lastChild.name=key;
       $("limits").append(box);
     }
     const year=Number($("year").value);

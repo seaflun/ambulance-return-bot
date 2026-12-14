@@ -212,3 +212,62 @@ test("multiple missed days share one officer credit without double counting",()=
   p.moves=[rows[0]];
   assert.deepEqual(suggestedMoves(p,0,{}),[rows[1]]);
 });
+
+test("system base overrides holiday estimates and stop credits follow approvals",()=>{
+  const x={top:["○停2","休2","連補"],lower:["停2","","補8"],rest_total:2,basic_hours:16,
+    duty_hours:24,overtime_hours:16,stats:{1:[[2,2]]}};
+  assert.equal(run(x).calc.overtime,16);
+  assert.match(notesText([run(x)]),/轉超勤加班費2小時/);
+  const y=run({...x,approvals:{1:[[2,"補休","08–10","救護"]]}});
+  assert.equal(y.calc.overtime,14);
+  assert.match(notesText([y]),/轉補休2小時/);
+  assert.equal(run({...x,pending:[1]}).calc.overtime,null);
+  assert.equal(run({...x,basic_hours:null}).calc.overtime,null);
+  assert.equal(run({...x,basic_hours:40}).calc.overtime,-8);
+});
+test("daily rest, IRB and travel inference",()=>{
+  const {trainingBreaks}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  assert.ok(run({top:["⊙","","⊙"]}).issues.some(s=>s.includes("空白")));
+  const x={public_leave:{1:["08-18"]},notices:{1:[{state:"符合",hours:["09-12","14-17"]}]}};
+  assert.equal(trainingBreaks(x,1),"推算去程 08-09、課間休息 12-14、回程 17-18");
+  assert.equal(trainingBreaks({...x,public_leave:{1:["08-10"]}},1),"");
+});
+
+test("annual checks distinguish day, hourly, rotation, training and 8-hour consecutive leave",()=>{
+  const calc=(top,w,basic,settings={})=>auditRow({...p,top,workdays:w,basic_hours:basic,
+    lower:top.map(()=>""),rest_total:null},rule,5,top.length,{},settings).calc;
+  const may=[...Array(5).fill("休2"),"休4",...Array(7).fill("連補"),"連△","連△","連○","消"];
+  assert.equal(calc(may,6,160).duty,130);
+  assert.equal(calc(may,6,160).overtime,42);
+  assert.equal(calc(["補","△","○□4□4","公","●8補4休12"],1,16).overtime,32);
+  assert.equal(calc(["補","△","連補"],0,0,{compCredit:10,dailyCredit:7,officeCredit:6}).overtime,23);
+  assert.equal(calc(["休0","休4","婚"],2,16).overtime,null);
+  const dec=calc([...Array(5).fill("休1公3休1公5休14"),...Array(6).fill("休2"),"休3","連○","連○","連補"],12,176);
+  assert.equal(dec.duty,193);
+  assert.equal(dec.overtime,25);
+  const mixed=run({basic_hours:8,top:["○停1停1","休2","⊙"],lower:["停1停1","",""],
+    approvals:{1:[[1,"補休","08–09","火警"],[1,"超勤加班費","11–12","救護"]]}});
+  assert.equal(mixed.calc.overtime,15);
+  assert.match(notesText([mixed]),/轉補休1小時[\s\S]+轉超勤加班費1小時/);
+});
+test("training splits respect midnight, ambiguous periods and health check notes",()=>{
+  const {trainingBreaks}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const day={public_leave:{1:["18-翌日 08"]},notices:{1:[{state:"符合",hours:["19-22","翌日 02-翌日 06"]}]}};
+  assert.match(trainingBreaks(day,1),/22-翌日02/);
+  assert.equal(trainingBreaks({...day,public_leave:{1:["18-20","19-翌日 08"]}},1),"");
+  const r=run({top:["⊙","●8休2","⊙"],details:{2:[["不算服勤公假","08–16","8","健檢"]]}});
+  assert.match(notesText([r]),/不算服勤時數公假 健康檢查/);
+});
+
+test("official adjusted basic hours prevail and duty reasons never invent compensation",()=>{
+  const {suggestedMoves}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const caseRow=auditRow({...p,basic_hours:8,rest_total:2,duty_hours:22,overtime_hours:14},rule,12,3,{}, {},[1]);
+  assert.equal(caseRow.calc.overtime,14);
+  assert.equal(caseRow.calc.differences.length,0);
+  assert.match(caseRow.calc.lines.join(" " ),/行事曆.*16.*系統.*8/);
+  const x={moves:[],capacity:{3:2},gaps:{1:2},details:{1:[["休息","08–08","0","執行火警勤務"]] }};
+  assert.deepEqual(suggestedMoves(x,0,{}),[[1,3,2,"火警出勤"]]);
+  assert.deepEqual(suggestedMoves({...x,rest_sheet:[[1,2,"救護出勤",3]]},0,{}),[[1,3,2,"救護出勤"]]);
+  assert.doesNotMatch(notesText([run({top:["⊙","休4","⊙"]})]),/上限/);
+  assert.match(notesText([run({top:["⊙","休4","⊙"],details:{2:[["休息","08–12","4","達超勤時數上限，多排2小時"]]}})]),/休息時間因達超勤時數上限，多排2小時/);
+});
