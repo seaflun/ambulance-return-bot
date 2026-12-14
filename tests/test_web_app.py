@@ -3663,6 +3663,32 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_staff_identity(self):
+        from ambulance_bot.overtime_web import staff_key, bind_legacy, check_person, correction_items
+        import sqlite3
+        from werkzeug.exceptions import Conflict
+        db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE rest_reasons(month,name,number,day,reason,PRIMARY KEY(month,name,number,day))")
+        db.execute("CREATE TABLE travel_review(month,number,name,day,digest,PRIMARY KEY(month,number,name,day))")
+        db.execute("INSERT INTO rest_reasons VALUES('115-12','甲','6',1,'火警')")
+        db.execute("INSERT INTO travel_review VALUES('115-12','6','甲',2,'digest')")
+        a,b="a"*32,"b"*32
+        p=dict(name="甲",number="6",role="隊員",top=["休2"],lower=[""],moves=[],details={"1":[["休息","18–20","2",""]]})
+        result=dict(month="115-12",people=[p])
+        bind_legacy(db,result,[a])
+        changed=dict(p,number="17")
+        self.assertEqual(staff_key(p),staff_key(changed))
+        self.assertNotEqual(staff_key(p),staff_key(dict(p,personId=b)))
+        self.assertNotEqual(staff_key(p),staff_key(dict(p,name="乙")))
+        self.assertEqual(db.execute("SELECT reason FROM rest_reasons WHERE number=?",(a,)).fetchone()[0],"火警")
+        self.assertEqual(db.execute("SELECT digest FROM travel_review WHERE number=?",(a,)).fetchone()[0],"digest")
+        self.assertEqual(check_person(result,dict(index=0,personId=a)),0)
+        with self.assertRaises(Conflict):check_person(result,dict(index=0,personId=b))
+        items=correction_items([p],[(6,"乙",{1:[10,11]}),(17,"甲",{1:[16,17]})],"rest",115)
+        item,=items.values()
+        self.assertEqual((item["no"],item["personId"]),(17,a))
+        db.close()
+
     def test_overtime_continuous_leave(self):
         from ambulance_bot.overtime_web import office_leave,correction_items
         def check(top,lower,red=(19,20),previous=None):

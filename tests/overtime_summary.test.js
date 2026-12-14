@@ -62,6 +62,11 @@ test("overtime portal and page use the same name",()=>{
   assert.equal(page.match(/<h1>超勤管理<\/h1>/g)?.length,2);
   assert.doesNotMatch(page,/超勤業務/);
 });
+test("personal attendance uses the duty base heading without renaming the Google source",()=>{
+  const page=require("node:fs").readFileSync(require("node:path").join(__dirname,"../WinPython_公務電腦使用包/templates/overtime.html"),"utf8");
+  assert.match(page,/<th>日期<\/th><th>勤務基準表<\/th><th>差勤系統<\/th>/);
+  assert.match(page,/Google 輪休基準表/);
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");

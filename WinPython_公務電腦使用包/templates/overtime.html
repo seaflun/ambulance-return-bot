@@ -7,7 +7,7 @@
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.14.1149') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.14.1050') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1149') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.14.1156') }}"></script>
 </head>
 <body>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -138,7 +138,7 @@
               <p id="summary"></p><div id="warnings"></div>
               <div id="daily"><div class="row"><h3>勤務與差勤</h3><button id="transfer" class="plain">核對遞補</button></div>
                 <p id="restSource" role="status"></p>
-                <div class="scroll"><table><thead><tr><th>日期</th><th>輪休基準表</th><th>差勤系統</th><th>休息時間(班表)</th><th>休息時間(實際登打)</th><th>檢核結果</th></tr></thead><tbody id="days"></tbody></table></div>
+                <div class="scroll"><table><thead><tr><th>日期</th><th>勤務基準表</th><th>差勤系統</th><th>休息時間(班表)</th><th>休息時間(實際登打)</th><th>檢核結果</th></tr></thead><tbody id="days"></tbody></table></div>
               </div>
             </article>
           </div>

@@ -587,6 +587,12 @@ async function reload(){
     const next=await api("month",{month:month(),action:"read"});
     if(seq!==version)return;
     if(current.job!==next.job)restCache=null;
+    const focus=current.result?.people?.[selected];
+    if(focus?.personId&&next.result){
+      const index=next.result.people.findIndex(p=>p.personId===focus.personId&&p.name===focus.name);
+      if(index<0){selected=0;tab=lastReport;}
+      else selected=index;
+    }
     current=next;
     liveProgress(current);
     const busy=["queued","running"].includes(current.state);
@@ -614,7 +620,10 @@ async function submit(action,fields={}){
   const seq=++version;
   $("year").disabled=$("month").disabled=true;
   try{
-    const response=await api("month",{action,month:month(),...(["verify","duty","review"].includes(action)?{index:selected}:{}),job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
+    const index=fields.index??selected;
+    const identity=["verify","duty","review","signed","travelReview"].includes(action)?
+      {index,personId:data().people[index].personId}:{};
+    const response=await api("month",{action,month:month(),...identity,job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
     if(seq===version){$("editor").close();await reload();
       if(response.saved)$("status").textContent="已儲存全隊年度規則。";}
   }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
@@ -911,7 +920,7 @@ function restText(hours){
 }
 let reasonTarget;
 function editRestReason(day,previous){
-  reasonTarget={month:month(),job:current.job,index:selected,day,previous};
+  reasonTarget={month:month(),job:current.job,index:selected,personId:person().personId,day,previous};
   $("reasonDate").textContent=person().name+" · "+month().replace("-"," 年 ")+" 月 "+day+" 日";
   $("reasonValue").value=previous;
   $("reasonClear").hidden=!previous||person().moves.some(([from])=>from===day);
@@ -977,7 +986,8 @@ $("repay").onclose=()=>{
   $("repaySave").onclick=null;
 };
 function personPlan(p){
-  return restCache?.plans?.find(([no,name])=>no===Number(p.number)&&name===p.name)?.[2];
+  const matches=restCache?.plans?.filter(([no,name])=>name===p.name&&(p.personId||no===Number(p.number)));
+  return matches?.length===1?matches[0][2]:undefined;
 }
 function loadRest(){
   const name=$("bookPick").value;

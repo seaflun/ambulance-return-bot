@@ -134,13 +134,79 @@ def over_budget(items):
                 return no
 
 
+def staff_key(person):
+    """Use the name as a second check. Only unconverted records have a legacy key."""
+    if "personId" in person:
+        return (person["name"],person["personId"]) if person["personId"] else None
+    return (person["name"],str(person["number"])) if person["number"] else None
+
+
+def check_person(result, data):
+    i = data.get("index")
+    if not result or type(i)!=int or not 0<=i<len(result["people"]):
+        abort(400)
+    p = result["people"][i]
+    if "personId" in p and (not p["personId"] or data.get("personId")!=p["personId"]):
+        abort(409)
+    return i
+
+
+def valid_ids(ids):
+    return (all(isinstance(k,str) and (not k or re.fullmatch("[a-p]{32}",k)) for k in ids)
+            and len(set(ids)-{""})==sum(bool(k) for k in ids))
+
+
+def bind_legacy(db, result, ids):
+    people,month = result["people"],result["month"]
+    if not isinstance(ids,list) or len(ids)!=len(people) or not valid_ids(ids):
+        abort(400)
+    for p,token in zip(people,ids):
+        if p.get("personId"):
+            continue
+        name,no = p["name"],str(p["number"])
+        if sum(x["name"]==name for x in people)!=1:
+            token = ""
+        p["personId"] = token
+        if token and no:
+            db.execute("INSERT OR IGNORE INTO rest_reasons SELECT month,name,?,day,reason FROM rest_reasons "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+            db.execute("INSERT OR IGNORE INTO travel_review SELECT month,?,name,day,digest FROM travel_review "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+
+
+def bind_current(db, data, now):
+    # Only bootstrap the active month. Never guess identities in retired rosters.
+    date = datetime.fromtimestamp(now,timezone(timedelta(hours=8)))
+    month = f"{date.year-1911:03}-{date.month:02}"
+    row = db.execute("SELECT * FROM months WHERE month=? AND state='done'",(month,)).fetchone()
+    result = safe_result(row)
+    if not result or all("personId" in p for p in result["people"]):
+        return
+    reply = data.get("binding")
+    if not reply:
+        return dict(job=row["job"], names=[p["name"] for p in result["people"]])
+    if reply.get("job")!=row["job"]:
+        return
+    bind_legacy(db,result,reply.get("ids"))
+    if not valid_result(result,month):
+        abort(409)
+    db.execute("UPDATE months SET result=? WHERE month=? AND job=?",
+               (json.dumps(result,ensure_ascii=False),month,row["job"]))
+
+
 def correction_items(people, plans, mode, year, rule=None):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
     for p in people:
         no, name = str(p["number"]),p["name"]
-        plan = by_person.get((no,name))
+        if "personId" in p:
+            matches = [(n,days) for n,label,days in plans if label==name]
+            if not p["personId"] or len(matches)!=1:
+                continue
+            no,plan = matches[0]
+        else:
+            plan = by_person.get((no,name))
         if plan is None or "實習" in p["role"]:
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
@@ -204,6 +270,8 @@ def correction_items(people, plans, mode, year, rule=None):
                 label = before+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
                 if guard:
                     label += f"（休4改休2，單筆校正後 {total-2}／應休 {floor}）"
+            if p.get("personId"):
+                guard["personId"] = p["personId"]
             items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                 hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
     return items
@@ -251,7 +319,7 @@ def claim_person_checks(db, now):
     previous = safe_result(row)
     targets = json.loads(request_row["targets"])
     if (request_row["expires"] < now or not previous or not targets or
-            any(sum([str(p["number"]),p["name"]] == target for p in previous["people"]) != 1
+            any(sum([p.get("personId",str(p["number"])),p["name"]] == target for p in previous["people"]) != 1
                 for target in targets)):
         db.execute("UPDATE person_checks SET state='expired' WHERE job=?", (job,))
         return None
@@ -756,6 +824,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 signed_hours(person,month,records)
                         except (OSError,ValueError,TypeError,KeyError):
                             app.logger.warning("Cannot verify signed training hours")
+                    for person in result["people"]:
+                        if person.get("personId")=="":
+                            person["warnings"].append("固定身分待核，未連結跨月資料")
                     travel_review(db,month,result)
                     attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
@@ -765,12 +836,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)
-                travel_review(db,month,safe_result(row),data)
+                saved = safe_result(row)
+                check_person(saved,data)
+                travel_review(db,month,saved,data)
                 return response()
             if action == "restReason":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)
-                rest_reasons(db, month, safe_result(row), data)
+                saved = safe_result(row)
+                check_person(saved,data)
+                rest_reasons(db,month,saved,data)
                 return response()
             if action == "cancel":
                 if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
@@ -796,7 +871,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 index = data.get("index")
                 if type(index) is not int or not 0 <= index < len(previous["people"]):
                     abort(400)
-                command["index"] = index
+                command["index"] = check_person(previous,data)
                 if action=="signed":
                     if not attachment_target(previous["people"][index],data.get("day")):
                         abort(409)
@@ -920,6 +995,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=None)
                 if team and team["state"] in ("previewing","writing"):
                     return response(task=None)
+                if independent and data.get("staffSupport") and not (team and team["state"] in ("queued","confirmed")):
+                    binding = bind_current(db,data,now)
+                    if binding:
+                        return response(task=None,bind=binding)
                 mounted = BOOK_ROOT.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
                 if mounted and data.get("books") is not True:
                     return response(task=None)
@@ -1171,7 +1250,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if not original or len(original["people"])!=len(result["people"]):
                         abort(409)
                     before, after = original["people"][index], result["people"][index]
-                    if any(before[k]!=after[k] for k in ("name","number","role")):
+                    if (not staff_key(before) or staff_key(before)!=staff_key(after)
+                            or before["role"]!=after["role"]):
                         db.execute("UPDATE months SET state='failed',lease='',info='人員不符，已保留原資料' WHERE job=?", (job,))
                         return response(),409
                     original["people"][index] = after
@@ -1192,7 +1272,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     info = "校正後已更新勾選日期"
                 if command.get("targets"):
                     info = "指定人員補查完成"
-                    group = [p for p in result["people"] if [str(p["number"]),p["name"]] in command["targets"]]
+                    group = [p for p in result["people"] if [p.get("personId",str(p["number"])),p["name"]] in command["targets"]]
                     if len(group) != len(command["targets"]) or any(
                             p["pending"] or any(w.startswith("本人補查") for w in p["warnings"]) for p in group):
                         info = "指定人員補查仍有未確認項目，請查看人員明細"
@@ -1249,8 +1329,8 @@ def missed_rest(person, day):
 
 def rest_reasons(db, month, result, edit=None):
     people = result["people"] if result else []
-    keys = [(p["name"], str(p["number"])) for p in people]
-    unique = {key:i for i,key in enumerate(keys) if keys.count(key)==1}
+    keys = [staff_key(p) for p in people]
+    unique = {key:i for i,key in enumerate(keys) if key and keys.count(key)==1}
     reasons = {}
     for name, number, day, reason in db.execute(
             "SELECT name,number,day,reason FROM rest_reasons WHERE month=? AND reason!=''", (month,)):
@@ -1353,12 +1433,18 @@ def travel_review(db,month,result,edit=None):
                 evidence = [p[k].get(day) for k in ("details","public_leave","notices")]
                 evidence.extend([p["top"][int(day)-1],p["lower"][int(day)-1],p["notices"].get(str(int(day)+1))])
                 token = hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
-                key = (month,p["number"],p["name"],int(day))
+                identity = staff_key(p)
+                if not identity:
+                    if edit is not None and edit.get("index")==i:
+                        abort(409)
+                    p["travel"][day] = "manual"
+                    continue
+                key = (month,identity[1],p["name"],int(day))
                 saved = db.execute("SELECT digest FROM travel_review WHERE month=? AND number=? AND name=? AND day=?",key).fetchone()
                 confirmed = bool(saved and saved[0]==token)
                 if edit is not None and edit.get("index")==i and edit.get("day")==int(day):
                     if (type(edit["index"])!=int or type(edit["day"])!=int or type(edit.get("confirm"))!=bool
-                            or edit["confirm"]==confirmed or not p["number"]):
+                            or edit["confirm"]==confirmed):
                         abort(409)
                     db.execute("INSERT OR REPLACE INTO travel_review VALUES(?,?,?,?,?)",(*key,token if not confirmed else ""))
                     return
@@ -1475,8 +1561,9 @@ def attach_office(db, result, month, calendar_file):
         saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
         members = {}
         for p in saved["people"] if saved else []:
-            identity = (p["name"],str(p["number"]))
-            members[identity] = p if identity not in members and p["number"] else None
+            identity = staff_key(p)
+            if identity and p.get("personId"):
+                members[identity] = p if identity not in members else None
         return members
     before = adjacent(first-timedelta(days=1))
     after = adjacent(first+timedelta(days=31))
@@ -1489,7 +1576,7 @@ def attach_office(db, result, month, calendar_file):
             red = None
         source = "人事行政總處辦公日曆" if red else "待查"
     for p in result["people"]:
-        key = p["name"],str(p["number"])
+        key = staff_key(p)
         info = office_leave(p,month,red,before.get(key),after.get(key))
         if any(info.values()):
             p["office"] = dict(info,source=source)
@@ -1543,13 +1630,15 @@ def valid_result(result, month):
         return False
     if re.search(r"[a-z][1289]\d{8}|tyfd\d+", json.dumps(result, ensure_ascii=False), re.I):
         return False
+    if not all(isinstance(p,dict) for p in people) or not valid_ids([p.get("personId","") for p in people]):
+        return False
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
     red = result.get("redDays",[])
     if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
         return False
-    return all(isinstance(p,dict) and (set(p) - {"hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"personId","hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
