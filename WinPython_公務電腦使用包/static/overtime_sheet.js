@@ -68,6 +68,7 @@ function verifiedDeparture(p,d){
 }
 
 function visibleWarning(warning){
+  if(warning==="沿用上次本人單，必要時重新補查")return false;
   return !/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning);
 }
 function travelPassed(p,d){
@@ -285,7 +286,6 @@ function auditRow(p,rule,month,through,plan={}){
     if(body.includes("原因待補"))when(day,"遞補事由待補");
   }
   for(const warning of p.warnings){
-    if(warning.startsWith("沿用上次本人單"))continue;
     if(!visibleWarning(warning))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);
@@ -333,4 +333,4 @@ function restGroups(choices, by, person="", day=""){
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

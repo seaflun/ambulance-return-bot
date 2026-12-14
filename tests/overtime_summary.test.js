@@ -31,6 +31,14 @@ test("notes keep people without events in filtered order and preserve the date c
   assert.equal(notesText([empty,other]),"甲\t\t無\n\n"+notesText([other]));
   assert.deepEqual(empty.events,[]);
 });
+test("hide only the routine approval reuse notice, preserving actionable warnings",()=>{
+  const {visibleWarning}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const reuse="沿用上次本人單，必要時重新補查";
+  const alerts=["本人補查失敗","個人明細未完整讀取","統計與本人用途不符","原始資料變更，請重核遞補與本人單","沿用上次本人單，但資料不一致"];
+  assert.deepEqual([reuse,...alerts].filter(visibleWarning),alerts);
+  assert.equal(run({warnings:[reuse]}).state,"done");
+  assert.equal(run({warnings:[reuse,alerts[1]]}).state,"review");
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
