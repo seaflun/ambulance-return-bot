@@ -169,6 +169,7 @@ function monthlyEvents(p,month){
   });
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
     record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
+  for(const [day,span,body] of p.office?.notes||[])events.push([day,clean(body),span]);
   events.sort((a,b)=>a[0]-b[0]);
   return {events,leave,stops};
 }
@@ -228,6 +229,8 @@ function auditRow(p,rule,month,through,plan={}){
     else if(ref.state!=="符合")when(d,"公假通報待確認");
     if(/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
   }
+  for(const [d,msg] of Object.entries(p.office?.errors||{}))errors.add(d+" 日"+msg);
+  for(const [d,msg] of Object.entries(p.office?.pending||{}))issues.add(d+" 日"+msg);
   const invalid=p.summary.includes("遞補無效");
   if(invalid)errors.add("遞補無效");
   p.top.forEach((cell,i)=>{

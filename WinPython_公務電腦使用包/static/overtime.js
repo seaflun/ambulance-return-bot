@@ -207,7 +207,7 @@ function showTeamTarget(){
   $("teamConfirm").classList.toggle("destructive",cleanup);
   $("teamConfirm").textContent=cleanup?"確認刪除 0 筆":manual?"確認校正 0 筆":"確認逐人登打";
   $("teamHelp").textContent=manual?
-    "依 Excel 校正暫排及符合條件的休4。休4改休2須維持每月應休時數，保留休0、遞補與特殊假別。確認後逐人校正並回查。":cleanup?
+    "依所選 Excel 校正時段不同的休2、暫排及符合條件的休4。休4改休2須維持每月應休時數，保留休0、遞補與特殊假別。確認後逐人校正並回查。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
     "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
@@ -884,7 +884,7 @@ function teamReport(group){
   $("preview").replaceChildren(head,body);
   $("reportTitle").textContent=(notes?"備註":"基準表總表")+" · "+group.length+" 人";
   $("destination").textContent=!group.length?"沒有符合的人員":
-    notes?"公假、停休及休息遞補，沒有項目時顯示「無」":"月輪休與休息為已登 / 應登，服勤與超勤為實際 / 每月上限（小時）。";
+    notes?"公假、內勤連休、停休及休息遞補，沒有項目時顯示「無」":"月輪休與休息為已登 / 應登，服勤與超勤為實際 / 每月上限（小時）。";
   $("sheetWarning").hidden=!notes||!group.some(r=>r.events.some(([,s])=>/待核|待補/.test(s)));
   $("sheetWarning").textContent="部分備註仍有待核或待補資料，請先核對。";
   exportText=notes?notesText(group):"";
@@ -993,6 +993,7 @@ function render(){
   $("summary").replaceChildren([states[audit.state],...audit.issues.filter(s=>!s.startsWith("月休息缺 ")),...futureNotes(audit),
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天"].join("　")+"　",hours);
   if(p.moves.length&&!audit.gap&&!p.summary.includes("遞補無效"))$("summary").append("　已補足");
+  if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
   $("warnings").replaceChildren(...p.warnings.filter(visibleWarning).map(v=>el("p",v)));
   loadRest();
   const plan=personPlan(p);
@@ -1001,6 +1002,10 @@ function render(){
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[];
+    const office=p.office;
+    if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
+    if(office?.pending[d])msg.push(office.pending[d]);
+    for(const [start,span,body] of office?.notes||[])if(start===d)msg.push(span+" "+body);
     const reason=current.restReasons?.[selected]?.[d]||"";
     const away=verifiedDeparture(p,d);
     if(hourlyDay(p,d)&&!away&&!p.notes[d])msg.push("小時假核准時段待核");

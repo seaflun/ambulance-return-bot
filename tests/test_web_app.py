@@ -3663,6 +3663,33 @@ process.stdout.write(JSON.stringify(states));
         for field_name in ("case_time", "return_time", "vehicle_return_time"):
             self.assertRegex(disaster_body, rf'name="{field_name}"[^>]*placeholder="hhmm"')
 
+    def test_overtime_continuous_leave(self):
+        from ambulance_bot.overtime_web import office_leave,correction_items
+        def check(top,lower,red=(19,20),previous=None):
+            p=dict(top=["休2"]*13+top,lower=[""]*13+lower,details={},name="甲",number="6")
+            return office_leave(p,"115-12",red,previous,None)
+        for upper,lower in [("連△","△"),("連補","補8")]:
+            out=check(["公8休16"]*5+["連○","連○",upper,"○"],["公11"]*5+["","",lower,""])
+            self.assertFalse(out["errors"] or out["pending"])
+            self.assertEqual(out["notes"][0][1],"12/14-12/21")
+        self.assertTrue(check(["連公"]*7,["公"]*7,[])["notes"])
+        self.assertFalse(check(["△"]*6,["△"]*6)["notes"])
+        out=check(["△","○","△","⊙","△","○","△"],["△","","△","","△","","△"])
+        self.assertIn("月輪休",out["errors"][17])
+        self.assertIn(14,out["errors"])
+        self.assertTrue(check(["補8休12"]+["△"]*6,["補8"]+["△"]*6)["pending"])
+        self.assertIn(14,check(["連補"]*7,["補"]*7,[])["errors"])
+        p=dict(name="甲",number="6",top=["連△"]*4,lower=["△"]*4,details={})
+        prev=dict(p,top=["休2"]*27+["連△"]*3,lower=[""]*27+["△"]*3)
+        out=office_leave(p,"115-12",[],prev,None)
+        self.assertEqual(out["notes"][0][1],"11/28-12/04")
+        self.assertIn("跨月",out["notes"][0][2])
+        p.update(role="隊員",top=["休2"],lower=[""],moves=[],details={"1":[["休息","18–20","2",""]]})
+        def items():return correction_items([p],[(6,"甲",{1:[16,17]})],"rest",115)
+        self.assertTrue(items())
+        p["details"]["1"][0][3]="補回"
+        self.assertFalse(items())
+
     def test_overtime_rebuild_keeps_rows_and_original(self):
         import sqlite3
         from contextlib import closing

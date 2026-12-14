@@ -181,6 +181,14 @@ def correction_items(people, plans, mode, year, rule=None):
                             or any(int(k)<day and v for k,v in (p.get("gaps") or {}).items())):
                         continue
                     guard = dict(total=total,floor=floor,workdays=work)
+                elif old==2 and len(hours)==2:
+                    pair = re.fullmatch(r"([01]\d|2[0-3])–([01]\d|2[0-3])",time_range)
+                    if (not pair or (int(pair[2])-int(pair[1]))%24!=2 or len(p["details"][str(day)])!=1
+                            or any(str(x).strip() for x in rows[0][3:])):
+                        continue
+                    start = int(pair[1]) + (24 if int(pair[1])<8 else 0)
+                    if hours==[start,start+1]:
+                        continue
                 elif (old==4 and (year<116 or p["role"]=="隊員")
                       or time_range!=f"08–{8+old:02}" or hours==list(range(8,8+old))):
                     continue
@@ -192,7 +200,7 @@ def correction_items(people, plans, mode, year, rule=None):
                         ranges.append([h,h+1])
                 def fmt(h):
                     return ("翌日 " if h>=24 else "")+f"{h%24:02}"
-                before = ("翌日 " if guard and int(time_range[:2])<8 else "")+time_range
+                before = ("翌日 " if int(time_range[:2])<8 else "")+time_range
                 label = before+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
                 if guard:
                     label += f"（休4改休2，單筆校正後 {total-2}／應休 {floor}）"
@@ -749,6 +757,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         except (OSError,ValueError,TypeError,KeyError):
                             app.logger.warning("Cannot verify signed training hours")
                     travel_review(db,month,result)
+                    attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
@@ -991,6 +1000,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 command = json.loads(row["command"])
                 command.setdefault("rule", annual_rule(db, row["month"]))
                 if command["action"]=="query" and not command.get("teamDays"):
+                    command["readCalendar"] = True
                     source = storage() / "overtime" / "rest_sheet.txt"
                     if source.is_file():
                         key = source.read_text("utf-8-sig").strip()
@@ -1127,6 +1137,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                    (now, "資料格式或姓名異常，已阻擋。請確認值班台版本。", job))
                         return response(), 400
                     abort(400)
+                if "redDays" not in result:
+                    prior = safe_result(row)
+                    if prior and "redDays" in prior:
+                        result["redDays"] = prior["redDays"]
                 if json.loads(row["command"])["action"] == "query":
                     db.execute("UPDATE timing SET elapsed=max(0,?-started) WHERE month=?", (now,row["month"]))
                 command = json.loads(row["command"])
@@ -1355,6 +1369,132 @@ def travel_review(db,month,result,edit=None):
         abort(409)
 
 
+def office_leave(person, month, red, previous, following):
+    """Use leave endpoints, never extend a run with trailing rotation days."""
+    year, number = map(int,month.split("-"))
+    first = datetime(year+1911,number,1)
+    out = dict(errors={},pending={},notes=[],days=[])
+    run = []
+    def flag(group, day, text):
+        group[day] = "、".join(filter(None,(group.get(day),text)))
+
+    def finish():
+        while run and not run[-1][2]:
+            run.pop()
+        if len(run)<7:
+            run.clear()
+            return
+        local = [r for r in run if r[0].month==number]
+        if not local:
+            run.clear()
+            return
+        start,end = run[0][0],run[-1][0]
+        uncertain = any(r[3] for r in run)
+        if uncertain or red is None:
+            flag(out["pending"],local[0][0].day,"內勤連休小時假待查" if uncertain else "內勤紅字日待查")
+        for date,top,kind,partial,reason,raw in local:
+            d = date.day
+            out["days"].append(d)
+            if "⊙" in top:
+                flag(out["errors"],d,"內勤連休不可夾月輪休")
+                continue
+            if uncertain or red is None:
+                continue
+            registered = [r for r in person["details"].get(str(d),[]) if len(r)>=3 and str(r[0]).startswith("連休")]
+            if registered and sum(int(r[2]) for r in registered if str(r[2]).isdigit())!=8:
+                flag(out["errors"],d,"內勤連休應登8小時")
+            if kind=="公" and ("公" in top or "□" in top) and (reason or "休" in top or "□" in top):
+                # Training hours remain subject to the notice check.
+                continue
+            expected = "連○" if d in red else "連"+kind if kind else ""
+            if not expected:
+                flag(out["errors"],d,"內勤上班日缺假別")
+            elif top!=expected:
+                flag(out["errors"],d,"內勤應登"+expected)
+            if d not in red and kind:
+                if not raw:
+                    flag(out["pending"],d,"內勤差勤假別待查")
+                elif kind=="補" and raw!="補8":
+                    flag(out["errors"],d,"內勤補休應請8小時")
+                elif kind!="補" and raw not in (kind,kind+"8"):
+                    flag(out["errors"],d,"內勤應請8小時")
+        if not uncertain:
+            public = [r for r in run if r[2]=="公"]
+            title = next((r[4] for r in public if r[4]),"")
+            if public and run[-1][2]!="公" and title:
+                body = title+"公假後接著"+("補休" if run[-1][2]=="補" else "請假")+"達內勤連續休假"
+            elif public:
+                body = "達內勤連續公假" + ("與休假" if any(r[2] not in ("","公") for r in run) else "")
+            else:
+                body = "達內勤連續休假"
+            if start.month!=end.month:
+                body += "(跨月)"
+            out["notes"].append([local[0][0].day,f"{start:%m/%d}-{end:%m/%d}",body])
+        run.clear()
+
+    for p,offset in ((previous,-len(previous["top"]) if previous else 0),(person,0),(following,len(person["top"]))):
+        if not p:
+            continue
+        for i,(upper,lower) in enumerate(zip(p["top"],p["lower"])):
+            date = first+timedelta(days=offset+i)
+            top = re.sub(r"停\d+","","".join(upper.split())).replace("請","△").replace("\ufe0f","")
+            raw = re.sub(r"停\d+","","".join(lower.split())).replace("請","△").replace("\ufe0f","")
+            details = p["details"].get(str(i+1),[])
+            public = [r for r in details if "公假" in r[0]]
+            leave = re.fullmatch(r"連?([△補病事公榮喪產婚特生家娩流陪安原器災疫消❤])(\d*)",raw or top)
+            kind = leave[1] if leave else ""
+            partial = False
+            if public or ("公" in raw and re.search("[公□]",top)):
+                kind = "公"
+            elif raw.startswith("公") and (top.startswith("休") or top in ("○","⊙")):
+                kind = ""  # travel is not a full leave day
+            elif kind:
+                partial = bool(leave[2] and leave[2] not in ("8","12") or
+                               re.search(r"[△補]\d+休",top) or kind=="補" and raw=="補8" and top!="連補")
+            elif re.match(r"[補△]\d",raw):
+                kind,partial = raw[0],True
+            if not kind and top not in ("○","⊙","連○","連⊙"):
+                finish()
+            elif run or kind:
+                reason = next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
+                run.append((date,top,kind,partial,reason,raw))
+    finish()
+    for day,top in enumerate(person["top"],1):
+        if "連" in top and day not in out["days"]:
+            edge = (day<=6 and previous is None) or (day>len(person["top"])-6 and following is None)
+            flag(out["pending"] if edge else out["errors"],day,
+                 "連休跨月資料待查" if edge else "連休不在連續請假區間")
+    return out
+
+
+def attach_office(db, result, month, calendar_file):
+    y,m = map(int,month.split("-"))
+    first = datetime(y+1911,m,1)
+    def adjacent(date):
+        key = f"{date.year-1911}-{date.month:02}"
+        saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
+        members = {}
+        for p in saved["people"] if saved else []:
+            identity = (p["name"],str(p["number"]))
+            members[identity] = p if identity not in members and p["number"] else None
+        return members
+    before = adjacent(first-timedelta(days=1))
+    after = adjacent(first+timedelta(days=31))
+    red = result.get("redDays") or None
+    source = "輪休基準表"
+    if not red:
+        try:
+            red = json.loads(calendar_file.read_text("utf8")).get(month)
+        except (OSError,ValueError,AttributeError):
+            red = None
+        source = "人事行政總處辦公日曆" if red else "待查"
+    for p in result["people"]:
+        key = p["name"],str(p["number"])
+        info = office_leave(p,month,red,before.get(key),after.get(key))
+        if any(info.values()):
+            p["office"] = dict(info,source=source)
+
+
 def safe_result(row):
     if row:
         try:
@@ -1396,7 +1536,7 @@ def valid_notices(items, days):
 
 
 def valid_result(result, month):
-    if not isinstance(result,dict) or set(result) != {"month","people","rule","queried"} or result["month"] != month:
+    if not isinstance(result,dict) or set(result)-{"redDays"} != {"month","people","rule","queried"} or result["month"] != month:
         return False
     people = result["people"]
     if not isinstance(people,list) or not 1 <= len(people) <= 100:
@@ -1406,6 +1546,9 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
+    red = result.get("redDays",[])
+    if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
+        return False
     return all(isinstance(p,dict) and (set(p) - {"hourly_leave","duty_slots","rest_sheet","public_leave","notices","duty_hours","overtime_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])

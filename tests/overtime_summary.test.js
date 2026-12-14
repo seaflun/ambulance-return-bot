@@ -48,6 +48,12 @@ test("overtime keeps the desktop layout on narrow screens without limiting zoom"
   assert.match(css,/@media screen\s*\{\s*body\s*\{\s*min-width:\s*1440px/);
   assert.doesNotMatch(css,/@media[^{]*max-width/);
 });
+test("office leave adds one range to notes and surfaces errors or uncertain hours",()=>{
+  const office={notes:[[1,"12/01-12/07","達內勤連續休假"]],errors:{},pending:{}};
+  assert.match(notesText([run({office})]),/12\/01-12\/07\t達內勤連續休假/);
+  assert.equal(run({office:{...office,errors:{2:"內勤連休不可夾月輪休"}}}).state,"error");
+  assert.equal(run({office:{...office,pending:{2:"內勤連休小時假待查"}}}).state,"review");
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");
