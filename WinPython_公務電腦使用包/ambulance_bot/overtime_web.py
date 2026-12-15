@@ -758,10 +758,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     idle_seconds = 3600
 
+    def console_entry():
+        return request.endpoint.startswith("console_ot_")
+
+    def session_path():
+        return "/task-entry/overtime" if console_entry() else "/admin/overtime"
+
+    def session_signer(secret):
+        return URLSafeTimedSerializer(secret, salt="ot-console" if console_entry() else "ot")
+
     def session_info(row):
         if row and row["secret"] and row["digest"]:
             try:
-                serializer = URLSafeTimedSerializer(row["secret"], salt="ot")
+                serializer = session_signer(row["secret"])
                 value, issued = serializer.loads(
                     request.cookies.get("ot_session", ""), max_age=idle_seconds, return_timestamp=True)
                 # Preserve the original deadline for cookies issued before idle renewal.
@@ -779,9 +788,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     def signed_session(secret, nonce):
         resp = response(unlocked=True, remaining=idle_seconds)
-        resp.set_cookie("ot_session", URLSafeTimedSerializer(secret, salt="ot").dumps(["idle",nonce]),
+        resp.set_cookie("ot_session", session_signer(secret).dumps(["idle",nonce]),
                         max_age=idle_seconds, secure=request.is_secure, httponly=True,
-                        samesite="Strict", path="/admin/overtime")
+                        samesite="Strict", path=session_path())
         return resp
 
     def response(**values):
@@ -807,13 +816,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             abort(400)
         return data
 
+    @app.get("/task-entry/overtime", endpoint="console_ot_page")
     @app.get("/admin/overtime")
     def overtime_page():
-        return render_template("overtime.html")
+        return render_template("overtime.html", console=console_entry())
 
+    @app.post("/task-entry/overtime/access", endpoint="console_ot_access")
     @app.post("/admin/overtime/access")
     def overtime_access():
         data = browser()
+        if console_entry() and data.get("action") not in ("status", "login", "renew", "lock"):
+            abort(403)
         action = data.get("action")
         now = int(time.time())
         with transaction() as db:
@@ -830,7 +843,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     owner = hmac.digest(row["secret"].encode(), nonce.encode(), "sha256")
                     db.execute("UPDATE team SET owner=NULL WHERE owner=?", (owner,))
                 resp = response()
-                resp.delete_cookie("ot_session", path="/admin/overtime")
+                resp.delete_cookie("ot_session", path=session_path())
                 return resp
             if row and row["retry"] > now:
                 abort(429)
@@ -875,6 +888,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                    "OR (state IN ('previewing','writing') AND updated<?)", (now-600, now-1200))
         return db.execute("SELECT * FROM team WHERE id=1").fetchone()
 
+    @app.post("/task-entry/overtime/team", endpoint="console_ot_team")
     @app.post("/admin/overtime/team")
     def team_entry():
         payload = browser()
@@ -976,9 +990,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("UPDATE team SET state='confirmed', updated=?, info=?", (now,info))
             return response()
 
+    @app.post("/task-entry/overtime/month", endpoint="console_ot_month")
     @app.post("/admin/overtime/month")
     def overtime_month():
         data = browser()
+        if console_entry() and data.get("action") == "restartWorker":
+            abort(403)
         month = data.get("month")
         if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
             abort(400)

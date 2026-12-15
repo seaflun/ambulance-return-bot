@@ -1,4 +1,5 @@
 "use strict";
+const consoleEntry = document.body.dataset.console==="true";
 const $ = id => document.getElementById(id);
 const el = (tag, value) => {
   const node = document.createElement(tag);
@@ -115,7 +116,7 @@ function queryState(){
   $("teamOpen").disabled=bookBusy||!bookReady;
   $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
-$("restartWorker").onclick=async()=>{
+if(!consoleEntry)$("restartWorker").onclick=async()=>{
   $("restartWorker").disabled=true;
   try{
     await api("month",{action:"restartWorker",month:month()});
@@ -165,6 +166,7 @@ function showWorker(w){
   $("workerFault").textContent=d?"最近異常 "+new Date(d.at*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei"})+
     " · "+d.version+" · "+stages[d.stage]+(d.number?" "+d.number+" 番":"")+" · "+reasons[d.reason]+
     "（連續 "+d.failures+" 次）"+(d.rollback?" · 已停用異常版":""):"";
+  if(consoleEntry)return;
   $("restartWorker").textContent=w?.state==="paused"?"恢復超勤":"重啟超勤";
   $("restartWorker").disabled=!w||w.pending||w.state==="offline";
 }
@@ -181,7 +183,7 @@ async function officers(){
   if(seq!==rosterVersion)return;
   if(response){
     showWorker(response.worker);
-    if(["previewing","writing"].includes(response.teamStatus?.state))$("restartWorker").disabled=true;
+    if(!consoleEntry&&["previewing","writing"].includes(response.teamStatus?.state))$("restartWorker").disabled=true;
     if(requested===month()&&!teamBusy&&!$("teamDialog").open)showTeamLive(response.teamStatus);
     assigned=response.daily;
     if(!working&&!$("editor").open&&requested===month()&&current.state&&
@@ -212,7 +214,7 @@ function error(message="") {
   if ($("editor").open) $("editError").textContent = message;
 }
 async function api(path, payload) {
-  const r = await fetch("/admin/overtime/"+path, {method:"POST",cache:"no-store",
+  const r = await fetch((consoleEntry?"/task-entry/overtime/":"/admin/overtime/")+path, {method:"POST",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1"},body:JSON.stringify(payload)});
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
@@ -485,16 +487,16 @@ function gate(initial) {
   $("search").value=""; tab="1"; $("gate").reset();
   if($("noticeDialog").open)$("noticeDialog").close();
   $("noticeContent").replaceChildren();
-  setup=initial;
+  setup=!consoleEntry&&initial;
   $("gate").hidden=false;
-  $("adminGroup").hidden=$("confirmGroup").hidden=!setup;
-  $("admin").required=$("confirm").required=setup;
+  if(!consoleEntry)$("adminGroup").hidden=$("confirmGroup").hidden=!setup;
+  if(!consoleEntry)$("admin").required=$("confirm").required=setup;
   $("password").autocomplete=setup?"new-password":"current-password";
-  $("gateHint").textContent=setup?"使用後台管理密碼驗證，再設定獨立的超勤承辦密碼。至少 10 個字元。":"解鎖後可查閱全隊假別、停休與休息紀錄。";
+  $("gateHint").textContent=consoleEntry&&!configured?"尚未設定超勤承辦密碼，請洽管理員。":setup?"使用後台管理密碼驗證，再設定獨立的超勤承辦密碼。至少 10 個字元。":"解鎖後可查閱全隊假別、停休與休息紀錄。";
   $("passLabel").textContent=setup?"新的承辦密碼":"超勤承辦密碼";
   $("unlock").textContent=setup?"設定並解鎖":"解鎖";
-  $("switch").hidden=!configured;
-  $("switch").textContent=setup?"返回解鎖":"重設承辦密碼";
+  if(!consoleEntry)$("switch").hidden=!configured;
+  if(!consoleEntry)$("switch").textContent=setup?"返回解鎖":"重設承辦密碼";
   $(setup?"admin":"password").focus();
 }
 let renewTimer, renewing, idleGeneration=0, lastRenewal=0, deadline=0;
@@ -563,13 +565,18 @@ function enter(remaining){
   openMonth();officers();
 }
 $("logout").onclick=lock;
-$("switch").onclick=()=>{error();gate(!setup);};
+if(consoleEntry)document.querySelector(".brand").onclick=async event=>{
+  event.preventDefault();
+  if(!$("workspace").hidden)await lock();
+  location.replace("/task-entry");
+};
+if(!consoleEntry)$("switch").onclick=()=>{error();gate(!setup);};
 $("gate").onsubmit=async e=>{
   e.preventDefault();error();
   if (setup && $("password").value!==$("confirm").value) return error("兩次新密碼不同。");
   $("unlock").disabled=true;
   try {
-    const session=await api("access",{action:setup?"setup":"login",password:$("password").value,admin:$("admin").value});
+    const session=await api("access",{action:setup?"setup":"login",password:$("password").value,admin:$("admin")?.value});
     configured=true;enter(session.remaining);
   }catch(e){error(e.message);}
   finally{$("unlock").disabled=false;}

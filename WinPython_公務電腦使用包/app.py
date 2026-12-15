@@ -505,12 +505,15 @@ def reject_cross_site_browser_mutations():
 @app.before_request
 def restrict_task_entry_console():
     if not task_entry_console_request():
+        if request.endpoint in {"console_ot_page", "console_ot_access", "console_ot_month", "console_ot_team"}:
+            abort(403)
         return None
     if request.endpoint == "index":
         return redirect(url_for("task_entry"))
     if request.path == "/favicon.ico" and request.method in {"GET", "HEAD"}:
         return "", 204
     allowed = {
+        "console_ot_page", "console_ot_access", "console_ot_month", "console_ot_team",
         "task_entry", "task_entry_health", "new_task", "disaster_task", "query_cases", "import_case", "clear_imported_case",
         "record_folder_preview", "vehicle_mileage_references", "create_task", "create_disaster_task", "edit_task", "update_task",
         "task_detail", "confirm_ems_case_closed", "run_task", "run_task_site", "select_site_vehicle_candidate",
@@ -521,7 +524,7 @@ def restrict_task_entry_console():
         "request_disaster_vehicle_mileage_query", "save_disaster_action_package_options",
     }
     if request.endpoint not in allowed:
-        abort(403, description="此入口僅提供救災、救護登打及相關設定。")
+        abort(403, description="此入口僅提供救災、救護登打、超勤管理及相關設定。")
     return None
 
 
@@ -585,7 +588,7 @@ def system_updates():
 @app.get("/task-entry")
 def task_entry():
     desk_online = task_entry_duty_desk_online()
-    response = make_response(render_template("task_entry.html", desk_online=desk_online))
+    response = make_response(render_template("task_entry.html", desk_online=desk_online, console=task_entry_console_request()))
     if desk_online is not None:
         response.headers["Cache-Control"] = "no-store"
     return response

@@ -7,9 +7,9 @@
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0240') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0240') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.0240') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1030') }}"></script>
 </head>
-<body>
+<body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
   <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v1"/></symbol>
@@ -28,7 +28,7 @@
   <symbol id="ot-edit" viewBox="0 0 24 24"><path d="M12 5H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-6M9 15l1-4L19 2l3 3-9 9Zm8-11 3 3"/></symbol>
   <symbol id="ot-server" viewBox="0 0 24 24"><path d="M3 4h18v6H3ZM3 14h18v6H3ZM6 7h1m-1 10h1m8-10h3m-3 10h3"/></symbol>
 </svg>
-<header><nav><a href="/" class="brand">
+<header><nav><a href="{{ '/task-entry' if console else '/' }}" class="brand">
 <svg viewBox="0 0 40 44"><path stroke="#50e3ff" stroke-width="2.4" fill="#0b324c" d="M20 2 37 9v12Q36 34 20 42 4 34 3 21V9Z"/><path fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
 <div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
   <button id="workerBadge" hidden></button><time id="taipei"></time>
@@ -38,11 +38,11 @@
     <div class="icon"><svg><use href="#clock"/></svg></div>
     <h1>超勤管理</h1>
     <p id="gateHint">輸入承辦密碼，查核每月勤務與休息紀錄。</p>
-    <label id="adminGroup" hidden>後台管理密碼<input id="admin" type="password" autocomplete="off"></label>
+    {% if not console %}<label id="adminGroup" hidden>後台管理密碼<input id="admin" type="password" autocomplete="off"></label>{% endif %}
     <label><span id="passLabel">超勤承辦密碼</span><input id="password" type="password" autocomplete="current-password" required maxlength="256"></label>
-    <label id="confirmGroup" hidden>確認新密碼<input id="confirm" type="password" autocomplete="new-password"></label>
+    {% if not console %}<label id="confirmGroup" hidden>確認新密碼<input id="confirm" type="password" autocomplete="new-password"></label>{% endif %}
     <button class="primary" id="unlock">解鎖</button>
-    <button type="button" class="plain" id="switch">重設承辦密碼</button>
+    {% if not console %}<button type="button" class="plain" id="switch">重設承辦密碼</button>{% endif %}
   </form>
   <div id="workspace" hidden>
     <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
@@ -65,7 +65,7 @@
       <details id="schedule">
         <summary><svg aria-hidden="true"><use href="#ot-clock"/></svg>每日更新 <span id="dailyBadge"></span></summary>
         <div class="panel">
-          <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span><button type="button" id="restartWorker" disabled>重啟超勤</button></div>
+          <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span>{% if not console %}<button type="button" id="restartWorker" disabled>重啟超勤</button>{% endif %}</div>
           <small id="workerFault" hidden></small>
           <div id="dailyState" role="status"></div>
           <small>台灣時間 · 同步本月 1 日至當日的停補休時數，每月 1 至 5 日另同步上月整月。公務機忙碌時當日補跑</small>

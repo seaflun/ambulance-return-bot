@@ -190,7 +190,11 @@ class EntryControlParityTests(unittest.TestCase):
         for record in results:
             with self.subTest(scenario=record["scenario"]):
                 self.assertEqual([], record["missing"])
-                self.assertEqual([], record["extra"])
+                if record["scenario"] == "menu":
+                    self.assertEqual([("a", "/task-entry/overtime")],
+                                     [(row["tag"], row["action"]) for row in record["extra"]])
+                else:
+                    self.assertEqual([], record["extra"])
                 self.assertEqual([], record["blocked"])
                 self.assertEqual(record["status"]["local"], record["status"]["entry"])
         labels = {row.get("label", "") for record in results for row in record["controls"]}

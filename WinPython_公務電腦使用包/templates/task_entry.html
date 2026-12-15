@@ -49,5 +49,15 @@
       </span>
       {% if not entry_locked %}<span class="choice-card__chevron" aria-hidden="true">›</span>{% endif %}
     </{{ card_tag }}>
+    {% if console %}
+    <a class="choice-card portal-card portal-card--overtime" href="{{ url_for('console_ot_page') }}" aria-labelledby="overtime-entry-title">
+      <span class="choice-card__icon" aria-hidden="true">超勤</span>
+      <span class="choice-card__content">
+        <strong class="choice-card__title" id="overtime-entry-title">超勤管理</strong>
+        <span class="choice-card__description">查核公假、停休與休息遞補，需使用超勤承辦密碼</span>
+      </span>
+      <span class="choice-card__chevron" aria-hidden="true">›</span>
+    </a>
+    {% endif %}
   </nav>
 {% endblock %}

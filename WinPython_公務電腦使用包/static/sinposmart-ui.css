@@ -390,6 +390,10 @@ h1 {
   --choice-glow: rgba(180, 107, 0, .14);
 }
 
+.task-entry-page .portal-card--overtime {
+  grid-column: 1 / -1;
+}
+
 .portal-card--overtime {
   --choice-color: #116b74;
 }

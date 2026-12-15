@@ -4511,6 +4511,39 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn("portal-card--vehicle", body)
         self.assertIn('class="choice-card portal-card portal-card--updates" href="/updates"', body)
 
+    @mock.patch.dict(os.environ, {"TASK_ENTRY_PORT":"8091","REMOTE_UPDATE_ADMIN_TOKEN":"test-admin"})
+    def test_console_overtime_is_operation_only(self):
+        desk = "http://nas.test:8091"
+        admin = "http://nas.test:8080"
+        path = "/task-entry/overtime"
+        page = self.client.get("/task-entry", base_url=desk).get_data(as_text=True)
+        self.assertLess(page.index("救護登打"), page.index('href="/task-entry/overtime"'))
+        self.assertNotIn(path, self.client.get("/task-entry", base_url=admin).get_data(as_text=True))
+        body = self.client.get(path, base_url=desk).get_data(as_text=True)
+        self.assertIn('href="/task-entry"', body)
+        for blocked in ('href="/"', 'href="/admin', '後台管理密碼', '重設承辦密碼', '重啟超勤'):
+            self.assertNotIn(blocked, body)
+        for url in ("/admin/ems", "/admin/sinposmart", "/admin/overtime", "/updates"):
+            self.assertEqual(self.client.get(url, base_url=desk).status_code, 403)
+        self.assertEqual(self.client.get("/", base_url=desk).location, "/task-entry")
+        def post(action, endpoint="access", office=True, **fields):
+            return self.client.post((path if office else "/admin/overtime")+"/"+endpoint,
+                                    base_url=desk if office else admin, headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,**fields))
+        credentials = dict(admin="test-admin",password="synthetic-overtime")
+        self.assertEqual(post("setup",**credentials).status_code,403)
+        self.assertEqual(post("setup",office=False,**credentials).status_code,200)
+        self.assertFalse(post("status").json["unlocked"])
+        self.assertEqual(post("read","month",month="115-12").status_code,403)
+        self.assertTrue(post("login",password=credentials["password"]).json["unlocked"])
+        self.assertTrue(post("renew").json["unlocked"])
+        self.assertEqual(post("read","month",month="115-12").status_code,200)
+        self.assertEqual(post("read","team").status_code,200)
+        self.assertEqual(post("restartWorker","month",month="115-12").status_code,403)
+        self.assertEqual(post("lock").status_code,200)
+        self.assertFalse(post("status").json["unlocked"])
+        self.assertTrue(post("status",office=False).json["unlocked"])
+
     def test_nas_updates_page_shows_major_release_items(self):
         response = self.client.get("/updates", headers={"Host": "100.114.126.58:8080"})
 
