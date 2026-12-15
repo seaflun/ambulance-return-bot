@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.1908') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.1908') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1908') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.2046') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.2046') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.2046') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -235,7 +235,7 @@
         <label>核予工時<input id="manualHours" placeholder="09-12、13-16" required></label>
         <p id="manualSum"></p>
         <fieldset><legend>套用日期及人員（可複選）</legend>
-          <small>同一組時段可套用多日。跨 08 時的前一日路程會依差勤自動核對，不需重複勾選。</small>
+          <small>可套用多日。跨日路程自動核對，免重複勾選。</small>
           <div id="manualPeople"></div>
           <details id="moreDays"><summary>其他公假日期</summary><div id="otherPeople"></div></details>
         </fieldset>

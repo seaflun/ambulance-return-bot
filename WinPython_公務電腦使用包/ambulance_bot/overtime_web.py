@@ -2039,11 +2039,31 @@ def travel_duty_matches(upper,details,start,hours):
     if upper.startswith(("○","⊙")):
         if not re.fullmatch(r"[○⊙](?:停\d+)*",upper) or any(e[0] not in ("輪休","月輪休","停休") for e in details):
             return False
-    elif (upper!="休"+str(hours) or len(details)!=1 or details[0][0]!="休息"
-          or str(details[0][2])!=str(hours)
-          or details[0][1].replace("–","-").replace(":00","").replace("翌日 ","")!=f"{start:02}-08"):
+        return True
+    if not re.fullmatch(r"(?:休\d+)+",upper) or not details:
         return False
-    return True
+    durations=[]
+    occupied=set()
+    matched=False
+    for entry in details:
+        if len(entry)<3 or entry[0]!="休息" or not str(entry[2]).isdigit():
+            return False
+        duration=int(entry[2])
+        # Fire-day times before 08:00 belong to the following calendar date.
+        clock=str(entry[1]).replace("–","-").replace(":00","").replace("翌日 ","")
+        if not re.fullmatch(r"\d\d-\d\d",clock):
+            return False
+        a,b=map(int,clock.split("-"))
+        if a>23 or b>24 or not 0<duration<=24 or (a+duration)%24!=b%24:
+            return False
+        offset=a if a>=8 else a+24
+        slots=set(range(offset,offset+duration))
+        if offset+duration>32 or occupied.intersection(slots):
+            return False
+        occupied.update(slots)
+        durations.append(duration)
+        matched |= a==start and b==8 and duration==hours
+    return matched and sorted(durations)==sorted(map(int,re.findall(r"休(\d+)",upper)))
 
 
 def travel_status(p, day, month):

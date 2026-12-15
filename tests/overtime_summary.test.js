@@ -54,6 +54,12 @@ test("sheet repayment closes daily gap independently of monthly extra and preser
   assert.equal(check({moves}).events.length,1);
   assert.equal(check({},1).gap,2);
   assert.ok(check({},1).later.includes("已排補回 2h"));
+  assert.equal(check({},1).remaining[1],2);
+  assert.equal(check({},1).unscheduled[1],0);
+  assert.equal(check({moves:[[1,2,1,"火警"]]},1).unscheduled[1],1);
+  assert.equal(check({details:{2:[["休息","01-05","4",""]]}},1).unscheduled[1],2);
+  assert.equal(check({details:{2:[["休息","01-05","4",""]]}},2).unscheduled[1],2);
+  assert.equal(check().unscheduled[1],0);
   assert.equal(require("../WinPython_公務電腦使用包/static/overtime_sheet.js").delayText(12,1,"火警",2,1),"12/01休息時間因火警延誤，預計補於12/02");
   assert.deepEqual(check({},1).events,[]);
   assert.equal(check({details:{2:[["休息","01-05","4",""]]}}).gap,2);
@@ -62,6 +68,7 @@ test("sheet repayment closes daily gap independently of monthly extra and preser
   assert.ok(moveError({...member,rest_changes:[]},moves,2,plan));
   plan[1]=[13,30,31];
   member.rest_changes.push([1,[13],"return","換車","2026-11-28","2026-12-01"]);
+  assert.equal(check({},1).unscheduled[1],0);
   assert.equal(check().gap,0);
   assert.equal(check().events.length,1);
   assert.doesNotMatch(notesText([check()]),/換車|跨月/);
@@ -177,6 +184,17 @@ test("travel is exempt only with verified evidence, shortage stays visible",()=>
   assert.equal(run(x).leave.length,1);
   assert.equal(run({...x,travel:{2:"mismatch"}}).state,"error");
   assert.equal(run({workdays:2},2).shortage,2);
+});
+test("verified travel keeps the separate ordinary rest under review until the roster matches",()=>{
+  const item={...p,top:["⊙","休2休1","⊙"],lower:["","公1",""],travel:{2:"auto"},
+    public_leave:{2:["翌日 07-08"]},details:{2:[["休息","08–10","2",""],["休息","07–08","1",""]]}};
+  const check=(slots,through=3)=>auditRow(item,rule,12,through,{2:slots});
+  assert.equal(check([28,29]).state,"review");
+  assert.match(check([28,29]).issues.join("、"),/班表待核對/);
+  assert.equal(check([28,29],1).state,"future");
+  assert.equal(check([8,9]).state,"done");
+  assert.equal(check([8,9,31]).state,"done");
+  assert.equal(check([8,9]).hours,3);
 });
 test("different rest slots prevent completion even with equal duration",()=>{
   const person={...p,details:{2:[["休息","08–10","2",""]]}};

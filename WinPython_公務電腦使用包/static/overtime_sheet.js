@@ -310,11 +310,17 @@ function changeNotes(p,plan,record,reasons){
 function restComparison(p,day,plan){
   const actual=actualRest(p,day);
   const expected=plan?.[day];
-  const exempt=travelPassed(p,day)||hourlyDay(p,day)||expected==="公假";
+  const travel=travelPassed(p,day);
+  const periods=p.public_leave?.[day]||[];
+  const segment=travel&&periods.length===1&&/^(?:翌日 )?(\d\d)(?::00)?[-–](?:翌日 )?08(?::00)?$/.exec(periods[0]);
+  const start=segment&&(+segment[1]<8?24:0)+Number(segment[1]);
+  const split=!!(segment&&actual?.includes(start)&&actual.some(h=>h<start));
+  const exempt=(travel&&!split)||hourlyDay(p,day)||expected==="公假";
   const comparable=!exempt&&Array.isArray(expected)&&expected.length>0;
   const adjustment=changeTarget(p,day,plan);
-  const different=!!(comparable&&actual&&(adjustment?.target||expected).join(",")!==actual.join(","));
-  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual};
+  const ordinary=slots=>split?slots.filter(h=>h<start):slots;
+  const different=!!(comparable&&actual&&ordinary(adjustment?.target||expected).join(",")!==ordinary(actual).join(","));
+  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual,split,start};
 }
 
 // The duty system can revise basic hours after a disaster closure.
@@ -418,7 +424,7 @@ function correctionChanged(record){
 function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}){
   const invalid=p.summary.includes("遞補無效");
   const moves=invalid?[]:[...p.moves,...autoMoves(p,plan,reasons)];
-  const remaining={};
+  const remaining={},unscheduled={};
   const {events,leave,stops}=monthlyEvents({...p,moves},month,plan,reasons,through);
   const end=p.top.length, open=through<end;
   const base=p.role==="隊員"?rule.member:rule.officer;
@@ -468,11 +474,13 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     const moved=moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
     remaining[day]=missing;
+    const planned=Math.min(missing,moves.reduce((s,[a,b,h])=>s+(a===day&&b>through?h:0),0));
+    unscheduled[day]=missing-planned;
     if(missing){
       if(day>through)later.add("休息時數");
       else{
         gap+=missing;
-        scheduled+=Math.min(missing,moves.reduce((s,[a,b,h])=>s+(a===day&&b>through?h:0),0));
+        scheduled+=planned;
       }
     }else if(!changeTarget(p,day,plan)?.verified&&!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
@@ -486,7 +494,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     const adjustment=changeTarget(p,day,plan);
     if(adjustment&&!adjustment.verified)when(day,day+" 日休息異動待核");
     if(!(moved&&!missing&&p.gaps[day])){
-      if(comparison.different)(day>through?futureSlots:slotDays).push(day);
+      if(comparison.split&&comparison.different)when(day,day+" 日一般休息與班表待核對");
+      else if(comparison.different)(day>through?futureSlots:slotDays).push(day);
       else if(comparison.unknown)when(day,"無登打時段可比對");
     }
   });
@@ -524,7 +533,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,remaining,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
+  return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 

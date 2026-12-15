@@ -178,10 +178,12 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #noticeDialog>.row #closeNotices{margin-left:0}
 #noticeContent img,#noticePrint img{display:block;width:100%;height:auto;margin:10px 0}
 #supplement{width:min(1180px,94vw);max-height:94vh}
-.supplementGrid{display:grid;grid-template-columns:1.45fr 1fr;gap:24px;margin-bottom:16px}
+.supplementGrid{display:grid;grid-template-columns:1.25fr minmax(430px,1fr);gap:24px;margin-bottom:16px}
 .supplementGrid>div{min-width:0}
 .supplementGrid input:not([type=checkbox]),.supplementGrid select{display:block;width:100%;margin-top:5px}
-#supplement .row label,#manualPeople label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#supplement .row label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#supplement input[type=checkbox]{width:18px;height:18px;min-height:0;margin:0;flex:none}
+#supplement fieldset>small{color:var(--muted);font-size:13px;line-height:1.5}
 #supplement fieldset{border:1px solid var(--edge);border-radius:10px;margin-top:16px}
 #imageWell{margin:12px 0;background:#06111e;border:1px dashed #32607e;border-radius:12px;display:grid;min-height:290px;place-items:center;overflow:auto;max-height:58vh;text-align:center}
 #noticePreview{width:100%;cursor:zoom-in}
@@ -200,7 +202,13 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #sheetHits article p{font-size:14px;line-height:1.55;margin:6px 0;color:#b9cfe2}
 #sheetHits a{color:var(--cyan)}
 #sheetHits button{margin-left:auto}
-#otherPeople label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#supplement :is(#manualPeople,#otherPeople) label{display:grid;grid-template-columns:20px 48px minmax(116px,1fr) minmax(125px,auto);align-items:center;gap:10px;margin:0;padding:9px 8px;border-bottom:1px solid var(--line);line-height:1.5;cursor:pointer;text-align:left}
+#supplement :is(#manualPeople,#otherPeople) label:is(:hover,:has(:checked)){background:#103049;border-radius:8px}
+#supplement fieldset label span{white-space:nowrap}
+#supplement fieldset label span:last-child{white-space:pre-line;text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+#supplement fieldset label small{display:block;color:var(--cyan);font-size:12px;font-weight:500}
+#supplement #otherPeople{margin-top:6px}
+#supplement #manualPeople:not(:empty){margin-top:8px}
 #moreDays{margin-top:10px}
 #moreDays summary{cursor:pointer;color:var(--cyan)}
 .noticeActions{margin:12px 0}

@@ -1153,12 +1153,14 @@ function manualPeople(selected=[]){
     box.type="checkbox";box.value=p.personId;box.dataset.name=p.name;box.dataset.day=d;
     box.checked=selected.some(([id,name,n])=>id===box.value&&name===p.name&&d===n);
     if(box.checked&&d!==day)$("moreDays").open=true;
-    const prior=p.notices?.[d]?.some(r=>r.manual)?"（已有補充）":"";
-    label.append(box,d+" 日 · "+p.number+" 番 "+p.name+"　"+(p.public_leave?.[d]?.join("、")||"差勤待核")+prior);
+    const prior=p.notices?.[d]?.some(r=>r.manual);
+    const who=el("span",p.number+" 番 "+p.name),time=el("span",p.public_leave?.[d]?.join("\n")||"差勤待核");
+    if(prior)who.append(el("small","已有補充"));
+    label.append(box,el("span",d+" 日"),who,time);
     $(d===day?"manualPeople":"otherPeople").append(label);
   }
   $("moreDays").hidden=!$("otherPeople").children.length;
-  if(!$("manualPeople").children.length)$("manualPeople").append(el("p","此日無可核對身分的公假人員。"));
+  if(day&&!$("manualPeople").children.length)$("manualPeople").append(el("p","當日沒有可選的公假人員。"));
 }
 function noticeTimes(value){
   return value.trim().replaceAll(":00","").replace(/[~～–至]/g,"-").replace(/\s*-\s*/g,"-")
@@ -1590,33 +1592,34 @@ function render(){
     const linked=audit.moves.filter(([from])=>from===d);
     const delayed=reason&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.remaining[d]||0;
-    const scheduled=linked.reduce((sum,[,to,h])=>sum+(to>through?h:0),0);
+    const unscheduled=audit.unscheduled[d]||0;
     if(p.gaps[d]&&!audit.rotationDays.has(d)){
       if(d>through)msg.push("休息 · "+states.future);
-      else if(remaining>scheduled)msg.push("尚缺 "+(remaining-scheduled)+" 小時");
+      else if(unscheduled)msg.push("尚缺 "+unscheduled+" 小時");
       else if(!remaining)msg.push("已補足");
     }
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
     else if(!travelPassed(p,d)&&plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of audit.moves){
-      if(a===d&&!delayed)msg.push("補於 "+b+" 日 "+h+" 小時");
+      if(a===d&&!delayed)msg.push((b>through?"預計補於 ":"補於 ")+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
     }
     for(const [kind,time,h,why] of p.details[d]||[])if(!away&&!["休息","輪休","月輪休","停休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
     const inferred=trainingBreaks(p,d);
     if(inferred)msg.push(inferred);
     msg.push(...stopChecks(p,d,audit.stops,through));
-    if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||remaining>0)))row.className="warn";
+    if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||unscheduled>0)))row.className="warn";
     const travel=travelPassed(p,d);
-    if(travel)msg.push("路程假已核對");
-    if(p.travel?.[d]==="mismatch")msg.push("路程假與登打不符");
+
+    if(p.travel?.[d]==="mismatch"&&!p.notices?.[d]?.some(ref=>ref.linkedDay))msg.push("路程假與登打不符");
     const publicDay=plan?.[d]==="公假";
-    const {actual,expected,different}=restComparison(p,d,plan);
-    if(different&&!delayed)msg.unshift("休息時段不同");
+    const {actual,expected,different,split,start}=restComparison(p,d,plan);
+    if(different&&!delayed)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=travel?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
-    const recorded=actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
+    const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
+    const recorded=split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
+      actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     const short=actual?.length===1||(!actual&&/^\s*休\s*1\s*$/.test(upper));
     if(recorded==="未休"||short||(p.gaps[d]>0&&/^休[23]$/.test(upper))){
@@ -1629,7 +1632,10 @@ function render(){
       button.onclick=()=>editRestReason(d,reason);
       row.cells[4].replaceChildren(button);
     }
-    for(const e of audit.evidence)if(e.d===d)row.cells[5].append(noticeLine(e.ref));
+    for(const e of audit.evidence)if(e.d===d){
+      if(row.cells[5].textContent==="—")row.cells[5].replaceChildren();
+      row.cells[5].append(noticeLine(e.ref));
+    }
     if(delayed){
       const note=el("button",linked.length?linked.map(([,to,,why])=>delayText($("month").value,d,why||reason,to,through)).join("\n"):
         delayText($("month").value,d,reason));
@@ -1643,7 +1649,7 @@ function render(){
     }
     if(["manual","confirmed"].includes(p.travel?.[d]))row.cells[5].append(travelButton(audit,d));
     if(p.corrections?.[d]?.length)showCorrections(row.cells[5],p.corrections[d]);
-    if(different&&!delayed)for(const i of [3,4])row.cells[i].className="different";
+    if(different&&!delayed)for(const i of split?[3]:[3,4])row.cells[i].className="different";
     return row;
   }));
 }

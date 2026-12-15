@@ -3933,6 +3933,17 @@ process.stdout.write(JSON.stringify(states));
         p["public_leave"]["16"]=["翌日 06-翌日 08"]
         self.assertEqual(manual_notice_state(p,17,proof),"差勤時段不符")
 
+    def test_travel_with_separate_rest(self):
+        from ambulance_bot.overtime_web import travel_duty_matches
+        ordinary=["休息","08–10","2",""]
+        travel=["休息","07–08","1",""]
+        self.assertTrue(travel_duty_matches("休2休1",[ordinary,travel],7,1))
+        self.assertTrue(travel_duty_matches("休1休2",[travel,ordinary],7,1))
+        self.assertFalse(travel_duty_matches("休2休1",[ordinary,["休息","06–07","1",""]],7,1))
+        self.assertFalse(travel_duty_matches("休2休1",[["休息","06–08","2",""],travel],7,1))
+        self.assertFalse(travel_duty_matches("休2休1",[travel],7,1))
+        self.assertFalse(travel_duty_matches("○休1",[travel],7,1))
+
     def test_manual_notice_split_travel(self):
         import sqlite3,json
         from contextlib import closing
