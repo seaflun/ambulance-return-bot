@@ -733,9 +733,18 @@ def manual_notice_state(person, day, evidence):
     return "符合" if slots==spans else "工時不符"
 
 
+def notice_revision(rows):
+    data=sorted((r["day"],r["person"],r["name"],r["info"]) for r in rows)
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
 def attach_manual_notices(db,result):
     members = {staff_key(p):p for p in result["people"] if p.get("personId")}
+    groups={}
     for row in db.execute("SELECT * FROM notice_links WHERE month=?",(result["month"],)):
+        groups.setdefault(row["token"],[]).append(row)
+    revisions={token:notice_revision(rows) for token,rows in groups.items()}
+    for row in (link for rows in groups.values() for link in rows):
         person = members.get((row["name"],row["person"]))
         day = row["day"]
         if not person or "公" not in person["top"][day-1]+person["lower"][day-1] and "□" not in person["top"][day-1]:
@@ -746,9 +755,123 @@ def attach_manual_notices(db,result):
         state=manual_notice_state(person,day,info)
         if any(r["state"]=="通報衝突" or (r.get("hours") and sorted(r["hours"])!=info["hours"]) for r in prior):
             state="通報衝突"
-        person["notices"][key]=[dict(info,source=row["token"],manual=True,state=state)]
+        person["notices"][key]=[dict(info,source=row["token"],manual=True,state=state,
+                                     revision=revisions[row["token"]],linked=len(groups[row["token"]]))]
         if any(r.get("source") for r in prior):
             person.setdefault("originalNotices",{})[key]=prior
+
+
+    # The pre-08 segment belongs to the previous fire day, never a second training day.
+    for person in result["people"]:
+        refs=person.get("notices",{})
+        for key,items in list(refs.items()):
+            day=int(key)
+            if day<=1 or len(items)!=1 or not items[0].get("manual"):
+                continue
+            ref=items[0]
+            start,end=notice_span(ref["leave"])
+            prev=str(day-1)
+            periods=person.get("public_leave",{})
+            compact=lambda k:[s.replace(":00","").replace("–","-").replace(" ","") for s in periods.get(k,[])]
+            if (not start<8<end or any(notice_span(h)[0]<8 for h in ref["hours"])
+                    or compact(key)!=[f"08-{end:02}"]
+                    or compact(prev) not in ([f"翌日{start:02}-翌日08"],[f"翌日{start:02}-08"])
+                    or person["lower"][day-2].strip()!="公"+str(8-start)
+                    or any(r.get("manual") or r.get("hours") or r.get("state")=="通報衝突" for r in refs.get(prev,[]))):
+                continue
+            upper="".join(person["top"][day-2].split())
+            entries=person["details"].get(prev,[])
+            valid=travel_duty_matches(upper,entries,start,8-start)
+            if any(r.get("source") for r in refs.get(prev,[])):
+                person.setdefault("originalNotices",{})[prev]=refs[prev]
+            refs[prev]=[dict(ref,hours=[],linkedDay=day,state="符合" if valid else "路程待確認")]
+            person.setdefault("travel",{})[prev]="auto" if valid else "mismatch"
+
+
+def manage_notice(db,row,data):
+    token=data.get("token")
+    if not isinstance(token,str) or data.get("confirmed") is not True:
+        abort(400)
+    if not correction_source(row) or row["job"]!=data.get("job"):
+        abort(409)
+    links=db.execute("SELECT * FROM notice_links WHERE month=? AND token=?",(data["month"],token)).fetchall()
+    if not links or data.get("revision")!=notice_revision(links) or data.get("count")!=len(links):
+        abort(409)
+    # Only remove website associations. Original screenshots and automatic records remain intact.
+    db.execute("DELETE FROM notice_links WHERE month=? AND token=?",(data["month"],token))
+    if data["action"]=="noticeRemove":
+        return dict(count=len(links))
+    return save_notice_links(db,row,data,token,json.loads(links[0]["info"]).get("sheet"))
+
+
+def notice_search_result(db,data,now):
+    token,lease=data.get("token"),data.get("lease")
+    if not isinstance(token,str) or not isinstance(lease,str) or not lease:
+        abort(400)
+    job=db.execute("SELECT * FROM notice_search WHERE token=? AND lease=? AND state='running' AND created>=?",
+                   (token,lease,now-180)).fetchone()
+    if not job:
+        abort(409)
+    months=json.loads(job["months"])
+    hits,missing,more=data.get("hits"),data.get("missing"),data.get("more")
+    if (not isinstance(hits,list) or len(hits)>60 or type(more) is not bool
+            or not isinstance(missing,list) or len(missing)>3 or any(m not in months for m in missing)):
+        abort(400)
+    year,month=map(int,job["month"].split("-"))
+    days=calendar.monthrange(year+1911,month)[1]
+    for hit in hits:
+        if not isinstance(hit,dict):
+            abort(400)
+        ref=hit.copy()
+        day,leave=ref.pop("day",None),ref.pop("leave","")
+        if (set(hit)!={"month","tab","row","title","excerpt","source","hours","day","leave"}
+                or not valid_notices({"1":[dict(ref,state="工時待確認")]},days)
+                or ref["month"] not in months or ref["month"] in missing
+                or day is not None and (type(day) is not int or not 1<=day<=days)
+                or leave!="" and not notice_span(leave) or not all(map(notice_span,ref["hours"]))):
+            abort(400)
+    db.execute("UPDATE notice_search SET state='ready',lease='',keyword='',result=? WHERE token=?",
+               (json.dumps(dict(hits=hits,missing=missing,more=more),ensure_ascii=False),token))
+
+
+def search_notice_api(db,row,data,owner,now):
+    month,action=data["month"],data["action"]
+    if action=="noticeSearch":
+        months,keyword=data.get("months"),data.get("keyword")
+        if (not isinstance(keyword,str) or not 2<=len(keyword.strip())<=64
+                or not isinstance(months,list) or not 1<=len(months)<=3
+                or not all(isinstance(m,str) and re.fullmatch(r"1[0-9]{2}-(?:0[1-9]|1[012])",m) for m in months)
+                or len(set(months))!=len(months)):
+            abort(400)
+        if not row or not correction_source(row):
+            abort(409)
+        db.execute("DELETE FROM notice_search WHERE created<?",(now-1800,))
+        if db.execute("SELECT count(*) FROM notice_search WHERE owner=? AND state IN ('queued','running') "
+                      "AND created>=?",(owner,now-180)).fetchone()[0]>=2:
+            abort(429)
+        token=secrets.token_hex(24)
+        db.execute("INSERT INTO notice_search VALUES(?,?,?,?,?,?,'queued','','{}')",
+                   (token,month,owner,now,json.dumps(months),keyword.strip()))
+        return dict(token=token)
+    token=data.get("token")
+    if not isinstance(token,str):
+        abort(400)
+    job=db.execute("SELECT * FROM notice_search WHERE token=? AND owner=? AND month=? AND created>=?",
+                   (token,owner,month,now-1800)).fetchone()
+    if not job or job["state"]=="saved":
+        abort(409)
+    result=json.loads(job["result"])
+    if action=="noticeSearchStatus":
+        state=job["state"]
+        if state!="ready" and now-job["created"]>180:
+            state="expired"
+        return dict(state=state,**result)
+    index=data.get("index")
+    if job["state"]!="ready" or type(index) is not int or not 0<=index<len(result["hits"]):
+        abort(400)
+    saved=save_notice_links(db,row,data,token,result["hits"][index])
+    db.execute("UPDATE notice_search SET state='saved',result='{}' WHERE token=?",(token,))
+    return saved
 
 
 def manual_notice_api(db,row,data,owner,now):
@@ -791,8 +914,17 @@ def manual_notice_api(db,row,data,owner,now):
         if state in ("queued","running") and now-image["created"]>180:
             state="expired"
         return dict(state=state,fields=json.loads(image["fields"]))
-    if action!="noticeSave" or data.get("confirmed") is not True:
+    if action!="noticeSave":
         abort(400)
+    saved=save_notice_links(db,row,data,token)
+    db.execute("UPDATE notice_images SET saved=1,state='saved',lease='',fields='{}' WHERE token=?",(token,))
+    return saved
+
+
+def save_notice_links(db,row,data,token,sheet=None):
+    if data.get("confirmed") is not True:
+        abort(400)
+    month=data["month"]
     saved=safe_result(row)
     if not saved or row["job"]!=data.get("job") or not correction_source(row):
         abort(409)
@@ -809,22 +941,41 @@ def manual_notice_api(db,row,data,owner,now):
         if a<start or b>end:
             abort(400)
         start=b
-    info=json.dumps(dict(title=title.strip(),leave=leave,hours=sorted(hours)),ensure_ascii=False)
+    info=dict(title=title.strip(),leave=leave,hours=sorted(hours))
+    if sheet:
+        info["sheet"]=sheet
+    info=json.dumps(info,ensure_ascii=False)
+    first,last=notice_span(leave)
     seen=set()
+    targets=[]
     for member in members:
-        if not isinstance(member,list) or len(member)!=2 or not all(isinstance(x,str) and x for x in member):
+        if (not isinstance(member,list) or len(member) not in (2,3)
+                or not all(isinstance(x,str) and x for x in member[:2])):
             abort(400)
-        pid,name=member
+        pid,name=member[:2]
+        target=member[2] if len(member)==3 else day
+        if type(target) is not int or not 1<=target<=len(saved["people"][0]["top"]):
+            abort(400)
         matches=[p for p in saved["people"] if staff_key(p)==(name,pid) and p.get("personId")]
-        if len(matches)!=1 or pid in seen:
+        if len(matches)!=1 or (pid,target) in seen:
             abort(409)
-        seen.add(pid)
+        seen.add((pid,target))
         p=matches[0]
-        if not re.search("[公□]",p["top"][day-1]+p["lower"][day-1]):
+        if not re.search("[公□]",p["top"][target-1]+p["lower"][target-1]):
             abort(409)
-        db.execute("INSERT OR REPLACE INTO notice_links VALUES(?,?,?,?,?,?)",(month,day,pid,name,token,info))
-    db.execute("UPDATE notice_images SET saved=1,state='saved',lease='',fields='{}' WHERE token=?",(token,))
-    return dict(count=len(seen))
+        targets.append((pid,name,target,p))
+    count=0
+    for pid,name,target,p in targets:
+        if (pid,target+1) in seen and first<8<last and min(notice_span(h)[0] for h in hours)>=8:
+            # Selecting both halves of a split permit must not double the approved hours.
+            periods=p.get("public_leave",{})
+            if (periods.get(str(target)) in ([f"翌日 {first:02}-08"],[f"翌日 {first:02}-翌日 08"])
+                    and periods.get(str(target+1))==[f"08-{last:02}"]
+                    and p["lower"][target-1].strip()=="公"+str(8-first)):
+                continue
+        db.execute("INSERT OR REPLACE INTO notice_links VALUES(?,?,?,?,?,?)",(month,target,pid,name,token,info))
+        count+=1
+    return dict(count=count)
 
 
 def install_overtime(app, storage, admin_secret, gui_authorized):
@@ -872,6 +1023,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
                        "digest TEXT, PRIMARY KEY(month,number,name,day))")
             db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS notice_search(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
+                       "created INTEGER,months TEXT,keyword TEXT,state TEXT,lease TEXT,result TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS notice_images(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
                        "created INTEGER,mime TEXT,raw BLOB,state TEXT,saved INTEGER,lease TEXT,fields TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS notice_links(month TEXT,day INTEGER,person TEXT,name TEXT,"
@@ -1155,9 +1308,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             expire(db, now)
             row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             action = data.get("action")
-            if action in ("noticeUpload","noticeImage","noticeStatus","noticeSave"):
+            if action in ("noticeEdit","noticeRemove"):
+                return response(**manage_notice(db,row,data))
+            if action in ("noticeUpload","noticeImage","noticeStatus","noticeSave",
+                          "noticeSearch","noticeSearchStatus","noticeSheetSave"):
                 nonce,_=session_info(auth)
                 owner=hmac.digest(auth["secret"].encode(),nonce.encode(),"sha256")
+                if action in ("noticeSearch","noticeSearchStatus","noticeSheetSave"):
+                    return response(**search_notice_api(db,row,data,owner,now))
                 return response(**manual_notice_api(db,row,data,owner,now))
             if action in ("books","selectBook","roster"):
                 selected, files, folder = book_list(db, month)
@@ -1367,6 +1525,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         with transaction() as db:
             expire(db, now)
             team = team_row(db, now)
+            if data.get("action")=="noticeSearchResult":
+                notice_search_result(db,data,now)
+                return response()
             if data.get("action") in ("ocrChunk","ocrResult"):
                 token,lease=data.get("token"),data.get("lease")
                 if not isinstance(token,str) or not isinstance(lease,str) or not lease:
@@ -1458,6 +1619,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=None)
                 if team and team["state"] in ("previewing","writing"):
                     return response(task=None)
+                if (independent and data.get("noticeSearch") is True and not (team and team["state"] in ("queued","confirmed"))
+                        and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
+                    job=db.execute("SELECT * FROM notice_search WHERE state='queued' AND created>=? "
+                                   "ORDER BY created LIMIT 1",(now-180,)).fetchone()
+                    if job:
+                        lease=secrets.token_hex(24)
+                        db.execute("UPDATE notice_search SET state='running',lease=? WHERE token=?",(lease,job["token"]))
+                        return response(task=None,noticeSearch=dict(token=job["token"],lease=lease,month=job["month"],
+                                        months=json.loads(job["months"]),keyword=job["keyword"]))
                 if (independent and data.get("noticeOcr") is True and not (team and team["state"] in ("queued","confirmed"))
                         and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
                     image=db.execute("SELECT token,month FROM notice_images WHERE state='queued' AND created>=? "
@@ -1865,6 +2035,17 @@ def team_status(db):
                 count=len(json.loads(row["selected"] or "[]")), info=row["info"])
 
 
+def travel_duty_matches(upper,details,start,hours):
+    if upper.startswith(("○","⊙")):
+        if not re.fullmatch(r"[○⊙](?:停\d+)*",upper) or any(e[0] not in ("輪休","月輪休","停休") for e in details):
+            return False
+    elif (upper!="休"+str(hours) or len(details)!=1 or details[0][0]!="休息"
+          or str(details[0][2])!=str(hours)
+          or details[0][1].replace("–","-").replace(":00","").replace("翌日 ","")!=f"{start:02}-08"):
+        return False
+    return True
+
+
 def travel_status(p, day, month):
     key = str(day)
     refs = p.get("notices",{}).get(key,[])
@@ -1883,12 +2064,7 @@ def travel_status(p, day, month):
         return ""
     upper = re.sub(r"\s","",p["top"][day-1])
     details = p["details"].get(key,[])
-    if upper.startswith(("○","⊙")):
-        if not re.fullmatch(r"[○⊙](?:停\d+)*",upper) or any(e[0] not in ("輪休","月輪休","停休") for e in details):
-            return "mismatch"
-    elif (upper!="休"+str(hours) or len(details)!=1 or details[0][0]!="休息"
-          or str(details[0][2])!=str(hours)
-          or details[0][1].replace("–","-").replace(":00","")!=f"{start:02}-08"):
+    if not travel_duty_matches(upper,details,start,hours):
         return "mismatch"
     following = p.get("notices",{}).get(str(day+1),[])
     if len(following)!=1 or any(ref.get(k)!=following[0].get(k) for k in ("source","tab","row","title")):

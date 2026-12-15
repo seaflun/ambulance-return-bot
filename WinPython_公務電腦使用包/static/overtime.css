@@ -190,6 +190,22 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #imageWell:has(.zoom){display:block;text-align:left}
 #ocrState,#manualSum{color:var(--cyan);font-size:14px}
 #supplementError{color:var(--amber)}
+#sourceModes{margin:0 0 14px;gap:6px}
+#sourceModes [aria-pressed=true],#sheetHits article.selected{color:var(--cyan);border-color:var(--cyan);background:#0f3045}
+.searchGrid{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:12px;margin-bottom:10px}
+#searchWords{flex:1;min-width:12em;margin:0}
+#searchState,#sourceHint{font-size:14px;color:var(--cyan);overflow-wrap:anywhere}
+#sheetHits{max-height:42vh;overflow:auto;scrollbar-gutter:stable}
+#sheetHits article{padding:12px 15px;border:1px solid var(--edge);border-radius:12px;margin-bottom:10px;overflow-wrap:anywhere}
+#sheetHits article p{font-size:14px;line-height:1.55;margin:6px 0;color:#b9cfe2}
+#sheetHits a{color:var(--cyan)}
+#sheetHits button{margin-left:auto}
+#otherPeople label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#moreDays{margin-top:10px}
+#moreDays summary{cursor:pointer;color:var(--cyan)}
+.noticeActions{margin:12px 0}
+.noticeActions button:last-child{color:var(--amber)}
+#noticePrint .noticeActions{display:none}
 #noticePrint{display:none}
 @media print{
  body:has(#noticePrint)>:not(#noticePrint){display:none!important}

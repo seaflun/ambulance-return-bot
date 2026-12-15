@@ -3933,6 +3933,30 @@ process.stdout.write(JSON.stringify(states));
         p["public_leave"]["16"]=["翌日 06-翌日 08"]
         self.assertEqual(manual_notice_state(p,17,proof),"差勤時段不符")
 
+    def test_manual_notice_split_travel(self):
+        import sqlite3,json
+        from contextlib import closing
+        from ambulance_bot.overtime_web import attach_manual_notices
+        p=dict(name="甲",personId="a"*32,number="3",top=["○","公3休1公3"],lower=["公1","公10"],
+               public_leave={"1":["翌日 07-翌日 08"],"2":["08-18"]},
+               details={"2":[["公假","09-12","3",""],["公假","13-16","3",""]]})
+        result=dict(month="115-12",people=[p])
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE notice_links(month,day,person,name,token,info)")
+            db.execute("INSERT INTO notice_links VALUES('115-12',2,?,'甲','demo',?)",
+                       (p["personId"],json.dumps(dict(title="共識營",leave="07-18",hours=["09-12","13-16"]))))
+            attach_manual_notices(db,result)
+            self.assertEqual(p["notices"]["1"][0]["hours"],[])
+            self.assertEqual(p["notices"]["1"][0]["linkedDay"],2)
+            self.assertEqual(p["travel"]["1"],"auto")
+            self.assertEqual(p["notices"]["2"][0]["state"],"符合")
+            p["notices"]={}
+            p["public_leave"]["1"]=["翌日 06-翌日 08"]
+            attach_manual_notices(db,result)
+            self.assertNotIn("1",p["notices"])
+            self.assertEqual(p["notices"]["2"][0]["state"],"差勤時段不符")
+
     def test_manual_public_notice(self):
         import base64, io, json, sqlite3
         from contextlib import closing
@@ -3979,6 +4003,43 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual([p["notices"]["1"][0]["state"] for p in result],["符合","工時不符"])
         self.assertEqual(post("noticeImage",token=token).json["image"],encoded)
         self.assertEqual(post("noticeSave",**params).status_code,409)
+
+        search=dict(keyword="共識營",months=["115-11"])
+        self.assertEqual(post("noticeSearch",**dict(search,keyword=" ")).status_code,400)
+        token=post("noticeSearch",**search).json["token"]
+        self.assertNotIn("noticeSearch",worker("claim",channel="independent",**runner).json)
+        claim=worker("claim",channel="independent",noticeSearch=True,**runner).json["noticeSearch"]
+        self.assertEqual(claim["token"],token)
+        hit=dict(source="x"*32,month="115-11",tab=18,row=8,title="共識營",hours=["09-12","13-16"],
+                 excerpt="核予工時",day=1,leave="07-18")
+        result=dict(claim,hits=[hit],missing=[],more=False)
+        self.assertGreaterEqual(worker("noticeSearchResult",**dict(result,lease="bad")).status_code,400)
+        self.assertEqual(worker("noticeSearchResult",**dict(result,hits=[dict(hit,source="https://bad")])).status_code,400)
+        self.assertEqual(worker("noticeSearchResult",**result).status_code,200)
+        self.assertEqual(post("noticeSearchStatus",token=token).json["hits"],[hit])
+        params.update(token=token,index=0)
+        self.assertEqual(post("noticeSheetSave",**dict(params,index=-1)).status_code,400)
+        self.assertEqual(post("noticeSheetSave",**params).status_code,200)
+        ref=post("read").json["result"]["people"][0]["notices"]["1"][0]
+        self.assertEqual(ref["sheet"]["source"],hit["source"])
+        self.assertEqual(ref["state"],"符合")
+        self.assertEqual(post("noticeSheetSave",**params).status_code,409)
+        edit=dict(params,count=2,revision=ref["revision"],title="修正共識營")
+        self.assertEqual(post("noticeEdit",**dict(edit,members=[[p["personId"],"甲",3]])).status_code,409)
+        p["top"][1]="公6"
+        p["lower"][1]="公11"
+        with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db,db:
+            db.execute("UPDATE months SET result=? WHERE month='115-12'",(json.dumps(saved),))
+        edit["members"]=[[p["personId"],"甲",1],[p["personId"],"甲",2]]
+        self.assertEqual(post("noticeEdit",**edit).status_code,200)
+        result=post("read").json["result"]["people"]
+        self.assertNotIn("notices",result[1])
+        self.assertEqual(result[0]["notices"]["2"][0]["title"],"修正共識營")
+        self.assertEqual(post("noticeRemove",**edit).status_code,409)
+        edit["revision"]=result[0]["notices"]["1"][0]["revision"]
+        self.assertEqual(post("noticeRemove",**dict(edit,confirmed=False)).status_code,400)
+        self.assertEqual(post("noticeRemove",**edit).status_code,200)
+        self.assertNotIn("notices",post("read").json["result"]["people"][0])
 
     def test_overtime_idle_renewal(self):
         from unittest.mock import patch

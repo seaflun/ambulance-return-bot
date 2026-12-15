@@ -864,6 +864,7 @@ function noticeLink(ref){
   return a;
 }
 function noticeStatus(ref){
+  if(ref.linkedDay)return ref.travel?"路程假符合":"路程登打待確認";
   if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
   if(ref.state==="路程待確認")return "路程待確認";
   const page=ref.excerpt?.match(/^簽准文第 (\d+) 頁核准工時 /);
@@ -887,7 +888,11 @@ function noticeLine(ref,compact=false){
   line.className="noticeLine";
   line.append(el("strong",noticeStatus(ref)));
   if(ref.hours?.length)line.append("　"+ref.hours.join("、"));
-  if(ref.manual){
+  if(ref.sheet){
+    const link=noticeLink(ref.sheet);
+    link.textContent="通報";
+    line.append(link);
+  }else if(ref.manual){
     const open=el("button","截圖");
     open.className="plain";
     open.onclick=()=>showNotices(ref.source);
@@ -920,7 +925,7 @@ function showNotices(focusToken){
   if(!all.length)panel.append(el("p","所選月份未見公假。"));
   const priority=rows=>!rows[0].ref.source?0:rows.some(pending)?1:2;
   for(const rows of [...grouped.values()].sort((a,b)=>priority(a)-priority(b))){
-    const ref=rows[0].ref, block=el("details"),summary=el("summary");
+    const ref=(rows.find(e=>!e.ref.linkedDay)||rows[0]).ref, block=el("details"),summary=el("summary");
     const names=[...new Set(rows.map(({p})=>p.number+" 番 "+p.name))];
     const count=rows.filter(pending).length;
     const badge=el("span",count?"待確認 "+count+" 筆":"已核對");
@@ -933,13 +938,29 @@ function showNotices(focusToken){
     for(const label of ["日期","人員","事由","差勤","工時","檢核結果"])head.append(el("th",label));
     for(const {p,d,reason,ref:item} of rows.sort((a,b)=>a.d-b.d)){
       const period=p.public_leave?.[d]?.join("、")||"待確認";
-      const hours=item.travel?"—":item.hours?.join("、")||"待確認";
+      const hours=item.travel||item.linkedDay?"—":item.hours?.join("、")||"待確認";
       const tr=body.insertRow();
-      for(const value of [d+" 日",p.number+" 番 "+p.name,reason,period,hours,noticeStatus(item)])
+      for(const value of [d+" 日",p.number+" 番 "+p.name,item.linkedDay?"路程假":reason,period,hours,noticeStatus(item)])
         tr.insertCell().textContent=value;
     }
     block.append(table);
     if(ref.manual){
+      const targets=rows.filter(e=>!e.ref.linkedDay);
+      const bar=el("div"),edit=el("button","編輯"),remove=el("button","移除補充");
+      bar.className="row noticeActions";
+      edit.type=remove.type="button";
+      edit.onclick=()=>editSupplement(ref,targets);
+      remove.onclick=()=>removeSupplement(ref,targets,remove);
+      if(targets.length!==ref.linked){
+        bar.append(el("span","部分原始人員無法核對，請先確認當月名冊。"));
+      }else bar.append(edit,remove);
+      block.append(bar);
+    }
+    if(ref.sheet){
+      block.append(el("p","電子通報 · 公假 "+ref.leave+" · 核予工時 "+ref.hours.join("、")),
+                   el("p",ref.sheet.excerpt),noticeLink(ref.sheet));
+      block.open=ref.source===focusToken;
+    }else if(ref.manual){
       block.dataset.image=ref.source;
       const img=el("img");
       img.alt=ref.title+" 通報截圖";
@@ -968,19 +989,176 @@ function showNotices(focusToken){
 $("noticeOpen").onclick=showNotices;
 $("closeNotices").onclick=()=>$("noticeDialog").close();
 $("noticeDialog").onclose=()=>$("noticeContent").replaceChildren();
-let supplement=null;
-function manualPeople(){
-  const day=Number($("manualDay").value);
-  const people=audits.filter(r=>r.p.personId&&r.evidence.some(e=>e.d===day&&!e.ref.travel));
-  $("manualPeople").replaceChildren();
-  for(const {p} of people){
-    const label=el("label"),box=el("input");
-    box.type="checkbox";box.value=p.personId;box.dataset.name=p.name;
-    const prior=p.notices?.[day]?.some(r=>r.manual)?"（已有補充）":"";
-    label.append(box,p.number+" 番 "+p.name+"　"+(p.public_leave?.[day]?.join("、")||"差勤待核")+prior);
-    $("manualPeople").append(label);
+let supplement=null, sheetSearch=null;
+function sourceMode(sheet){
+  $("imageMode").setAttribute("aria-pressed",String(!sheet));
+  $("sheetMode").setAttribute("aria-pressed",String(sheet));
+  $("searchPanel").hidden=!sheet;
+  $("imagePanel").hidden=sheet;
+  if(sheet)$("searchWords").focus();
+}
+$("sheetMode").onclick=()=>sourceMode(true);
+$("imageMode").onclick=()=>sourceMode(false);
+function resetSearch(){
+  clearTimeout(sheetSearch?.timer);
+  sheetSearch=null;
+  $("sheetHits").replaceChildren();
+  $("searchState").textContent=$("sourceHint").textContent="";
+  $("searchSheets").disabled=false;
+}
+function setupSearch(){
+  resetSearch();
+  sourceMode(false);
+  const [year,mo]=month().split("-").map(Number);
+  $("searchYear").replaceChildren();
+  for(let y=year;y>=100;y--)$("searchYear").add(new Option(y+" 年",y));
+  $("searchMonth").replaceChildren();
+  for(let m=1;m<=12;m++)$("searchMonth").add(new Option(m+" 月",m));
+  $("searchMonth").value=mo;
+  $("searchState").textContent="可跨月搜尋，關鍵字以空格分隔。訓練日期仍以 "+month()+" 為準。";
+}
+function selectHit(search,hit,index,card){
+  if(search!==sheetSearch||!supplement||supplement.saving)return;
+  if(supplement.token&&!confirm("要以這份通報取代目前選取的來源並重新填入欄位嗎？"))return;
+  clearTimeout(supplement.timer);
+  supplement={job:supplement.job,month:supplement.month,token:search.token,index};
+  $("noticePreview").removeAttribute("src");
+  $("noticePreview").hidden=true;
+  $("ocrState").textContent="可貼上或上傳截圖替換通報。";
+  $("manualTitle").value=hit.title;
+  $("manualDay").value=hit.day||"";
+  $("manualLeave").value=hit.leave;
+  $("manualHours").value=hit.hours.join("、");
+  manualPeople();showNoticeSum();
+  for(const item of $("sheetHits").children)item.classList.toggle("selected",item===card);
+  $("sourceHint").textContent="已選 "+hit.month+" 月 "+hit.tab+" 日第 "+hit.row+" 列 · "+hit.title;
+  $("supplementError").textContent="";
+  $("saveSupplement").disabled=false;
+}
+async function pollSheets(search){
+  if(sheetSearch!==search)return;
+  const result=await api("month",{action:"noticeSearchStatus",month:search.month,token:search.token});
+  if(sheetSearch!==search)return;
+  if(["queued","running"].includes(result.state)){
+    $("searchState").textContent=(result.state==="queued"?"等待公務機":"搜尋電子通報中")+" · "+search.months.join("、");
+    search.timer=setTimeout(()=>pollSheets(search).catch(()=>searchError(search)),3000);
+    return;
   }
-  if(!people.length)$("manualPeople").append(el("p","此日無可核對身分的公假人員。"));
+  $("searchSheets").disabled=false;
+  if(result.state!=="ready"){searchError(search);return;}
+  const count=result.more?"僅顯示最新 60 筆，請縮小範圍":result.hits.length+" 筆";
+  $("searchState").textContent="「"+search.keyword+"」 · "+search.months.join("、")+" · "+
+    (result.missing.length===search.months.length?"未能搜尋":count)+
+    (result.missing.length?" · 未讀取 "+result.missing.join("、"):"");
+  result.hits.forEach((hit,index)=>{
+    const card=el("article"),row=el("div"),link=noticeLink(hit),choose=el("button","帶入");
+    row.className="row";
+    link.textContent=hit.month+" 月 "+hit.tab+" 日 · 第 "+hit.row+" 列原文 ↗";
+    choose.type="button";
+    choose.onclick=()=>selectHit(search,hit,index,card);
+    row.append(link,choose);
+    card.append(el("strong",hit.title),el("p",hit.excerpt||"請開啟原文核對時段。"),row);
+    $("sheetHits").append(card);
+  });
+}
+function searchError(search){
+  if(search!==sheetSearch)return;
+  $("searchSheets").disabled=false;
+  $("searchState").textContent="未取得搜尋結果，請確認超勤 Worker 連線後再試。";
+}
+$("searchWords").onkeydown=e=>{
+  if(e.key==="Enter"&&!e.isComposing){e.preventDefault();$("searchSheets").click();}
+};
+$("searchSheets").onclick=async()=>{
+  const keyword=$("searchWords").value.trim();
+  if(!supplement||supplement.saving)return;
+  if(keyword.length<2){$("searchState").textContent="請輸入至少兩個字。";return;}
+  const months=[];
+  let y=Number($("searchYear").value),m=Number($("searchMonth").value);
+  for(let i=0;i<Number($("searchRange").value)&&y>=100;i++){
+    months.push(y+"-"+String(m).padStart(2,"0"));
+    if(--m===0){m=12;y--;}
+  }
+  if(!confirm("查詢 "+months.join("、")+" 的電子通報「"+keyword+"」？"))return;
+  const search=sheetSearch={month:supplement.month,months,keyword};
+  $("sheetHits").replaceChildren();
+  $("searchSheets").disabled=true;
+  $("searchState").textContent="正在送出查詢…";
+  try{
+    const result=await api("month",{action:"noticeSearch",month:search.month,months,keyword});
+    search.token=result.token;
+    await pollSheets(search);
+  }catch{searchError(search);}
+};
+function editSupplement(ref,targets){
+  $("addNotice").click();
+  if(!supplement)return;
+  supplement.token=ref.source;
+  supplement.edit=ref;
+  supplement.targets=targets;
+  $("supplementTitle").textContent="編輯補充通報";
+  $("sourceModes").hidden=true;
+  $("chooseImage").parentElement.hidden=true;
+  $("manualTitle").value=ref.title;
+  $("manualDay").value=targets[0].d;
+  $("manualLeave").value=ref.leave;
+  $("manualHours").value=ref.hours.join("、");
+  $("ocrState").textContent="沿用原始來源。取消勾選可解除個別日期或人員的關聯。";
+  if(ref.sheet){
+    $("imageWell").hidden=true;
+    $("sourceHint").append(noticeLink(ref.sheet),el("p",ref.sheet.excerpt));
+  }else{
+    const draft=supplement;
+    api("month",{action:"noticeImage",month:draft.month,token:ref.source}).then(result=>{
+      if(draft!==supplement)return;
+      $("noticePreview").src="data:"+result.mime+";base64,"+result.image;
+      $("noticePreview").hidden=false;
+    }).catch(()=>{if(draft===supplement)$("ocrState").textContent="原圖載入失敗，仍可編輯資料。";});
+  }
+  manualPeople(targets.map(e=>[e.p.personId,e.p.name,e.d]));
+  showNoticeSum();
+  $("saveSupplement").disabled=false;
+}
+async function removeSupplement(ref,targets,button){
+  if(!confirm("移除「"+ref.title+"」的手動補充？\n"+targets.map(e=>e.d+" 日 "+e.p.name).join("、")+
+    "\n將恢復自動查核結果，保留原始來源和勤務資料。"))return;
+  button.disabled=true;
+  try{
+    await api("month",{action:"noticeRemove",month:month(),job:current.job,token:ref.source,
+      revision:ref.revision,count:targets.length,confirmed:true});
+    await reload();
+    if($("noticeDialog").open&&data())showNotices();
+  }catch{
+    $("noticeCount").textContent="移除結果待核對，請重新載入最新資料。";
+    button.disabled=false;
+  }
+}
+function selectedTargets(){
+  return [...$("supplementForm").querySelectorAll("input[data-day]:checked")].map(box=>
+    [box.value,box.dataset.name,Number(box.dataset.day)]);
+}
+function manualPeople(selected=[]){
+  const day=Number($("manualDay").value);
+  $("manualPeople").replaceChildren();
+  $("otherPeople").replaceChildren();
+  $("moreDays").open=false;
+  const choices=audits.flatMap(r=>r.evidence.filter(e=>r.p.personId&&!e.ref.linkedDay&&
+    (!e.ref.travel||e.ref.manual)&&/[公□]/.test(r.p.top[e.d-1]+r.p.lower[e.d-1]))
+    .map(e=>({p:r.p,d:e.d}))).sort((a,b)=>a.d-b.d);
+  const seen=new Set();
+  for(const {p,d} of choices){
+    if(seen.has(p.personId+"/"+d))continue;
+    seen.add(p.personId+"/"+d);
+    const label=el("label"),box=el("input");
+    box.type="checkbox";box.value=p.personId;box.dataset.name=p.name;box.dataset.day=d;
+    box.checked=selected.some(([id,name,n])=>id===box.value&&name===p.name&&d===n);
+    if(box.checked&&d!==day)$("moreDays").open=true;
+    const prior=p.notices?.[d]?.some(r=>r.manual)?"（已有補充）":"";
+    label.append(box,d+" 日 · "+p.number+" 番 "+p.name+"　"+(p.public_leave?.[d]?.join("、")||"差勤待核")+prior);
+    $(d===day?"manualPeople":"otherPeople").append(label);
+  }
+  $("moreDays").hidden=!$("otherPeople").children.length;
+  if(!$("manualPeople").children.length)$("manualPeople").append(el("p","此日無可核對身分的公假人員。"));
 }
 function noticeTimes(value){
   return value.trim().replaceAll(":00","").replace(/[~～–至]/g,"-").replace(/\s*-\s*/g,"-")
@@ -1002,7 +1180,7 @@ function showNoticeSum(){
   $("manualSum").textContent=times?"合計 "+times.total+" 小時"+(times.total<8?" · 未達內勤公假 8 小時":""):
     "請填同日整點時段，多段以「、」分隔。";
 }
-$("manualDay").onchange=manualPeople;
+$("manualDay").onchange=()=>manualPeople(selectedTargets());
 $("manualLeave").oninput=$("manualHours").oninput=showNoticeSum;
 $("addNotice").onclick=()=>{
   if(!data()||!(current.state==="done"||current.canPreviewSaved)){
@@ -1012,6 +1190,9 @@ $("addNotice").onclick=()=>{
   $("manualDay").replaceChildren(new Option("請選擇日期",""));
   data().people[0].top.forEach((_,i)=>$("manualDay").add(new Option(month()+"-"+String(i+1).padStart(2,"0"),i+1)));
   supplement={month:month(),job:current.job};
+  $("supplementTitle").textContent="補充公假通報";
+  $("sourceModes").hidden=$("chooseImage").parentElement.hidden=$("imageWell").hidden=false;
+  setupSearch();
   $("ocrState").textContent="取消勾選「公務機辨識」即可附圖手動填寫。";
   $("supplementError").textContent="";
   $("saveSupplement").disabled=true;
@@ -1022,6 +1203,8 @@ $("closeSupplement").onclick=()=>$("supplement").close();
 $("supplement").onclose=()=>{
   clearTimeout(supplement?.timer);
   supplement=null;
+  resetSearch();
+  $("otherPeople").replaceChildren();
   $("supplementForm").reset();
   $("manualPeople").replaceChildren();
   $("noticePreview").removeAttribute("src");
@@ -1051,12 +1234,16 @@ async function pollScreenshot(draft){
   }catch{if(draft===supplement)$("ocrState").textContent="辨識暫時無法使用，請手動填寫。";}
 }
 async function uploadScreenshot(file){
-  if(!file||!supplement||supplement.saving)return;
+  if(!file||!supplement||supplement.saving||supplement.edit)return;
   if(!["image/png","image/jpeg"].includes(file.type)||file.size>6*1024*1024){
     $("supplementError").textContent="請選擇 6 MB 以內的 PNG 或 JPG。";return;
   }
   clearTimeout(supplement.timer);
   const replacing=!!supplement.token;
+  if(replacing&&!confirm("要以截圖替換目前的來源並重新填入欄位嗎？"))return;
+  sourceMode(false);
+  $("sourceHint").textContent="";
+  for(const item of $("sheetHits").children)item.classList.remove("selected");
   const draft=supplement={job:supplement.job,month:supplement.month};
   const ocr=$("autoRead").checked;
   $("saveSupplement").disabled=true;
@@ -1094,19 +1281,23 @@ $("supplement").onpaste=e=>{
 $("supplementForm").onsubmit=async event=>{
   event.preventDefault();
   const draft=supplement, times=checkTimes(), day=Number($("manualDay").value);
-  const members=[...$("manualPeople").querySelectorAll("input:checked")].map(box=>[box.value,box.dataset.name]);
+  const members=selectedTargets();
   const title=$("manualTitle").value.trim();
   if(!draft?.token||draft.saving)return;
   if(!title||!times||!members.length){
     $("supplementError").textContent="請填主旨並勾選人員，核予工時須在公假時段內且不可重疊。";return;
   }
-  if(!confirm(draft.month+"-"+day+"　"+title+"\n"+members.map(m=>m[1]).join("、")+
+  const removed=(draft.targets||[]).filter(e=>!members.some(([id,,d])=>id===e.p.personId&&d===e.d));
+  if(!confirm(draft.month+"　"+title+"\n套用："+members.map(m=>m[2]+" 日 "+m[1]).join("、")+
+    (removed.length?"\n解除："+removed.map(e=>e.d+" 日 "+e.p.name).join("、"):"")+
     "\n公假 "+times.leave+"　核予 "+times.hours.join("、")+"（"+times.total+" 小時）\n確認套用並取代所選人員當日的手動補充？"))return;
   draft.saving=true;
   clearTimeout(draft.timer);
   $("saveSupplement").disabled=true;
   try{
-    await api("month",{action:"noticeSave",token:draft.token,job:draft.job,month:draft.month,
+    await api("month",{action:draft.edit?"noticeEdit":draft.index===undefined?"noticeSave":"noticeSheetSave",index:draft.index,
+      revision:draft.edit?.revision,count:draft.targets?.length,
+      token:draft.token,job:draft.job,month:draft.month,
       day,title,leave:times.leave,hours:times.hours,members,confirmed:true});
     if(supplement!==draft)return;
     $("supplement").close();

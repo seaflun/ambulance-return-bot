@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.1810') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.1810') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1810') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.1908') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.1908') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1908') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -204,11 +204,29 @@
     <div class="row"><h2 id="supplementTitle">補充公假通報</h2><button type="button" id="closeSupplement" class="plain">取消</button></div>
     <div class="supplementGrid">
       <div>
+        <div class="row" id="sourceModes">
+          <button type="button" id="imageMode" aria-pressed="true">截圖辨識</button>
+          <button type="button" id="sheetMode" aria-pressed="false">搜尋電子通報</button>
+        </div>
+        <section id="searchPanel" hidden>
+          <div class="searchGrid">
+            <label>發文年度<select id="searchYear"></select></label>
+            <label>發文月份<select id="searchMonth"></select></label>
+            <label>搜尋範圍<select id="searchRange"><option value="3">含前兩個月</option><option value="1">僅該月</option></select></label>
+          </div>
+          <div class="row"><input id="searchWords" type="search" aria-label="電子通報關鍵字" maxlength="64" placeholder="搜尋主旨、內文，例如 安全官 複訓">
+            <button type="button" id="searchSheets" class="primary">查詢</button></div>
+          <p id="searchState" role="status"></p>
+          <div id="sheetHits"></div>
+        </section>
+        <section id="imagePanel">
         <div class="row"><button type="button" id="chooseImage">選擇截圖</button>
           <input type="file" id="noticeFile" accept="image/png,image/jpeg" hidden>
           <label><input type="checkbox" id="autoRead" checked> 公務機辨識</label></div>
         <div id="imageWell"><p>可直接按 Ctrl＋V 貼上截圖<br>PNG 或 JPG，最大 6 MB</p><img id="noticePreview" hidden alt="通報截圖預覽"></div>
         <p role="status" id="ocrState"></p>
+        </section>
+        <p id="sourceHint"></p>
       </div>
       <div>
         <label>通報主旨或事由<input id="manualTitle" maxlength="160" required></label>
@@ -216,7 +234,11 @@
         <label>公假時段<input id="manualLeave" placeholder="07-18" required></label>
         <label>核予工時<input id="manualHours" placeholder="09-12、13-16" required></label>
         <p id="manualSum"></p>
-        <fieldset><legend>套用人員</legend><div id="manualPeople"></div></fieldset>
+        <fieldset><legend>套用日期及人員（可複選）</legend>
+          <small>同一組時段可套用多日。跨 08 時的前一日路程會依差勤自動核對，不需重複勾選。</small>
+          <div id="manualPeople"></div>
+          <details id="moreDays"><summary>其他公假日期</summary><div id="otherPeople"></div></details>
+        </fieldset>
       </div>
     </div>
     <div class="row"><p id="supplementError" role="alert"></p><button class="primary" id="saveSupplement" disabled>確認並重新檢核</button></div>
