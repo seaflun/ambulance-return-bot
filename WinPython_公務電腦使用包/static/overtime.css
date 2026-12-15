@@ -176,6 +176,20 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #noticeContent th{position:static;white-space:nowrap}
 #noticeDialog>.row #printNotices{margin-left:auto}
 #noticeDialog>.row #closeNotices{margin-left:0}
+#noticeContent img,#noticePrint img{display:block;width:100%;height:auto;margin:10px 0}
+#supplement{width:min(1180px,94vw);max-height:94vh}
+.supplementGrid{display:grid;grid-template-columns:1.45fr 1fr;gap:24px;margin-bottom:16px}
+.supplementGrid>div{min-width:0}
+.supplementGrid input:not([type=checkbox]),.supplementGrid select{display:block;width:100%;margin-top:5px}
+#supplement .row label,#manualPeople label{display:flex;align-items:center;gap:8px;margin:6px 0}
+#supplement fieldset{border:1px solid var(--edge);border-radius:10px;margin-top:16px}
+#imageWell{margin:12px 0;background:#06111e;border:1px dashed #32607e;border-radius:12px;display:grid;min-height:290px;place-items:center;overflow:auto;max-height:58vh;text-align:center}
+#noticePreview{width:100%;cursor:zoom-in}
+#noticePreview.zoom{width:auto;max-width:none;cursor:zoom-out}
+#imageWell:has(img:not([hidden])) p{display:none}
+#imageWell:has(.zoom){display:block;text-align:left}
+#ocrState,#manualSum{color:var(--cyan);font-size:14px}
+#supplementError{color:var(--amber)}
 #noticePrint{display:none}
 @media print{
  body:has(#noticePrint)>:not(#noticePrint){display:none!important}
@@ -184,6 +198,7 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
  #noticePrint :is(summary,p,a,th,small,.badge){color:black;background:white}
  #noticePrint summary{font-size:12pt}
  #noticePrint details{break-before:auto;border:0}
+ #noticePrint img{break-inside:avoid;max-height:85vh;object-fit:contain}
  #noticePrint tr,#noticePrint summary{break-inside:avoid}
  #noticePrint summary{break-after:avoid}
 }

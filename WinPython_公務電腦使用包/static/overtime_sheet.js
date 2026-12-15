@@ -443,6 +443,12 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   if(invalid)errors.add("遞補無效");
   const calc=reconcileHours(p,settings,redDays);
   for(const msg of calc.differences)issues.add(msg);
+  const runs=(p.office?.publicRuns||[]).filter(r=>r.compDays.length);
+  const surplus=runs.reduce((total,r)=>total+r.compDays.length*4,0);
+  const suggestDays=surplus>0&&calc.overtime!=null&&calc.duty===p.duty_hours&&
+    p.overtime_hours===calc.overtime+surplus&&(settings.compCredit??12)===12&&(settings.officeCredit??8)===8?
+    runs.flatMap(r=>r.days.filter(d=>d<r.compDays.at(-1))):[];
+  if(suggestDays.length)issues.add(suggestDays.join("、")+" 日分段公假接連補，建議改為連公");
   if(p.basic_hours==null&&p.overtime_hours!=null)issues.add("基本工時待查");
   else if(p.basic_hours!=null&&(calc.overtime===null||p.duty_hours==null||p.overtime_hours==null))issues.add("工時待核");
   p.top.forEach((cell,i)=>{
@@ -518,7 +524,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,remaining,state,calc,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
+  return {p,moves,remaining,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 

@@ -119,6 +119,18 @@ test("overtime keeps the desktop layout on narrow screens without limiting zoom"
   assert.match(css,/@media screen\s*\{\s*body\s*\{\s*min-width:\s*1440px/);
   assert.doesNotMatch(css,/@media[^{]*max-width/);
 });
+test("only a matching overtime surplus suggests converting the public days before office comp leave",()=>{
+  const office={pending:{},errors:{},publicRuns:[{days:[1,2,3,4,5],compDays:[8]}]};
+  const sample={office,top:[...Array(5).fill("休1公3休1公5休14"),"連○","連○","連補"],
+    lower:[...Array(5).fill("公11"),"","","補8"],workdays:5,rest_total:80,
+    basic_hours:32,duty_hours:40,overtime_hours:20};
+  const check=(change={})=>run({...sample,...change},8).issues.some(s=>s.includes("建議改為連公"));
+  assert.ok(check());
+  assert.ok(!check({overtime_hours:16}));
+  assert.ok(!check({duty_hours:41}));
+  assert.ok(!check({office:{...office,publicRuns:[{days:[1,2,3,4,5],compDays:[]}]}}));
+  assert.ok(!check({office:{...office,publicRuns:[]}}));
+});
 test("office leave adds one range to notes and surfaces errors or uncertain hours",()=>{
   const office={notes:[[1,"12/01-12/07","達內勤連續休假"]],errors:{},pending:{}};
   assert.match(notesText([run({office})]),/12\/01-12\/07\t達內勤連續休假/);

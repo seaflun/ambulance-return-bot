@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.0240') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.0240') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1030') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.1810') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.1810') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.1810') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -89,6 +89,7 @@
         <option value="initial">月初預排 · Google 輪休基準表</option>
         <option value="rest">休息時間校正 · Excel 勤務表</option>
         <option value="rotation">輪休錯誤修正 · 只刪誤登休息</option>
+        <option value="public">公假轉換 · 分段公假改連公（預覽）</option>
       </select></label>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
@@ -194,9 +195,32 @@
   </form>
 </dialog>
 <dialog id="noticeDialog" aria-labelledby="noticeTitle">
-  <div class="row"><h2 id="noticeTitle"></h2><button id="printNotices">列印通報摘要</button><button id="closeNotices" class="plain">關閉</button></div>
+  <div class="row"><h2 id="noticeTitle"></h2><button class="primary" id="addNotice">＋ 補充通報</button><button id="printNotices">列印通報摘要</button><button id="closeNotices" class="plain">關閉</button></div>
   <p id="noticeCount"></p>
   <div id="noticeContent"></div>
+</dialog>
+<dialog id="supplement" aria-labelledby="supplementTitle">
+  <form id="supplementForm">
+    <div class="row"><h2 id="supplementTitle">補充公假通報</h2><button type="button" id="closeSupplement" class="plain">取消</button></div>
+    <div class="supplementGrid">
+      <div>
+        <div class="row"><button type="button" id="chooseImage">選擇截圖</button>
+          <input type="file" id="noticeFile" accept="image/png,image/jpeg" hidden>
+          <label><input type="checkbox" id="autoRead" checked> 公務機辨識</label></div>
+        <div id="imageWell"><p>可直接按 Ctrl＋V 貼上截圖<br>PNG 或 JPG，最大 6 MB</p><img id="noticePreview" hidden alt="通報截圖預覽"></div>
+        <p role="status" id="ocrState"></p>
+      </div>
+      <div>
+        <label>通報主旨或事由<input id="manualTitle" maxlength="160" required></label>
+        <label>訓練日期<select id="manualDay" required></select></label>
+        <label>公假時段<input id="manualLeave" placeholder="07-18" required></label>
+        <label>核予工時<input id="manualHours" placeholder="09-12、13-16" required></label>
+        <p id="manualSum"></p>
+        <fieldset><legend>套用人員</legend><div id="manualPeople"></div></fieldset>
+      </div>
+    </div>
+    <div class="row"><p id="supplementError" role="alert"></p><button class="primary" id="saveSupplement" disabled>確認並重新檢核</button></div>
+  </form>
 </dialog>
 <dialog id="idleWarning" aria-labelledby="idleTitle">
   <h2 id="idleTitle">即將自動登出</h2>

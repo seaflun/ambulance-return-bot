@@ -3788,6 +3788,28 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual((item["no"],item["personId"]),(17,a))
         db.close()
 
+    def test_office_public_notice_uses_approved_work_only(self):
+        from ambulance_bot.overtime_web import approved_public_hours, keep_public_notice
+        import copy
+        ref=dict(state="符合",source="example",hours=["09-12","13-18"],title="訓練")
+        self.assertEqual(approved_public_hours([ref]),8)
+        self.assertEqual(approved_public_hours([dict(ref,hours=["09-12","13-17"])]),7)
+        self.assertIsNone(approved_public_hours([dict(ref,hours=["09-13","12-16"])]))
+        self.assertIsNone(approved_public_hours([dict(ref,state="通報衝突")]))
+        p=dict(personId="a"*32,name="甲",top=["休1公3休1公5休14"],lower=["公11"],
+               notices={"1":[ref]},public_leave={"1":["08-19"]},details={})
+        after=dict(p,top=["連公"],notices={},details={"1":[["連休(公假)","08–20","8",""]]})
+        def check(**changes):
+            fresh=copy.deepcopy(dict(after,**changes))
+            keep_public_notice(dict(people=[p]),dict(people=[fresh]))
+            return fresh["notices"]
+        self.assertEqual(check(),p["notices"])
+        self.assertFalse(check(personId="b"*32))
+        self.assertFalse(check(public_leave={"1":["08-17"]}))
+        self.assertFalse(check(lower=["公10"]))
+        self.assertFalse(check(top=["公5"]))
+        self.assertEqual(check(notices={"1":[dict(state="通報衝突")]})["1"][0]["state"],"通報衝突")
+
     def test_overtime_continuous_leave(self):
         from ambulance_bot.overtime_web import office_leave,correction_items
         def check(top,lower,red=(19,20),previous=None):
@@ -3797,6 +3819,11 @@ process.stdout.write(JSON.stringify(states));
             out=check(["公8休16"]*5+["連○","連○",upper,"○"],["公11"]*5+["","",lower,""])
             self.assertFalse(out["errors"] or out["pending"])
             self.assertEqual(out["notes"][0][1],"12/14-12/21")
+            self.assertEqual(out["publicRuns"],[dict(days=[14,15,16,17,18],compDays=[21] if upper=="連補" else [])])
+        converted=check(["連公"]*5+["連○","連○","連補"],["公11"]*5+["","","補8"])
+        self.assertFalse(converted.get("publicRuns"))
+        mixed=check(["公8休16"]*4+["公5休19","連○","連○","連補"],["公11"]*5+["","","補8"])
+        self.assertFalse(mixed.get("publicRuns"))
         for code in ("公3休2公3","○□3□3"):
             self.assertFalse(check(["△"]*3+[code]+["△"]*3,["△"]*3+["公10"]+["△"]*3,[])["notes"])
         for code in ("公3休1公5","○□4□4"):
@@ -3895,6 +3922,63 @@ process.stdout.write(JSON.stringify(states));
         p["details"]["13"].pop()
         signed_hours(p,"115-12",[item])
         self.assertEqual(ref["state"],"工時不符")
+
+    def test_notice_leave_crosses_fire_day(self):
+        from ambulance_bot.overtime_web import manual_notice_state
+        p=dict(public_leave={"16":["翌日 07-翌日 08"],"17":["08-18"]},top=["○"]*16+["連公"])
+        proof=dict(leave="07-18",hours=["09-12","13-18"])
+        self.assertEqual(manual_notice_state(p,17,proof),"符合")
+        p["public_leave"].pop("16")
+        self.assertNotEqual(manual_notice_state(p,17,proof),"符合")
+        p["public_leave"]["16"]=["翌日 06-翌日 08"]
+        self.assertEqual(manual_notice_state(p,17,proof),"差勤時段不符")
+
+    def test_manual_public_notice(self):
+        import base64, io, json, sqlite3
+        from contextlib import closing
+        from PIL import Image
+        os.environ.update(REMOTE_UPDATE_ADMIN_TOKEN="admin-test",CREDENTIAL_SYNC_TOKEN="gui-test")
+        headers={"X-Sinpo-Overtime":"1"}
+        def post(action,**kw):
+            return self.client.post("/admin/overtime/month",headers=headers,
+                json=dict(action=action,month="115-12",**kw))
+        def worker(action,**kw):
+            return self.client.post("/api/sinposmart/overtime",headers={"X-Credential-Sync-Token":"gui-test"},
+                                    json=dict(action=action,**kw))
+        self.assertEqual(post("noticeUpload").status_code,403)
+        self.client.post("/admin/overtime/access",headers=headers,
+                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        p=dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
+        p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["公3休1公3休17"]+["○"]*30,
+                 lower=["公11"]+[""]*30,reports=[""]*3,public_leave={"1":["07-18"]},
+                 details={"1":[["公假","09–12","3",""],["公假","13–16","3",""]]})
+        people=[p,dict(p,name="乙",number="3",personId="b"*32,top=["連公"]+["○"]*30)]
+        saved=dict(month="115-12",people=people,queried="test",rule={})
+        with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db,db:
+            db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
+        image=io.BytesIO()
+        Image.new("RGB",(50,40),"white").save(image,"PNG")
+        encoded=base64.b64encode(image.getvalue()).decode()
+        self.assertEqual(post("noticeUpload",image="bad").status_code,400)
+        token=post("noticeUpload",image=encoded,ocr=True).json["token"]
+        runner=dict(pid=312,version="2026.12.15.0206")
+        worker("worker",state="idle",**runner)
+        claimed=worker("claim",channel="independent",noticeOcr=True,**runner).json["noticeOcr"]
+        self.assertEqual(worker("ocrChunk",**claimed,offset=0).json["chunk"],encoded)
+        self.assertEqual(worker("ocrResult",**claimed,fields={"day":1}).status_code,200)
+        self.assertEqual(post("noticeStatus",token=token).json["fields"]["day"],1)
+        self.assertNotIn("notices",post("read").json["result"]["people"][0])
+        params=dict(token=token,job="old",title="共識營",day=1,leave="07-18",hours=["09-12","13-16"],
+                    members=[[p["personId"],p["name"]] for p in people])
+        self.assertEqual(post("noticeSave",**params).status_code,400)
+        params["confirmed"]=True
+        for invalid in (dict(hours=["09-13","12-16"]),dict(day=2),dict(members=[["x","甲"]]),dict(job="other")):
+            self.assertGreaterEqual(post("noticeSave",**dict(params,**invalid)).status_code,400)
+        self.assertEqual(post("noticeSave",**params).status_code,200)
+        result=post("read").json["result"]["people"]
+        self.assertEqual([p["notices"]["1"][0]["state"] for p in result],["符合","工時不符"])
+        self.assertEqual(post("noticeImage",token=token).json["image"],encoded)
+        self.assertEqual(post("noticeSave",**params).status_code,409)
 
     def test_overtime_idle_renewal(self):
         from unittest.mock import patch

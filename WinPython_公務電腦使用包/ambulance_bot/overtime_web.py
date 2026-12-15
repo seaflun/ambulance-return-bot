@@ -698,6 +698,135 @@ def maintain_audit(root):
     marker.rename(folder/f"verified-{count}.done")
 
 
+def notice_span(value):
+    if not isinstance(value,str) or not re.fullmatch(r"\d\d-\d\d",value):
+        return None
+    start,end=map(int,value.split("-"))
+    return (start,end) if 0<=start<end<=24 else None
+
+
+def manual_notice_state(person, day, evidence):
+    def intervals(key):
+        return [s.replace(":00","").replace("–","-").replace(" ","")
+                for s in person.get("public_leave",{}).get(str(key),[])]
+    actual = intervals(day)
+    if not actual:
+        return "差勤時段待確認"
+    start,end = notice_span(evidence["leave"])
+    if start<8<end and actual==[f"08-{end:02}"]:
+        prior = intervals(day-1)
+        if not prior:
+            return "差勤時段待確認"
+        if not any(s in (f"翌日{start:02}-翌日08",f"翌日{start:02}-08") for s in prior):
+            return "差勤時段不符"
+    elif actual!=[evidence["leave"]]:
+        return "差勤時段不符"
+    top = person["top"][day-1].strip()
+    slots = evidence["hours"]
+    total = sum(b-a for a,b in map(notice_span,slots))
+    if top=="連公":
+        return "符合" if total>=8 else "工時不符"
+    entries = [r for r in person["details"].get(str(day),[]) if "公假" in r[0]]
+    if not entries:
+        return "工時待確認"
+    spans = sorted(r[1].replace(":00","").replace("–","-") for r in entries)
+    return "符合" if slots==spans else "工時不符"
+
+
+def attach_manual_notices(db,result):
+    members = {staff_key(p):p for p in result["people"] if p.get("personId")}
+    for row in db.execute("SELECT * FROM notice_links WHERE month=?",(result["month"],)):
+        person = members.get((row["name"],row["person"]))
+        day = row["day"]
+        if not person or "公" not in person["top"][day-1]+person["lower"][day-1] and "□" not in person["top"][day-1]:
+            continue
+        info=json.loads(row["info"])
+        key=str(day)
+        prior=person.setdefault("notices",{}).get(key,[])
+        state=manual_notice_state(person,day,info)
+        if any(r["state"]=="通報衝突" or (r.get("hours") and sorted(r["hours"])!=info["hours"]) for r in prior):
+            state="通報衝突"
+        person["notices"][key]=[dict(info,source=row["token"],manual=True,state=state)]
+        if any(r.get("source") for r in prior):
+            person.setdefault("originalNotices",{})[key]=prior
+
+
+def manual_notice_api(db,row,data,owner,now):
+    month,action=data["month"],data["action"]
+    token=data.get("token","")
+    if not isinstance(token,str):
+        abort(400)
+    if action=="noticeUpload":
+        from PIL import Image
+        if not row or not isinstance(data.get("image"),str):
+            abort(400)
+        try:
+            raw=base64.b64decode(data["image"],validate=True)
+            if len(raw)>6*1024*1024:
+                abort(413)
+            with Image.open(io.BytesIO(raw),formats=["PNG","JPEG"]) as picture:
+                if picture.width*picture.height>16000000 or max(picture.size)>8192 or getattr(picture,"n_frames",1)!=1:
+                    abort(400)
+                mime=Image.MIME[picture.format]
+                picture.load()
+        except (ValueError,OSError,SyntaxError,Image.DecompressionBombError):
+            abort(400)
+        db.execute("DELETE FROM notice_images WHERE saved=0 AND created<?",(now-86400,))
+        if db.execute("SELECT count(*) FROM notice_images WHERE saved=0 AND created>?",(now-3600,)).fetchone()[0]>=30:
+            abort(429)
+        token=secrets.token_hex(24)
+        state="queued" if data.get("ocr") is True else "manual"
+        db.execute("INSERT INTO notice_images VALUES(?,?,?,?,?,?,?,0,'','{}')",
+                   (token,month,owner,now,mime,raw,state))
+        return dict(token=token,state=state)
+    image=db.execute("SELECT * FROM notice_images WHERE token=? AND month=?",(token,month)).fetchone()
+    if not image:
+        abort(404)
+    if action=="noticeImage" and image["saved"]:
+        return dict(image=base64.b64encode(image["raw"]).decode(),mime=image["mime"])
+    if image["saved"] or image["owner"]!=owner or now-image["created"]>86400:
+        abort(409)
+    if action=="noticeStatus":
+        state=image["state"]
+        if state in ("queued","running") and now-image["created"]>180:
+            state="expired"
+        return dict(state=state,fields=json.loads(image["fields"]))
+    if action!="noticeSave" or data.get("confirmed") is not True:
+        abort(400)
+    saved=safe_result(row)
+    if not saved or row["job"]!=data.get("job") or not correction_source(row):
+        abort(409)
+    title,day,leave,hours,members=(data.get(k) for k in ("title","day","leave","hours","members"))
+    if (not isinstance(title,str) or not 1<=len(title.strip())<=160 or re.search(r"[\x00-\x1f]",title)
+            or type(day) is not int or not 1<=day<=len(saved["people"][0]["top"])
+            or not notice_span(leave) or not isinstance(hours,list) or not 1<=len(hours)<=12
+            or not isinstance(members,list) or not 1<=len(members)<=100):
+        abort(400)
+    start,end=notice_span(leave)
+    if not all(notice_span(h) for h in hours):
+        abort(400)
+    for a,b in sorted(map(notice_span,hours)):
+        if a<start or b>end:
+            abort(400)
+        start=b
+    info=json.dumps(dict(title=title.strip(),leave=leave,hours=sorted(hours)),ensure_ascii=False)
+    seen=set()
+    for member in members:
+        if not isinstance(member,list) or len(member)!=2 or not all(isinstance(x,str) and x for x in member):
+            abort(400)
+        pid,name=member
+        matches=[p for p in saved["people"] if staff_key(p)==(name,pid) and p.get("personId")]
+        if len(matches)!=1 or pid in seen:
+            abort(409)
+        seen.add(pid)
+        p=matches[0]
+        if not re.search("[公□]",p["top"][day-1]+p["lower"][day-1]):
+            abort(409)
+        db.execute("INSERT OR REPLACE INTO notice_links VALUES(?,?,?,?,?,?)",(month,day,pid,name,token,info))
+    db.execute("UPDATE notice_images SET saved=1,state='saved',lease='',fields='{}' WHERE token=?",(token,))
+    return dict(count=len(seen))
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
     try:
         maintain_audit((storage()/"overtime").resolve())
@@ -743,6 +872,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
                        "digest TEXT, PRIMARY KEY(month,number,name,day))")
             db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS notice_images(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
+                       "created INTEGER,mime TEXT,raw BLOB,state TEXT,saved INTEGER,lease TEXT,fields TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS notice_links(month TEXT,day INTEGER,person TEXT,name TEXT,"
+                       "token TEXT,info TEXT,PRIMARY KEY(month,day,person))")
             db.execute("BEGIN IMMEDIATE")
             yield db
 
@@ -798,11 +931,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         data.headers["Cache-Control"] = "private, no-store"
         return data
 
-    def browser():
+    def browser(limit=32768):
         if (request.headers.get("X-Sinpo-Overtime") != "1" or not request.is_json
                 or request.headers.get("Sec-Fetch-Site", "same-origin") not in ("none","same-origin")):
             abort(403)
-        return body(32768)
+        return body(limit)
 
     def body(limit):
         raw = request.stream.read(limit+1)
@@ -993,7 +1126,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
     @app.post("/task-entry/overtime/month", endpoint="console_ot_month")
     @app.post("/admin/overtime/month")
     def overtime_month():
-        data = browser()
+        upload=request.headers.get("X-Notice-Upload")=="1"
+        data = browser(8500000 if upload else 32768)
+        if upload and data.get("action")!="noticeUpload":
+            abort(400)
         if console_entry() and data.get("action") == "restartWorker":
             abort(403)
         month = data.get("month")
@@ -1019,6 +1155,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             expire(db, now)
             row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             action = data.get("action")
+            if action in ("noticeUpload","noticeImage","noticeStatus","noticeSave"):
+                nonce,_=session_info(auth)
+                owner=hmac.digest(auth["secret"].encode(),nonce.encode(),"sha256")
+                return response(**manual_notice_api(db,row,data,owner,now))
             if action in ("books","selectBook","roster"):
                 selected, files, folder = book_list(db, month)
                 name = data.get("name")
@@ -1115,6 +1255,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         if history:
                             person["corrections"] = history
                     travel_review(db,month,result)
+                    attach_manual_notices(db,result)
                     attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
@@ -1226,6 +1367,30 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         with transaction() as db:
             expire(db, now)
             team = team_row(db, now)
+            if data.get("action") in ("ocrChunk","ocrResult"):
+                token,lease=data.get("token"),data.get("lease")
+                if not isinstance(token,str) or not isinstance(lease,str) or not lease:
+                    abort(400)
+                image=db.execute("SELECT * FROM notice_images WHERE token=? AND lease=? AND state='running' "
+                                 "AND saved=0 AND created>=?",(token,lease,now-180)).fetchone()
+                if not image:
+                    abort(409)
+                if data["action"]=="ocrChunk":
+                    offset=data.get("offset")
+                    if type(offset) is not int or not 0<=offset<len(image["raw"]):
+                        abort(400)
+                    return response(size=len(image["raw"]),chunk=base64.b64encode(image["raw"][offset:offset+524288]).decode())
+                fields=data.get("fields")
+                if (not isinstance(fields,dict) or set(fields)-{"day","title","leave","hours"}
+                        or ("day" in fields and (type(fields["day"]) is not int or not 1<=fields["day"]<=31))
+                        or ("title" in fields and (not isinstance(fields["title"],str) or len(fields["title"])>160))
+                        or ("leave" in fields and not notice_span(fields["leave"]))
+                        or ("hours" in fields and (not isinstance(fields["hours"],list) or len(fields["hours"])>12
+                            or not all(notice_span(s) for s in fields["hours"])))):
+                    abort(400)
+                db.execute("UPDATE notice_images SET state=?,lease='',fields=? WHERE token=?",
+                           ("ready" if fields else "manual",json.dumps(fields),token))
+                return response()
             if data.get("action") == "worker":
                 pid, version, state = (data.get(k) for k in ("pid","version","state"))
                 if (type(pid) is not int or not 0 <= pid <= 4294967295
@@ -1293,6 +1458,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     return response(task=None)
                 if team and team["state"] in ("previewing","writing"):
                     return response(task=None)
+                if (independent and data.get("noticeOcr") is True and not (team and team["state"] in ("queued","confirmed"))
+                        and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
+                    image=db.execute("SELECT token,month FROM notice_images WHERE state='queued' AND created>=? "
+                                     "ORDER BY created LIMIT 1",(now-180,)).fetchone()
+                    if image:
+                        lease=secrets.token_hex(24)
+                        db.execute("UPDATE notice_images SET state='running',lease=? WHERE token=?",(lease,image["token"]))
+                        return response(task=None,noticeOcr=dict(token=image["token"],lease=lease,month=image["month"]))
                 if independent and data.get("staffSupport") and not (team and team["state"] in ("queued","confirmed")):
                     binding = bind_current(db,data,now)
                     if binding:
@@ -1606,6 +1779,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     info += "，部分或全部人員未比對 Excel"
                 if any(p["pending"] for p in result["people"]):
                     info += "，仍有停休待查"
+                if command["action"] in ("query","duty","verify","missing"):
+                    keep_public_notice(safe_result(row),result)
                 compare_corrections(db,result,command,now)
                 db.execute("UPDATE months SET result=?,stamp=?,updated=?,state='done',lease='',info=? WHERE job=?",
                            (json.dumps(result,ensure_ascii=False),now,now,info,job))
@@ -1737,7 +1912,11 @@ def signed_hours(p,month,records):
         actual = sorted(e[1].replace("–","-").replace(":00","") for e in p["details"].get(day,[]) if "公假" in e[0])
         if not actual or not rec["hours"] or not re.fullmatch("[0-9a-f]{64}",rec["sha256"]):
             continue
-        ref.update(hours=rec["hours"],state="符合" if actual==sorted(rec["hours"]) else "工時不符",
+        matches = actual==sorted(rec["hours"])
+        if p.get("top") and p["top"][int(day)-1].strip()=="連公":
+            hours = approved_public_hours([dict(ref,state="符合",hours=rec["hours"])])
+            matches = bool(hours and hours>=8)
+        ref.update(hours=rec["hours"],state="符合" if matches else "工時不符",
                    signedPage=rec["page"],excerpt=f"簽准文第 {rec['page']} 頁核准工時 " + "、".join(rec["hours"]))
 
 
@@ -1776,6 +1955,50 @@ def travel_review(db,month,result,edit=None):
             p["travel"][day]=status
     if edit is not None:
         abort(409)
+
+
+def approved_public_hours(refs):
+    """Only count unambiguous, non-overlapping work slots in one approved notice."""
+    if len(refs)!=1 or not refs[0].get("source") or refs[0]["state"]!="符合":
+        return None
+    slots = set()
+    for span in refs[0].get("hours",[]):
+        if not re.fullmatch(r"\d\d-\d\d",span):
+            return None
+        start,end = map(int,span.split("-"))
+        if not 0<=start<end<=24 or slots.intersection(range(start,end)):
+            return None
+        slots.update(range(start,end))
+    return len(slots) or None
+
+
+def keep_public_notice(previous, result):
+    if not previous:
+        return
+    members = {staff_key(p):p for p in previous["people"] if p.get("personId")}
+    for p in result["people"]:
+        old = members.get(staff_key(p)) if p.get("personId") else None
+        if not old:
+            continue
+        for i,top in enumerate(p["top"]):
+            key = str(i+1)
+            if top.strip()!="連公" or p.get("notices",{}).get(key):
+                continue
+            details = p["details"].get(key,[])
+            if len(details)!=1 or len(details[0])!=4 or details[0][0]!="連休(公假)" or str(details[0][2])!="8":
+                continue
+            spans = p.get("public_leave",{}).get(key)
+            refs = old.get("notices",{}).get(key,[])
+            if (not spans or spans!=old.get("public_leave",{}).get(key)
+                    or p["lower"][i]!=old["lower"][i] or not p["lower"][i].startswith("公")
+                    or details[0][3].strip()):
+                continue
+            hours = approved_public_hours(refs)
+            original = "".join(old["top"][i].split())
+            if (hours and hours>=8 and (original=="連公" or
+                    (re.fullmatch(r"(?:公\d+|休\d+)+",original)
+                     and sum(map(int,re.findall(r"公(\d+)",original)))==hours))):
+                p.setdefault("notices",{})[key] = refs
 
 
 def office_leave(person, month, red, previous, following, minimum=7, public_min=8):
@@ -1831,6 +2054,14 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 elif kind!="補" and raw not in (kind,kind+"8"):
                     flag(out["errors"],d,"內勤應請8小時")
         if not uncertain and red is not None and not out["errors"].keys() & {r[0].day for r in local}:
+            # Link only public days and subsequent compensatory leave in the same spell.
+            days = [date.day for date,top,kind,_,_,_ in local
+                    if date.day not in red and kind=="公" and re.fullmatch(r"(?:公\d+|休\d+)+",top)
+                    and sum(map(int,re.findall(r"公(\d+)",top)))>=max(8,public_min)]
+            if days and not out["pending"].keys() & {r[0].day for r in local}:
+                comp = [date.day for date,top,_,_,_,raw in local
+                        if date.day>days[0] and top=="連補" and raw=="補8"]
+                out.setdefault("publicRuns",[]).append(dict(days=days,compDays=comp))
             public = [r for r in run if r[2]=="公"]
             title = next((r[4] for r in public if r[4]),"")
             if public and run[-1][2]!="公" and title:
@@ -1860,7 +2091,11 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
             partial = False
             if re.search(r"[公□]\d",top) or top in ("公","連公"):
                 recognized = 8 if top in ("公","連公") else sum(map(int,re.findall(r"[公□](\d+)",top)))
-                if recognized < public_min:
+                refs = p.get("notices",{}).get(str(i+1),[])
+                approved = approved_public_hours(refs)
+                if len(refs)==1 and refs[0].get("manual"):
+                    approved = sum(b-a for a,b in map(notice_span,refs[0]["hours"]))
+                if (approved if approved is not None else recognized) < max(8,public_min):
                     finish()
                     continue
                 kind = "公"
@@ -1896,6 +2131,8 @@ def attach_office(db, result, month, calendar_file):
     def adjacent(date):
         key = f"{date.year-1911}-{date.month:02}"
         saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
+        if saved:
+            attach_manual_notices(db,saved)
         members = {}
         for p in saved["people"] if saved else []:
             identity = staff_key(p)
@@ -1935,6 +2172,8 @@ def attach_office(db, result, month, calendar_file):
         info = office_leave(p,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
+            info["approvedHours"] = {day:approved_public_hours(refs)
+                                     for day,refs in p.get("notices",{}).items() if int(day) in info["days"]}
             p["office"] = dict(info,source=source)
 
 
