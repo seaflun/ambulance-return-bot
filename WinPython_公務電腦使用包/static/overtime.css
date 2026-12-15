@@ -317,12 +317,12 @@ aside input[type=search]{margin:10px 0 0;background:#071525}
 .workspacePane #tabs{display:flex;margin:0;padding:0;background:none;width:auto;gap:14px}
 #tabs button{height:64px;border-radius:0;font-size:16px;color:var(--muted);padding:0 6px;border-bottom:2px solid transparent}
 #tabs button[aria-pressed=true]{background:none;box-shadow:none;color:var(--cyan);border-color:currentColor}
-.dutyTools{padding:0;margin:0;gap:8px}#toolHome:not(:empty){display:flex;justify-content:flex-end;margin-bottom:12px}
+.dutyTools{padding:0;margin:0;gap:8px}#toolHome #noticeOpen{display:none}#toolHome:not(:empty){display:flex;justify-content:flex-end;margin-bottom:12px}
 #schedule,#bookMenu{position:relative;padding:0;border:0}
-#bookMenu summary,#schedule summary,#teamOpen{display:flex;align-items:center;gap:7px;cursor:pointer;border-radius:8px;border:1px solid #28435b;background:#102338;color:#c3daed;white-space:nowrap;margin:0;font-weight:600}
+#bookMenu summary,#schedule summary,#teamOpen,#noticeOpen{display:flex;align-items:center;gap:7px;cursor:pointer;border-radius:8px;border:1px solid #28435b;background:#102338;color:#c3daed;white-space:nowrap;margin:0;font-weight:600}
 #teamOpen{color:var(--cyan);border-color:#26657c;background:#0c3045}
 .dutyTools svg{width:17px;height:17px}
-#bookMenu summary:hover,#teamOpen:hover,.controls button:not(.primary):hover{background:var(--tint)}
+#bookMenu summary:hover,#teamOpen:hover,#noticeOpen:hover,.controls button:not(.primary):hover{background:var(--tint)}
 #bookCard{position:absolute;right:0;top:calc(100% + 8px);z-index:4;padding:16px;width:540px;flex-wrap:wrap;box-shadow:0 14px 40px #0008}
 #bookCard label{width:100%}
 #bookPick{max-width:100%}

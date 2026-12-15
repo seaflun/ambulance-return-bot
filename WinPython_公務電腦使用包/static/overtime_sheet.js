@@ -186,6 +186,7 @@ function monthlyEvents(p,month,plan,reasons,through){
   }
   p.top.forEach((upper,i)=>{
     const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
+    const entered=upper.trim()==="連公"&&p.publicReasons?.[d];
     const extra=details.filter(e=>e[0]==="休息").map(e=>clean(e[3]).match(/達超勤(?:時數)?上限[，, ]*多排(\d+)小時/)).find(Boolean);
     if(extra&&+extra[1]>0&&+extra[1]<=24)record(d,"休息時間因達超勤時數上限，多排"+extra[1]+"小時");
     for(const [kind,t,h,why] of details){
@@ -203,9 +204,9 @@ function monthlyEvents(p,month,plan,reasons,through){
         record(d,"不算服勤時數公假 健康檢查",leave);
         continue;
       }
-      record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(clean(why)||(pub?"事由待補":"")),leave);
+      record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leave);
     }
-    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" 事由待補",leave);
+    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" "+(entered||"事由待補"),leave);
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);
@@ -237,7 +238,7 @@ function noticeEvidence(p){
     const d=i+1, entries=(p.details[d]||[]).filter(([kind])=>kind.includes("公假"));
     if(!entries.length&&!/[公□●路]/.test(upper+p.lower[i]))return;
     const refs=p.notices?.[d]||[{state:"尚未查閱"}];
-    const reason=[...new Set(entries.map(e=>e[3]).filter(Boolean))].join("、")||"公假";
+    const reason=(upper.trim()==="連公"&&p.publicReasons?.[d])||[...new Set(entries.map(e=>e[3]).filter(Boolean))].join("、")||"公假";
     for(const ref of refs){
       const travel=travelPassed(p,d);
       result.push({d,reason:travel?"路程假":reason,ref:travel?

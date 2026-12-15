@@ -3767,6 +3767,7 @@ process.stdout.write(JSON.stringify(states));
         import sqlite3
         from werkzeug.exceptions import Conflict
         db=sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE public_reasons(month,name,number,day,reason,PRIMARY KEY(month,name,number,day))")
         db.execute("CREATE TABLE rest_reasons(month,name,number,day,reason,PRIMARY KEY(month,name,number,day))")
         db.execute("CREATE TABLE travel_review(month,number,name,day,digest,PRIMARY KEY(month,number,name,day))")
         db.execute("INSERT INTO rest_reasons VALUES('115-12','甲','6',1,'火警')")
@@ -4620,6 +4621,7 @@ process.stdout.write(JSON.stringify(states));
 
         stored["rule"] = rule
         person.update(number="28",reports=["","",""])
+        person["top"][4] = "連公"
         person["top"][5:8] = ["休0","休0","休0"]
         person["details"] = {"6":[["休息","08–08","0",""]],"7":[["休息","08–10","2",""]]}
         from ambulance_bot.overtime_web import valid_result
@@ -4643,6 +4645,13 @@ process.stdout.write(JSON.stringify(states));
                        (json.dumps([["28","測試"]]),))
         self.assertIsNone(worker("claim",team=True).json["task"])
         mark = dict(job=month("read").json["job"], index=0, day=6, previous="", reason="火警出勤")
+        public = dict(mark, day=5, reason="救助複訓")
+        self.assertEqual(month("publicReason", **mark).status_code, 400)
+        self.assertEqual(month("publicReason", **public).status_code, 200)
+        self.assertEqual(month("publicReason", **public).status_code, 409)
+        self.assertEqual(month("read").json["publicReasons"], {"0":{"5":"救助複訓"}})
+        self.assertEqual(month("publicReason", **dict(public, previous="救助複訓", reason="")).status_code, 200)
+        self.assertEqual(month("read").json["publicReasons"], {})
         for bad in [dict(day=7), dict(day=0), dict(day=1), dict(index=-1), dict(reason="字"*41)]:
             self.assertEqual(month("restReason", **dict(mark, **bad)).status_code, 400)
         self.assertEqual(month("restReason", **dict(mark, job="old")).status_code, 409)

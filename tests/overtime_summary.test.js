@@ -5,6 +5,14 @@ const rule={monthly:2,member:2,officer:2,extra:0};
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("連公事由同步到備註和通報，不改動時數或其他假別",()=>{
+  const x={top:["連公","連公","公"],details:{2:[["公假","08-16","8",""]]}};
+  const r=run({...x,publicReasons:{1:"救助複訓",2:"安全講習",3:"不套用"}});
+  assert.deepEqual(r.evidence.map(e=>e.reason),["救助複訓","安全講習","公假"]);
+  assert.match(r.leave[0],/救助複訓/);
+  assert.match(r.leave[1],/安全講習/);
+  assert.deepEqual(r.calc,run(x).calc);
+});
 test("roster splits only the exact carried slots from the original plan",()=>{
   const {restText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   const rows=[[2,[29],"return"],[2,[31],"missed"]];

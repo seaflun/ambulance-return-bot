@@ -226,6 +226,8 @@ def bind_legacy(db, result, ids):
         if token and no:
             db.execute("INSERT OR IGNORE INTO rest_reasons SELECT month,name,?,day,reason FROM rest_reasons "
                        "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+            db.execute("INSERT OR IGNORE INTO public_reasons SELECT month,name,?,day,reason FROM public_reasons "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
             db.execute("INSERT OR IGNORE INTO travel_review SELECT month,?,name,day,digest FROM travel_review "
                        "WHERE month=? AND name=? AND number=?",(token,month,name,no))
 
@@ -1080,6 +1082,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                        "updated INTEGER, detail TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
                        "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS public_reasons (month TEXT, name TEXT, number TEXT, "
+                       "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
             db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
                        "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
             db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
@@ -1495,7 +1499,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
                                 canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
-                                restReasons=rest_reasons(db, month, result))
+                                publicReasons=day_reasons(db, month, result, public=True),
+                                restReasons=day_reasons(db, month, result))
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)
@@ -1503,12 +1508,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 check_person(saved,data)
                 travel_review(db,month,saved,data)
                 return response()
-            if action == "restReason":
+            if action in ("restReason","publicReason"):
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)
                 saved = safe_result(row)
                 check_person(saved,data)
-                rest_reasons(db,month,saved,data)
+                day_reasons(db,month,saved,data,public=action=="publicReason")
                 return response()
             if action == "cancel":
                 if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
@@ -1584,7 +1589,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         abort(400)
                 if "restDay" in data:
                     day = data["restDay"]
-                    reason = rest_reasons(db,month,previous).get(str(index),{}).get(str(day))
+                    reason = day_reasons(db,month,previous).get(str(index),{}).get(str(day))
                     if not reason or reason!=data.get("reason"):
                         abort(409)
                 command["moves"] = moves
@@ -2111,26 +2116,33 @@ def missed_rest(person, day):
     return total<=1
 
 
-def rest_reasons(db, month, result, edit=None):
+def day_reasons(db, month, result, edit=None, *, public=False):
+    table = "public_reasons" if public else "rest_reasons"
+
+    def eligible(person, day):
+        if public:
+            return 1<=day<=len(person["top"]) and person["top"][day-1].strip()=="連公"
+        return missed_rest(person,day)
+
     people = result["people"] if result else []
     keys = [staff_key(p) for p in people]
     unique = {key:i for i,key in enumerate(keys) if key and keys.count(key)==1}
     reasons = {}
     for name, number, day, reason in db.execute(
-            "SELECT name,number,day,reason FROM rest_reasons WHERE month=? AND reason!=''", (month,)):
+            f"SELECT name,number,day,reason FROM {table} WHERE month=? AND reason!=''", (month,)):
         i = unique.get((name,number))
-        if i is not None and missed_rest(people[i], day):
+        if i is not None and eligible(people[i], day):
             reasons.setdefault(str(i), {})[str(day)] = reason
     if edit is None:
         return reasons
     i, day, reason = (edit.get(k) for k in ("index","day","reason"))
     if (type(i)!=int or not 0<=i<len(people) or keys[i] not in unique
-            or type(day)!=int or not 1<=day<=len(people[i]["top"]) or not missed_rest(people[i],day)
-            or not isinstance(reason,str) or len(reason)>40 or (reason and not reason.isprintable())):
+            or type(day)!=int or not 1<=day<=len(people[i]["top"]) or not eligible(people[i],day)
+            or not isinstance(reason,str) or len(reason)>(64 if public else 40) or (reason and not reason.isprintable())):
         abort(400)
     if reasons.get(str(i),{}).get(str(day),"") != edit.get("previous"):
         abort(409)
-    if any(move[0]==day for move in people[i]["moves"]):
+    if not public and any(move[0]==day for move in people[i]["moves"]):
         # Keep the existing transfer date and its reason in sync, including exports.
         if not reason.strip():
             abort(409)
@@ -2138,7 +2150,7 @@ def rest_reasons(db, month, result, edit=None):
             if move[0]==day:
                 move[3] = reason.strip()
         db.execute("UPDATE months SET result=? WHERE month=?", (json.dumps(result,ensure_ascii=False),month))
-    db.execute("INSERT OR REPLACE INTO rest_reasons VALUES (?,?,?,?,?)",
+    db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?,?,?,?)",
                (month,*keys[i],day,reason.strip()))
 
 

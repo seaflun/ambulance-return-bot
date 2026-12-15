@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.2046') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.2046') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.2122') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.15.2149') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.15.2149') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.15.2149') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -75,6 +75,7 @@
       <section id="teamCard">
         <button id="teamOpen" title="全隊勤務基準表"><svg aria-hidden="true"><use href="#ot-edit"/></svg>預排與校正</button>
       </section>
+      <button id="noticeOpen" type="button">全隊公假通報</button>
     </div>
     <div id="teamLive" class="panel" role="status" hidden></div>
     <div id="bookState" role="status"></div>
@@ -144,7 +145,7 @@
         </aside>
         <div class="workspacePane panel">
           <div class="bar"><div id="tabs" class="segments"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button></div><div id="toolSlot"></div></div>
-          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="noticeOpen" type="button">全隊公假通報</button><button id="copy" class="primary" hidden>複製全部備註</button></div>
+          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
             </section>
@@ -187,11 +188,12 @@
     <div class="row" id="reasonChoices">
       <button type="button">火警出勤</button><button type="button">救護出勤</button>
     </div>
-    <label>原因<input id="reasonValue" maxlength="40" autocomplete="off" placeholder="選擇上方事由或自行輸入" required></label>
+    <label><span id="reasonLabel">原因</span><input id="reasonValue" maxlength="40" autocomplete="off" placeholder="選擇上方事由或自行輸入" required></label>
     <small>只記錄在超勤網站，不變更勤務系統。</small>
     <p role="alert" id="reasonError"></p>
     <div class="row"><button type="button" class="plain" id="reasonClear">清除原因</button>
-      <button type="button" id="reasonCancel">取消</button><button class="primary">儲存</button></div>
+      <button type="button" id="reasonCancel">取消</button><button class="primary">儲存</button>
+      <button type="submit" id="reasonSearch" hidden>儲存並查找通報</button></div>
   </form>
 </dialog>
 <dialog id="noticeDialog" aria-labelledby="noticeTitle">

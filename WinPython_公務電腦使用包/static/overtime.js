@@ -772,7 +772,7 @@ function overview(){
   loadRest();
   audits=people.map((p,index)=>{
     const plan=personPlan(p);
-    const r=auditRow(p,rule,$("month").value,through,plan,current.limits||{},data().redDays,current.restReasons?.[index]);
+    const r=auditRow({...p,publicReasons:current.publicReasons?.[index]},rule,$("month").value,through,plan,current.limits||{},data().redDays,current.restReasons?.[index]);
     if(!plan&&r.state==="done"&&p.workdays){
       r.state="review";
       r.issues.push(restCache&&!restCache.failed&&!restCache.plans?"班表讀取中":"休息時段待比對");
@@ -1035,17 +1035,20 @@ function selectHit(search,hit,index,card){
   if(search!==sheetSearch||!supplement||supplement.saving)return;
   if(supplement.token&&!confirm("要以這份通報取代目前選取的來源並重新填入欄位嗎？"))return;
   clearTimeout(supplement.timer);
-  supplement={job:supplement.job,month:supplement.month,token:search.token,index};
+  const origin=supplement.origin;
+  supplement={job:supplement.job,month:supplement.month,token:search.token,index,origin};
   $("noticePreview").removeAttribute("src");
   $("noticePreview").hidden=true;
   $("ocrState").textContent="可貼上或上傳截圖替換通報。";
   $("manualTitle").value=hit.title;
-  $("manualDay").value=hit.day||"";
+  $("manualDay").value=origin?.[2]||hit.day||"";
   $("manualLeave").value=hit.leave;
   $("manualHours").value=hit.hours.join("、");
-  manualPeople();showNoticeSum();
+  manualPeople(origin?[origin]:[]);showNoticeSum();
   for(const item of $("sheetHits").children)item.classList.toggle("selected",item===card);
   $("sourceHint").textContent="已選 "+hit.month+" 月 "+hit.tab+" 日第 "+hit.row+" 列 · "+hit.title;
+  if(origin&&hit.day&&Number(hit.day)!==origin[2])
+    $("sourceHint").append(el("p","通報辨識為 "+hit.day+" 日，與連公 "+origin[2]+" 日不同，請核對日期。"));
   $("supplementError").textContent="";
   $("saveSupplement").disabled=false;
 }
@@ -1453,11 +1456,18 @@ function teamReport(group){
   $("copy").textContent=$("resetFilter").disabled?"複製全部備註":"複製篩選備註";
 }
 let reasonTarget;
-function editRestReason(day,previous){
-  reasonTarget={month:month(),job:current.job,index:selected,personId:person().personId,day,previous:current.restReasons?.[selected]?.[day]||""};
+function editReason(day,previous,isPublic=false){
+  const stored=isPublic?current.publicReasons:current.restReasons;
+  $("reasonTitle").textContent=isPublic?"連公 · 公假事由":"未休原因";
+  $("reasonLabel").textContent=isPublic?"公假事由":"原因";
+  $("reasonChoices").hidden=isPublic;
+  $("reasonSearch").hidden=!isPublic||!(current.state==="done"||current.canPreviewSaved);
+  $("reasonValue").maxLength=isPublic?64:40;
+  $("reasonValue").placeholder=isPublic?"例如：救助複訓":"選擇上方事由或自行輸入";
+  reasonTarget={month:month(),job:current.job,index:selected,personId:person().personId,day,action:isPublic?"publicReason":"restReason",previous:stored?.[selected]?.[day]||""};
   $("reasonDate").textContent=person().name+" · "+month().replace("-"," 年 ")+" 月 "+day+" 日";
   $("reasonValue").value=previous;
-  $("reasonClear").hidden=!reasonTarget.previous||person().moves.some(([from])=>from===day);
+  $("reasonClear").hidden=!reasonTarget.previous||(!isPublic&&person().moves.some(([from])=>from===day));
   $("reasonError").textContent="";
   $("restReason").showModal();
   $("reasonValue").focus();
@@ -1473,19 +1483,35 @@ $("restReason").onclose=()=>{
 $("reasonForm").onsubmit=e=>{
   e.preventDefault();
   const value=$("reasonValue").value.trim();
-  if(value)saveRestReason(value);
+  const search=e.submitter===$("reasonSearch");
+  if(search&&value.length<2)$("reasonError").textContent="查找通報至少需要兩個字。";
+  else if(value)saveReason(value,search);
   else $("reasonError").textContent="請輸入原因。";
 };
-$("reasonClear").onclick=()=>saveRestReason("");
-async function saveRestReason(reason){
+$("reasonClear").onclick=()=>saveReason("");
+async function saveReason(reason,search=false){
   const target=reasonTarget;
   if(!target)return;
   const form=$("reasonForm");
   form.inert=true;
   try{
-    await api("month",{action:"restReason",...target,reason});
+    await api("month",{...target,reason});
+    const launch=search&&target===reasonTarget;
     if(target===reasonTarget)$("restReason").close();
-    if(month()===target.month&&current.job===target.job)await reload();
+    if(month()!==target.month||current.job!==target.job)return;
+    await reload();
+    if(!launch||month()!==target.month||current.job!==target.job||
+       current.publicReasons?.[target.index]?.[target.day]!==reason)return;
+    const p=data()?.people[target.index];
+    if(!p||p.personId!==target.personId||$("supplement").open)return;
+    $("addNotice").click();
+    if(!supplement)return;
+    supplement.origin=[p.personId,p.name,target.day];
+    $("manualDay").value=target.day;
+    manualPeople([supplement.origin]);
+    $("searchWords").value=reason;
+    sourceMode(true);
+    $("searchSheets").click();
   }catch(e){
     if(target===reasonTarget)$("reasonError").textContent=e.message+" 請關閉並重新整理後再試。";
   }finally{form.inert=false;}
@@ -1635,6 +1661,16 @@ function render(){
     const recorded=split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    if(upper.trim()==="連公"){
+      const entered=current.publicReasons?.[selected]?.[d]||"";
+      const button=el("button",entered?"連公（"+entered+"）":"連公");
+      button.type="button";
+      button.className="restReasonLink";
+      button.title="填寫公假事由或查找通報";
+      button.disabled=["queued","running"].includes(current.state);
+      button.onclick=()=>editReason(d,entered,true);
+      row.cells[1].replaceChildren(button);
+    }
     const short=actual?.length===1||(!actual&&/^\s*休\s*1\s*$/.test(upper));
     if(recorded==="未休"||short||(p.gaps[d]>0&&/^休[23]$/.test(upper))){
       const label=short&&!actual?"休1":recorded;
@@ -1643,7 +1679,7 @@ function render(){
       button.className="restReasonLink";
       button.title="設定未休原因";
       button.disabled=["queued","running"].includes(current.state);
-      button.onclick=()=>editRestReason(d,reason);
+      button.onclick=()=>editReason(d,reason);
       row.cells[4].replaceChildren(button);
     }
     for(const e of audit.evidence)if(e.d===d){
