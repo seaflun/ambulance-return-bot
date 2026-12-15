@@ -175,18 +175,21 @@ function monthlyEvents(p,month,plan,reasons,through){
     return rescue?"救護出勤":fire?"火警出勤":text||"事由待補";
   }
   const events=[],leave=[],stops=[];
-  function record(d,body,out){
-    events.push([d,body,date(d)]);
+  function record(d,body,out,note=body){
+    events.push([d,note,date(d)]);
     if(out)out.push(date(d)+" "+body);
   }
   function stop(d,h,t,why,use){
     const span="("+(t||"時段待核")+")", reason=why||"事由待補";
     stops.push({day:d,time:date(d)+span,reason,use});
-    record(d,"停休"+(h||"待核")+"小時"+span+"   "+reason+"("+(use.includes("待核")?"":"轉")+use+")");
+    record(d,"停休"+(h||"待核")+"小時"+span+"   "+reason+"("+use+")");
   }
   p.top.forEach((upper,i)=>{
     const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
     const entered=upper.trim()==="連公"&&p.publicReasons?.[d];
+    const sources=(p.notices?.[d]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
+    const leaveNote=why=>sources.length?"公假 "+(entered||clean(why)||
+      [...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補"):undefined;
     const extra=details.filter(e=>e[0]==="休息").map(e=>clean(e[3]).match(/達超勤(?:時數)?上限[，, ]*多排(\d+)小時/)).find(Boolean);
     if(extra&&+extra[1]>0&&+extra[1]<=24)record(d,"休息時間因達超勤時數上限，多排"+extra[1]+"小時");
     for(const [kind,t,h,why] of details){
@@ -204,9 +207,10 @@ function monthlyEvents(p,month,plan,reasons,through){
         record(d,"不算服勤時數公假 健康檢查",leave);
         continue;
       }
-      record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leave);
+      record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leave,leaveNote(why));
     }
-    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))record(d,"公假類 "+clean(lower||upper)+" "+(entered||"事由待補"),leave);
+    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))
+      record(d,"公假類 "+clean(lower||upper)+" "+(entered||"事由待補"),leave,leaveNote());
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);

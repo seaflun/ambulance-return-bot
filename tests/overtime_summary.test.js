@@ -13,6 +13,16 @@ test("連公事由同步到備註和通報，不改動時數或其他假別",()=
   assert.match(r.leave[1],/安全講習/);
   assert.deepEqual(r.calc,run(x).calc);
 });
+test("公假附通報只在備註省略時間，未附通報保留原明細",()=>{
+  const x={top:["連公","公","公"],publicReasons:{1:"防火宣導進階班"},
+    details:{2:[["公假","08–12","4","車禍救援進階班"],["公假","13–17","4","車禍救援進階班"]],
+      3:[["公假","09–12","3","講習"]]},
+    notices:{1:[{manual:true,source:"a",title:"原主旨"}],2:[{source:"b"}],3:[{state:"尚未查閱"}]}};
+  const r=run(x);
+  assert.equal(notesText([r]),"甲\t12/01\t公假 防火宣導進階班\n\t12/02\t公假 車禍救援進階班\n\t12/03\t公假3小時(09-12)   講習");
+  assert.match(r.leave[1],/8小時\(08-12、13-17\)/);
+  assert.equal(run({...x,publicReasons:{}}).events[0][1],"公假 原主旨");
+});
 test("roster splits only the exact carried slots from the original plan",()=>{
   const {restText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   const rows=[[2,[29],"return"],[2,[31],"missed"]];
@@ -330,10 +340,10 @@ test("system base overrides holiday estimates and stop credits follow approvals"
   const x={top:["○停2","休2","連補"],lower:["停2","","補8"],rest_total:2,basic_hours:16,
     duty_hours:24,overtime_hours:16,stats:{1:[[2,2]]}};
   assert.equal(run(x).calc.overtime,16);
-  assert.match(notesText([run(x)]),/轉超勤加班費2小時/);
+  assert.match(notesText([run(x)]),/\(超勤加班費2小時\)/);
   const y=run({...x,approvals:{1:[[2,"補休","08–10","救護"]]}});
   assert.equal(y.calc.overtime,14);
-  assert.match(notesText([y]),/轉補休2小時/);
+  assert.match(notesText([y]),/\(補休2小時\)/);
   assert.equal(run({...x,pending:[1]}).calc.overtime,null);
   assert.equal(run({...x,basic_hours:null}).calc.overtime,null);
   assert.equal(run({...x,basic_hours:40}).calc.overtime,-8);
@@ -361,7 +371,7 @@ test("annual checks distinguish day, hourly, rotation, training and 8-hour conse
   const mixed=run({basic_hours:8,top:["○停1停1","休2","⊙"],lower:["停1停1","",""],
     approvals:{1:[[1,"補休","08–09","火警"],[1,"超勤加班費","11–12","救護"]]}});
   assert.equal(mixed.calc.overtime,15);
-  assert.match(notesText([mixed]),/轉補休1小時[\s\S]+轉超勤加班費1小時/);
+  assert.match(notesText([mixed]),/\(補休1小時\)[\s\S]+\(超勤加班費1小時\)/);
 });
 test("training splits respect midnight, ambiguous periods and health check notes",()=>{
   const {trainingBreaks}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
