@@ -635,6 +635,64 @@ def attachment_target(person,day):
             and bool(refs[0].get("source")) and any("公假" in e[0] for e in person["details"].get(str(day),[])))
 
 
+def deployment_hold(db,folder,now):
+    """Check the NAS operator hold inside the same transaction as worker claims."""
+    marker=folder/"deploy.hold"
+    try:
+        if not marker.is_file() or marker.is_symlink() or marker.stat().st_size>256:
+            return False
+        token,expires=marker.read_text("ascii").split()
+        if not re.fullmatch("[a-f0-9]{32}",token) or not now<int(expires)<=now+300:
+            return False
+    except (ValueError,OSError):
+        return False
+    active=(db.execute("SELECT 1 FROM team WHERE state IN ('previewing','writing')").fetchone()
+            or db.execute("SELECT 1 FROM months WHERE state='running'").fetchone()
+            or db.execute("SELECT 1 FROM query_worker WHERE state IN ('busy','updating')").fetchone()
+            or db.execute("SELECT 1 FROM notice_images WHERE state='running' AND created>=?",(now-180,)).fetchone()
+            or db.execute("SELECT 1 FROM notice_search WHERE state='running' AND created>=?",(now-180,)).fetchone())
+    ready=folder/(token+".ready")
+    if not active and not ready.exists():
+        try:
+            with ready.open("x",encoding="ascii") as stream:
+                stream.write(token)
+        except OSError:
+            pass
+    return True
+
+
+def interrupted_readback(db,prior,ref,names):
+    if not correction_source(prior):
+        return None
+    team=db.execute("SELECT * FROM team WHERE id=1").fetchone()
+    if (not team or team["state"]!="failed" or team["mode"]!="rest" or team["lease"]
+            or team["month"]!=prior["month"] or team["leader"] not in names
+            or hashlib.sha256(team["job"].encode()).hexdigest()[:16]!=ref
+            or team["info"] not in ("逾時，請先回查，勿重送","超勤 Worker 中斷，請先回查，勿重送")):
+        return None
+    review=db.execute("SELECT items FROM team_review WHERE job=? AND source=?",
+                      (team["job"],prior["job"])).fetchone()
+    chosen=db.execute("SELECT selected FROM team_selection WHERE job=?",(team["job"],)).fetchone()
+    result=safe_result(prior)
+    if not review or not chosen or not chosen[0] or not result:
+        return None
+    items,keys=json.loads(review[0]),json.loads(chosen[0])
+    if not keys or len(set(keys))!=len(keys):
+        return None
+    days=[]
+    for key in keys:
+        item=items.get(key)
+        if not item or not item.get("personId"):
+            return None
+        matches=[p for p in result["people"] if p.get("personId")==item["personId"] and
+                 p["name"]==item["name"] and str(p["number"])==str(item["no"])]
+        day=item["day"]
+        if len(matches)!=1 or type(day)!=int or not 1<=day<=len(matches[0]["top"]):
+            return None
+        days.append([item["no"],item["name"],day])
+    return dict(action="query",month=team["month"],leader=team["leader"],teamDays=days,recoveryRef=ref)
+
+
 def claim_readback(db,folder,now,names,version):
     """Consume a single short-lived NAS operator request bound to the current snapshot."""
     marker = folder/"readback.once"
@@ -651,7 +709,11 @@ def claim_readback(db,folder,now,names,version):
         if not result or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
             return None
         command = dict(month=prior["month"])
-        if request["action"] in ("verify","duty","signed"):
+        if request["action"]=="selectedRest":
+            command=interrupted_readback(db,prior,request["ref"],names)
+            if not command or len(command["teamDays"])!=request["count"]:
+                return None
+        elif request["action"] in ("verify","duty","signed"):
             index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
             if request["action"] in ("verify","duty") and result["people"][index].get("role")=="分隊長":
                 return None
@@ -1188,6 +1250,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             row = team_row(db, now)
             selection = db.execute("SELECT * FROM team_selection WHERE id=1 AND job=?", (row["job"],)).fetchone() if row else None
             action = payload.get("action")
+            if action in ("preview","confirm") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
+                abort(503)
             if action == "read":
                 if not row:
                     return response(state="empty")
@@ -1308,6 +1372,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             expire(db, now)
             row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             action = data.get("action")
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest",
+                          "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
+                abort(503)
+            if action=="selectedRest":
+                record=db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?",(now-60,)).fetchone()
+                if not record or data.get("confirmed") is not True or not row or row["job"]!=data.get("job"):
+                    abort(409)
+                command=interrupted_readback(db,row,data.get("ref"),json.loads(record[0]))
+                if not command or len(command["teamDays"])!=data.get("count"):
+                    abort(409)
+                enqueue(db,command,now,secrets.token_hex(16))
+                return response()
             if action in ("noticeEdit","noticeRemove"):
                 return response(**manage_notice(db,row,data))
             if action in ("noticeUpload","noticeImage","noticeStatus","noticeSave",
@@ -1525,6 +1601,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         with transaction() as db:
             expire(db, now)
             team = team_row(db, now)
+            hold=deployment_hold(db,storage()/"overtime"/"maintenance",now)
+            if hold and data.get("action")=="claim":
+                return response(task=None)
             if data.get("action")=="noticeSearchResult":
                 notice_search_result(db,data,now)
                 return response()
@@ -1587,7 +1666,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     restart = ""
                 db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,?,?,?,?,?)",
                            (pid,version,state,now,restart))
-                if team and team["state"] in ("previewing","writing"):
+                if (hold or (team and team["state"] in ("previewing","writing"))
+                        or db.execute("SELECT 1 FROM months WHERE state='running'").fetchone()):
                     return response(restart="",release={})
                 return response(restart=restart,release=worker_release())
             if data.get("action") == "claim":
@@ -1935,6 +2015,42 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     info += " · 本人勤務帳密已核實並回讀"
                 if command.get("teamDays"):
                     info = "校正後已更新勾選日期"
+                    if command.get("recoveryRef"):
+                        original=safe_result(row)
+                        if not original:
+                            abort(409)
+                        selected={(str(no),name,day) for no,name,day in command["teamDays"]}
+                        fresh={(str(p["number"]),p["name"]):p for p in result["people"]}
+                        matched=0
+                        for person in original["people"]:
+                            identity=(str(person["number"]),person["name"])
+                            days=[d for no,name,d in selected if (no,name)==identity]
+                            if not days:
+                                continue
+                            after=fresh.get(identity)
+                            if not after or staff_key(person)!=staff_key(after) or person["role"]!=after["role"]:
+                                abort(409)
+                            for day in days:
+                                key=str(day)
+                                if person["lower"][day-1]!=after["lower"][day-1]:
+                                    abort(409)
+                                person["top"][day-1]=after["top"][day-1]
+                                for field in ("details","plan","notes","capacity","gaps"):
+                                    if key in after[field]:
+                                        person[field][key]=after[field][key]
+                                    else:
+                                        person[field].pop(key,None)
+                                matched+=1
+                            for field in ("summary","reports","workdays","rest_total","basic_hours","duty_hours","overtime_hours"):
+                                if field in after:
+                                    person[field]=after[field]
+                        if matched!=len(command["teamDays"]) or not valid_result(original,row["month"]):
+                            abort(409)
+                        result=original
+                        info=f"中斷後已唯讀回查 {len(command['teamDays'])} 筆，未重送校正"
+                        team_info=team_status(db)
+                        if team_info and team_info["ref"]==command["recoveryRef"] and team_info["state"]=="failed":
+                            db.execute("UPDATE team SET info=? WHERE id=1",(info+"。原作業未收到完成回報。",))
                 if command.get("targets"):
                     info = "指定人員補查完成"
                     group = [p for p in result["people"] if [p.get("personId",str(p["number"])),p["name"]] in command["targets"]]
@@ -2031,7 +2147,10 @@ def team_status(db):
                      "LEFT JOIN team_selection s ON s.job=t.job WHERE t.id=1").fetchone()
     if not row:
         return None
-    return dict(ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16], month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],
+    can_read=bool(row["state"]=="failed" and row["mode"]=="rest" and row["selected"] and
+                  db.execute("SELECT 1 FROM team_review r JOIN months m ON r.source=m.job AND m.month=? "
+                             "WHERE r.job=? AND m.state IN ('done','cancelled')",(row["month"],row["job"])).fetchone())
+    return dict(ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16], month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],canReadback=can_read,
                 count=len(json.loads(row["selected"] or "[]")), info=row["info"])
 
 

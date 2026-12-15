@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.15.2122">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.15.2122') }}</p>
+          <h3>休息校正中斷後可唯讀回查，超勤執行中暫緩更新</h3>
+        </div>
+        <span class="update-card__versions">2026.12.15.2122</span>
+      </header>
+      <ul>
+        <li>校正逾時或 Worker 中斷時，若總表與原勾選紀錄仍相符，可在作業提示選擇「只回查原勾選項目」，核對原日期而不重送登打。</li>
+        <li>超勤網站部署流程等候作業結束，更新期間暫停接單，完成後恢復。超勤查詢中暫緩 Worker 換版。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.15.2046">
       <header class="update-card__header">
         <div>

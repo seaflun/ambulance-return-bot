@@ -219,6 +219,7 @@ async function api(path, payload) {
       ...(payload.action==="noticeUpload"?{"X-Notice-Upload":"1"}:{})},body:JSON.stringify(payload)});
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
+    if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
     if(r.status===422)throw new Error("勤務表月份、天數或名冊格式不符。");
     throw new Error(code[r.status] || "無法連線至超勤服務，請稍後再試。");
   }
@@ -389,6 +390,19 @@ function showTeamLive(r){
       try{localStorage.setItem(key,r.ref);}catch{}
     };
     box.append(dismiss);
+  }
+  if(r.canReadback&&r.count&&current?.job){
+    const read=el("button","只回查原勾選項目");
+    read.type="button";
+    read.onclick=async()=>{
+      if(!confirm(r.month+" · 僅回查原勾選的 "+r.count+" 筆，更新總表，不重新登打。"))return;
+      read.disabled=true;
+      try{
+        await api("month",{action:"selectedRest",month:r.month,job:current.job,ref:r.ref,count:r.count,confirmed:true});
+        await reload();
+      }catch{error("回查狀態未確認，請重新整理並核對總表，勿重送校正。");}
+    };
+    box.append(read);
   }
   const waiting=r.state==="confirmed";
   const warn=r.state==="failed"||/中斷|失敗|逾時|未確認|已停止|未執行/.test(r.info||"");

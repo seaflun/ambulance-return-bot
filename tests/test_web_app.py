@@ -4223,7 +4223,13 @@ process.stdout.write(JSON.stringify(states));
     def test_overtime_cancelled_missing_keeps_correction_source(self):
         self._check_direct_refresh(True)
 
-    def _check_direct_refresh(self, cancelled):
+    def test_interrupted_rest_recovery(self):
+        self._check_direct_refresh(False,"operator")
+
+    def test_interrupted_rest_browser_recovery(self):
+        self._check_direct_refresh(False,"browser")
+
+    def _check_direct_refresh(self, cancelled, recovery=None):
         import sqlite3, json
         from contextlib import closing
         from pathlib import Path
@@ -4247,6 +4253,8 @@ process.stdout.write(JSON.stringify(states));
             worker()
             self.assertEqual(team("preview").status_code,409)
             p=dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
+            for field in ("plan","notes","capacity","gaps"):
+                p[field]={}
             p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["休2"]*31,lower=[""]*31,reports=[""]*3,
                      details={str(i):[["休息","08–10","2",""]] for i in [1,2]})
             saved=dict(month="115-12",people=[p],queried="test",rule={})
@@ -4288,6 +4296,50 @@ process.stdout.write(JSON.stringify(states));
             task=worker(**caps)["task"]
             self.assertIsNone(worker(**caps)["task"])
             self.assertEqual([item["day"] for item in task["review"]],[1])
+            if recovery:
+                root=app_module.artifacts_dir/"overtime"
+                folder=root/"maintenance"
+                folder.mkdir(exist_ok=True)
+                hold=folder/"deploy.hold"
+                hold.write_text("a"*32+" "+str(int(time.time())+120))
+                ack=folder/("a"*32+".ready")
+                self.assertIsNone(worker(**caps)["task"])
+                self.assertFalse(ack.exists())
+                worker("failed",job=job,lease=task["lease"],code="crash")
+                status=team("read").json
+                self.assertTrue(status["canReadback"])
+                self.assertIsNone(worker(**caps)["task"])
+                self.assertTrue(ack.is_file())
+                hold.write_text("a"*32+" 1")
+                payload=dict(action="selectedRest",ref=status["ref"],count=1)
+                def readback(count):
+                    return self.client.post("/admin/overtime/month",headers=browser,
+                        json=dict(payload,job="old",month="115-12",confirmed=True,count=count))
+                self.assertEqual(readback(2).status_code,409)
+                if recovery=="operator":
+                    marker=folder/"readback.once"
+                    marker.write_text(json.dumps(dict(payload,source="old",expires=int(time.time())+120,version=runner["version"])))
+                else:
+                    self.assertEqual(readback(1).status_code,200)
+                    self.assertEqual(readback(1).status_code,409)
+                refresh=worker(**caps,teamRefresh=True,personDuty=True)["task"]
+                self.assertEqual(refresh["action"],"query")
+                self.assertEqual(refresh["leader"],"甲")
+                self.assertNotIn("syncStats",refresh)
+                self.assertEqual(refresh["teamDays"],[[2,"甲",1]])
+                self.assertFalse(team("read").json["canReadback"])
+                response=refresh["previous"]
+                updated=response["people"][0]
+                for key in ("plan","notes","capacity","gaps"):
+                    updated[key]={}
+                updated["details"]["1"]=[["休息","12–14","2",""]]
+                updated["details"]["2"]=[["休息","16–18","2",""]]
+                worker("done",job=refresh["job"],lease=refresh["lease"],result=response)
+                saved=self.client.post("/admin/overtime/month",headers=browser,json=dict(action="read",month="115-12")).json
+                self.assertEqual(saved["state"],"done")
+                self.assertEqual(saved["result"]["people"][0]["details"]["1"][0][1],"12–14")
+                self.assertEqual(saved["result"]["people"][0]["details"]["2"][0][1],"08–10")
+                return
             worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False,verified=[[2,1],[2,2]])
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
                 self.assertEqual(db.execute("SELECT day,original,target FROM rest_corrections").fetchall(),

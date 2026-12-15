@@ -1,0 +1,113 @@
+"""Deploy the overtime website only, after checking the NAS queue and backing up changed files."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import time
+import urllib.request
+
+NAS = Path(r"\\100.114.126.58\docker\ambulance_return_bot")
+FILES = ("ambulance_bot/overtime_web.py", "static/overtime.css", "static/overtime_sheet.js",
+         "static/overtime.js", "templates/overtime.html", "templates/system_updates.html", "VERSION.txt")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def idle(root):
+    # Never open the live SQLite database on SMB. Inspect a private in-memory snapshot.
+    db = sqlite3.connect(":memory:")
+    try:
+        db.deserialize((root / "audit.sqlite").read_bytes())
+        now = int(time.time())
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            return False
+        return not any((
+            db.execute("SELECT 1 FROM team WHERE state IN ('writing','previewing','confirmed','queued')").fetchone(),
+            db.execute("SELECT 1 FROM months WHERE state IN ('running','queued')").fetchone(),
+            db.execute("SELECT 1 FROM notice_images WHERE state IN ('running','queued') AND created>=?",(now-180,)).fetchone(),
+            db.execute("SELECT 1 FROM notice_search WHERE state IN ('running','queued') AND created>=?",(now-180,)).fetchone(),
+            not db.execute("SELECT 1 FROM query_worker WHERE state IN ('idle','waiting') AND updated>=?",(now-90,)).fetchone(),
+        ))
+    finally:
+        db.close()
+
+
+def checked_copy(src,dest):
+    shutil.copyfile(src,dest)
+    if digest(src)!=digest(dest):
+        raise RuntimeError("Copy verification failed: "+dest.name)
+
+
+def deploy(package,previous):
+    version=(package/"VERSION.txt").read_text("utf-8-sig").strip()
+    if not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",version) or version<=previous:
+        raise ValueError("Expected a newer website build")
+    if (NAS/"VERSION.txt").read_text("utf-8-sig").strip()!=previous:
+        raise RuntimeError("NAS version changed")
+    root=NAS/"artifacts/overtime"
+    folder=root/"maintenance"
+    token=secrets.token_hex(16)
+    marker=folder/"deploy.hold"
+    ready=folder/(token+".ready")
+    backup=NAS/"_deployment_backups"/("ot-"+version+"-"+token[:8])
+    changed=[f for f in FILES if digest(package/f)!=digest(NAS/f)]
+    for f in changed:
+        (backup/f).parent.mkdir(parents=True,exist_ok=True)
+        checked_copy(NAS/f,backup/f)
+    print("Backup verified",backup,flush=True)
+    while not idle(root):
+        print("等待超勤作業結束，尚未換檔",flush=True)
+        time.sleep(10)
+    expires=int(time.time())+240
+    if marker.is_file() and int(marker.read_text("ascii").split()[1])<time.time()-10:
+        marker.rename(folder/(token+".expired"))
+    with marker.open("x",encoding="ascii") as out:
+        out.write(f"{token} {expires}")
+    try:
+        if previous=="2026.12.15.2046":
+            # One-time upgrade from the last version without the hold protocol.
+            time.sleep(12)
+        else:
+            while not ready.is_file() or ready.read_text("ascii")!=token:
+                if time.time()>expires-120:
+                    raise TimeoutError("No idle acknowledgement; no restart")
+                time.sleep(2)
+        if not idle(root) or any(digest(NAS/f)!=digest(backup/f) for f in changed):
+            raise RuntimeError("Queue or installed files changed; no restart")
+        for f in changed:
+            checked_copy(package/f,NAS/f)
+        if not idle(root) or time.time()>expires-90 or marker.read_text("ascii").split()[0]!=token:
+            for f in changed:
+                checked_copy(backup/f,NAS/f)
+            raise RuntimeError("No safe restart window; restored original files")
+        subprocess.run(["ssh","-i",str(Path.home()/".ssh/id_ed25519_ambulance_nas"),
+                        "-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","ConnectTimeout=8",
+                        "codex_restart@100.114.126.58","sudo -n /usr/local/bin/docker restart ambulance-app-1"],
+                       check=True,timeout=60)
+        while time.time()<expires-5:
+            try:
+                with urllib.request.urlopen("http://100.114.126.58:8080/status",timeout=5) as response:
+                    if version.encode() in response.read():
+                        print("Website online",version,flush=True)
+                        return
+            except OSError:
+                pass
+            time.sleep(3)
+        raise TimeoutError("Check website health")
+    finally:
+        if marker.exists() and marker.read_text("ascii").split()[0]==token:
+            marker.rename(folder/(token+".released"))
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package",type=Path)
+    parser.add_argument("--previous",required=True)
+    args=parser.parse_args()
+    deploy(args.package,args.previous)
