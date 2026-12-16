@@ -23,6 +23,18 @@ test("公假附通報只在備註省略時間，未附通報保留原明細",()=
   assert.match(r.leave[1],/8小時\(08-12、13-17\)/);
   assert.equal(run({...x,publicReasons:{}}).events[0][1],"公假 原主旨");
 });
+test("跨消防日通報與勤務相符仍保留差勤待核，路程不重列公假",()=>{
+  const ref={manual:true,source:"a",state:"差勤待核",leave:"07-18",hours:["09-12","13-16"]};
+  const x={top:["休2休1","休1公3休1公3休2","○"],lower:["公1","公10",""],travel:{1:"provisional"},
+    notices:{1:[{...ref,linkedDay:2,hours:[]}],2:[ref]},
+    details:{1:[["休息","08–10","2",""],["休息","07–08","1",""]],2:[["公假","09–12","3","共識營"]]}};
+  const r=auditRow({...p,...x},rule,12,3,{1:[8,9]});
+  assert.equal(r.leave.length,1);
+  assert.deepEqual(r.evidence.map(e=>e.ref.state),["差勤待核","差勤待核"]);
+  assert.ok(r.issues.includes("公假差勤待核"));
+  assert.ok(!r.issues.includes("公假通報待確認"));
+  assert.ok(!r.differences.length);
+});
 test("roster splits only the exact carried slots from the original plan",()=>{
   const {restText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   const rows=[[2,[29],"return"],[2,[31],"missed"]];

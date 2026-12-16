@@ -774,27 +774,36 @@ def manual_notice_state(person, day, evidence):
         return [s.replace(":00","").replace("–","-").replace(" ","")
                 for s in person.get("public_leave",{}).get(str(key),[])]
     actual = intervals(day)
-    if not actual:
-        return "差勤時段待確認"
     start,end = notice_span(evidence["leave"])
-    if start<8<end and actual==[f"08-{end:02}"]:
+    split = start<8<end and actual!=[evidence["leave"]]
+    pending = not actual
+    if split:
         prior = intervals(day-1)
-        if not prior:
-            return "差勤時段待確認"
-        if not any(s in (f"翌日{start:02}-翌日08",f"翌日{start:02}-08") for s in prior):
+        if actual and actual!=[f"08-{end:02}"]:
             return "差勤時段不符"
-    elif actual!=[evidence["leave"]]:
+        if prior and not any(s in (f"翌日{start:02}-翌日08",f"翌日{start:02}-08") for s in prior):
+            return "差勤時段不符"
+        pending = pending or not prior
+    elif actual and actual!=[evidence["leave"]]:
         return "差勤時段不符"
+    matched = "差勤待核" if pending else "符合"
     top = person["top"][day-1].strip()
     slots = evidence["hours"]
     total = sum(b-a for a,b in map(notice_span,slots))
+    if top=="連公" and total<8:
+        return "工時不符"
+    if pending:
+        expected = end-(8 if split else start)
+        lower = person.get("lower",[])
+        if len(lower)<day or lower[day-1].strip()!="公"+str(expected):
+            return "差勤時段待確認"
     if top=="連公":
-        return "符合" if total>=8 else "工時不符"
+        return matched
     entries = [r for r in person["details"].get(str(day),[]) if "公假" in r[0]]
     if not entries:
         return "工時待確認"
     spans = sorted(r[1].replace(":00","").replace("–","-") for r in entries)
-    return "符合" if slots==spans else "工時不符"
+    return matched if slots==spans else "工時不符"
 
 
 def notice_revision(rows):
@@ -837,9 +846,12 @@ def attach_manual_notices(db,result):
             prev=str(day-1)
             periods=person.get("public_leave",{})
             compact=lambda k:[s.replace(":00","").replace("–","-").replace(" ","") for s in periods.get(k,[])]
+            current,prior = compact(key),compact(prev)
             if (not start<8<end or any(notice_span(h)[0]<8 for h in ref["hours"])
-                    or compact(key)!=[f"08-{end:02}"]
-                    or compact(prev) not in ([f"翌日{start:02}-翌日08"],[f"翌日{start:02}-08"])
+                    or ref["state"]=="通報衝突"
+                    or ((not current or not prior) and ref["state"]!="差勤待核")
+                    or current not in ([],[f"08-{end:02}"])
+                    or prior not in ([],[f"翌日{start:02}-翌日08"],[f"翌日{start:02}-08"])
                     or person["lower"][day-2].strip()!="公"+str(8-start)
                     or any(r.get("manual") or r.get("hours") or r.get("state")=="通報衝突" for r in refs.get(prev,[]))):
                 continue
@@ -848,8 +860,11 @@ def attach_manual_notices(db,result):
             valid=travel_duty_matches(upper,entries,start,8-start)
             if any(r.get("source") for r in refs.get(prev,[])):
                 person.setdefault("originalNotices",{})[prev]=refs[prev]
-            refs[prev]=[dict(ref,hours=[],linkedDay=day,state="符合" if valid else "路程待確認")]
-            person.setdefault("travel",{})[prev]="auto" if valid else "mismatch"
+            provisional = not prior
+            state = "差勤待核" if provisional else "符合"
+            status = "provisional" if provisional else "auto"
+            refs[prev]=[dict(ref,hours=[],linkedDay=day,state=state if valid else "路程待確認")]
+            person.setdefault("travel",{})[prev]=status if valid else "mismatch"
 
 
 def manage_notice(db,row,data):
@@ -1494,12 +1509,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             person["corrections"] = history
                     travel_review(db,month,result)
                     attach_manual_notices(db,result)
-                    attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
+                    public_reasons = attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
                                 canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
-                                publicReasons=day_reasons(db, month, result, public=True),
+                                publicReasons=public_reasons if result else {},
                                 restReasons=day_reasons(db, month, result))
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
@@ -2441,7 +2456,8 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
             if not kind and top not in ("○","⊙","連○","連⊙"):
                 finish()
             elif run or kind or top=="連○":
-                reason = next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
+                reason = p.get("publicReasons",{}).get(str(i+1),"") if top=="連公" else ""
+                reason = reason or next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
                 run.append((date,top,kind,partial,reason,raw))
     finish()
     for day,top in enumerate(person["top"],1):
@@ -2460,6 +2476,8 @@ def attach_office(db, result, month, calendar_file):
         saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
         if saved:
             attach_manual_notices(db,saved)
+            for index,reasons in day_reasons(db,key,saved,public=True).items():
+                saved["people"][int(index)]["publicReasons"] = reasons
         members = {}
         for p in saved["people"] if saved else []:
             identity = staff_key(p)
@@ -2494,14 +2512,17 @@ def attach_office(db, result, month, calendar_file):
             red = None
         source = "人事行政總處辦公日曆" if red else "待查"
     limits = hour_limits(db,month)
-    for p in result["people"]:
+    reasons = day_reasons(db,month,result,public=True)
+    for index,p in enumerate(result["people"]):
         key = staff_key(p)
-        info = office_leave(p,month,red,before.get(key),after.get(key),
+        person = dict(p,publicReasons=reasons.get(str(index),{}))
+        info = office_leave(person,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
             info["approvedHours"] = {day:approved_public_hours(refs)
                                      for day,refs in p.get("notices",{}).items() if int(day) in info["days"]}
             p["office"] = dict(info,source=source)
+    return reasons
 
 
 def correction_source(row):

@@ -121,7 +121,7 @@ function visibleWarning(warning){
   return !/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning);
 }
 function travelPassed(p,d){
-  return ["auto","confirmed"].includes(p.travel?.[d]);
+  return ["auto","confirmed","provisional"].includes(p.travel?.[d]);
 }
 function attendanceText(p,d){
   const raw=p.lower[d-1]||"";
@@ -246,7 +246,7 @@ function noticeEvidence(p){
     for(const ref of refs){
       const travel=travelPassed(p,d);
       result.push({d,reason:travel?"路程假":reason,ref:travel?
-        {...ref,state:"符合",hours:[],travel:p.travel[d]}:ref});
+        {...ref,state:p.travel[d]==="provisional"?"差勤待核":"符合",hours:[],travel:p.travel[d]}:ref});
     }
   });
   return result;
@@ -316,7 +316,8 @@ function restComparison(p,day,plan){
   const actual=actualRest(p,day);
   const expected=plan?.[day];
   const travel=travelPassed(p,day);
-  const periods=p.public_leave?.[day]||[];
+  const link=p.notices?.[day]?.find(ref=>ref.linkedDay&&ref.state==="差勤待核");
+  const periods=link?["翌日 "+link.leave.split("-")[0]+"-08"]:p.public_leave?.[day]||[];
   const segment=travel&&periods.length===1&&/^(?:翌日 )?(\d\d)(?::00)?[-–](?:翌日 )?08(?::00)?$/.exec(periods[0]);
   const start=segment&&(+segment[1]<8?24:0)+Number(segment[1]);
   const split=!!(segment&&actual?.includes(start)&&actual.some(h=>h<start));
@@ -445,9 +446,10 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
     if(p.travel?.[d]==="mismatch")errors.add(d+" 日路程假與登打不符");
+    else if(ref.state==="差勤待核")when(d,"公假差勤待核");
     else if(ref.state==="工時不符")when(d,"通報工時不符");
     else if(ref.state!=="符合")when(d,"公假通報待確認");
-    if(/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
+    if(ref.state!=="差勤待核"&&/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
   }
   for(const [d,msg] of Object.entries(p.office?.errors||{}))errors.add(d+" 日"+msg);
   for(const [d,msg] of Object.entries(p.office?.pending||{}))issues.add(d+" 日"+msg);

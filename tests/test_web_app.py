@@ -3823,6 +3823,11 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(out["publicRuns"],[dict(days=[14,15,16,17,18],compDays=[21] if upper=="連補" else [])])
         converted=check(["連公"]*5+["連○","連○","連補"],["公11"]*5+["","","補8"])
         self.assertFalse(converted.get("publicRuns"))
+        person=dict(top=["休2"]*13+["連公"]*5+["連○","連○","連補"],
+                    lower=[""]*13+["公11"]*5+["","","補8"],details={},
+                    publicReasons={"14":"防火宣導進階班"})
+        self.assertEqual(office_leave(person,"115-12",[19,20],None,None)["notes"],
+                         [[14,"12/14-12/21","防火宣導進階班公假後接著補休達內勤連續休假"]])
         mixed=check(["公8休16"]*4+["公5休19","連○","連○","連補"],["公11"]*5+["","","補8"])
         self.assertFalse(mixed.get("publicRuns"))
         for code in ("公3休2公3","○□3□3"):
@@ -3968,6 +3973,26 @@ process.stdout.write(JSON.stringify(states));
             attach_manual_notices(db,result)
             self.assertNotIn("1",p["notices"])
             self.assertEqual(p["notices"]["2"][0]["state"],"差勤時段不符")
+
+            p.update(public_leave={},notices={},travel={},top=["休2休1","休1公3休1公3休2"])
+            p["details"]["1"]=[["休息","08–10","2",""],["休息","07–08","1",""]]
+            attach_manual_notices(db,result)
+            self.assertEqual(p["notices"]["2"][0]["state"],"差勤待核")
+            self.assertEqual(p["notices"]["1"][0]["state"],"差勤待核")
+            self.assertEqual(p["notices"]["1"][0]["linkedDay"],2)
+            self.assertFalse(p["public_leave"])
+            p.update(notices={},travel={},public_leave={"1":["翌日 07-翌日 08"],"2":["08-18"]})
+            attach_manual_notices(db,result)
+            self.assertEqual([p["notices"][k][0]["state"] for k in ("1","2")],["符合","符合"])
+            p.update(notices={},travel={},public_leave={"1":["翌日 06-翌日 08"]})
+            attach_manual_notices(db,result)
+            self.assertNotIn("1",p["notices"])
+            self.assertNotEqual(p["notices"]["2"][0]["state"],"差勤待核")
+            p.update(notices={},public_leave={})
+            p["details"]["2"][0][1]="08-11"
+            attach_manual_notices(db,result)
+            self.assertEqual(p["notices"]["2"][0]["state"],"工時不符")
+            self.assertNotIn("1",p["notices"])
 
     def test_manual_public_notice(self):
         import base64, io, json, sqlite3

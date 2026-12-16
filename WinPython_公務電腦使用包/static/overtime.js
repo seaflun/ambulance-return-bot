@@ -878,6 +878,7 @@ function noticeLink(ref){
   return a;
 }
 function noticeStatus(ref){
+  if(ref.state==="差勤待核")return (ref.linkedDay?"通報與路程登打相符":"通報與勤務相符")+" · 差勤待核";
   if(ref.linkedDay)return ref.travel?"路程假符合":"路程登打待確認";
   if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
   if(ref.state==="路程待確認")return "路程待確認";
@@ -925,7 +926,7 @@ function showNotices(focusToken){
   const panel=$("noticeContent");
   panel.replaceChildren();
   const all=audits.flatMap(r=>r.evidence.map(e=>({...e,p:r.p})));
-  const pending=({ref})=>!ref.source||(!ref.travel&&ref.state!=="符合");
+  const pending=({ref})=>!ref.source||ref.state!=="符合";
   const grouped=new Map();
   for(const entry of all){
     const {ref}=entry;
@@ -934,7 +935,10 @@ function showNotices(focusToken){
     grouped.get(key).push(entry);
   }
   $("noticeTitle").textContent=month()+" 全隊公假通報";
-  $("noticeCount").textContent=all.length+" 筆公假紀錄 · 待確認 "+all.filter(pending).length+" 筆（含缺來源 "+(grouped.get("missing")?.length||0)+" 筆）";
+  const dutyOnly=rows=>rows.filter(e=>e.ref.state==="差勤待核").length;
+  const awaiting=dutyOnly(all);
+  $("noticeCount").textContent=all.length+" 筆公假紀錄 · 通報待確認 "+(all.filter(pending).length-awaiting)+
+    " 筆（含缺來源 "+(grouped.get("missing")?.length||0)+" 筆） · 差勤待核 "+awaiting+" 筆";
   $("printNotices").disabled=!all.length;
   if(!all.length)panel.append(el("p","所選月份未見公假。"));
   const priority=rows=>!rows[0].ref.source?0:rows.some(pending)?1:2;
@@ -942,7 +946,7 @@ function showNotices(focusToken){
     const ref=(rows.find(e=>!e.ref.linkedDay)||rows[0]).ref, block=el("details"),summary=el("summary");
     const names=[...new Set(rows.map(({p})=>p.number+" 番 "+p.name))];
     const count=rows.filter(pending).length;
-    const badge=el("span",count?"待確認 "+count+" 筆":"已核對");
+    const badge=el("span",count?(count===dutyOnly(rows)?"差勤待核 ":"待確認 ")+count+" 筆":"已核對");
     badge.className="badge "+(count?"review":"done");
     const title=el("div");
     title.append(el("strong",ref.source?ref.title:"缺少通報來源"),el("small",names.join("、")));
@@ -951,7 +955,7 @@ function showNotices(focusToken){
     const table=el("table"),head=table.createTHead().insertRow(),body=table.createTBody();
     for(const label of ["日期","人員","事由","差勤","工時","檢核結果"])head.append(el("th",label));
     for(const {p,d,reason,ref:item} of rows.sort((a,b)=>a.d-b.d)){
-      const period=p.public_leave?.[d]?.join("、")||"待確認";
+      const period=p.public_leave?.[d]?.join("、")||"待核";
       const hours=item.travel||item.linkedDay?"—":item.hours?.join("、")||"待確認";
       const tr=body.insertRow();
       for(const value of [d+" 日",p.number+" 番 "+p.name,item.linkedDay?"路程假":reason,period,hours,noticeStatus(item)])
@@ -1427,7 +1431,7 @@ function teamReport(group){
     const other=reasons.filter(s=>!s.endsWith("校正後再次異動"));
     if(other.length)status.append(el("small",other.join("\n")));
     for(const {d,ref} of r.evidence){
-      if(ref.travel)continue;
+      if(ref.travel&&ref.state==="符合")continue;
       const line=noticeLine(ref,true);
       line.prepend(d+" 日 ");
       if(["manual","confirmed"].includes(r.p.travel?.[d]))line.append(travelButton(r,d));
