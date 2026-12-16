@@ -11,6 +11,30 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENTRY_BIND = "${TASK_ENTRY_LAN_IP:?請設定實際NAS區網IP}"
 
 
+class OvertimeDeploymentTests(unittest.TestCase):
+    def test_website_allowlist_contains_overtime_imports_without_other_runtimes(self) -> None:
+        import ast
+        from scripts.deploy_overtime_website import FILES
+
+        source = PROJECT_ROOT / "WinPython_公務電腦使用包"
+        pending = ["overtime_web"]
+        required = set()
+        while pending:
+            name = pending.pop()
+            filename = f"ambulance_bot/{name}.py"
+            if filename in required:
+                continue
+            required.add(filename)
+            tree = ast.parse((source / filename).read_text(encoding="utf-8-sig"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module:
+                    if node.module.startswith("overtime_"):
+                        pending.append(node.module)
+
+        self.assertEqual({f for f in FILES if f.endswith(".py")}, required)
+        self.assertTrue(all((source / f).is_file() for f in FILES))
+
+
 class NasEntryComposeTests(unittest.TestCase):
     def test_override_only_extends_existing_app_service(self) -> None:
         text = (PROJECT_ROOT / "compose.entry.yml").read_text(encoding="utf-8")

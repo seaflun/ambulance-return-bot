@@ -3373,12 +3373,15 @@ class SeleniumLocalTests(unittest.TestCase):
         self.assertNotIn("text.includes", fuel_query_driver.script)
 
     def test_fuel_query_uses_page_specific_query_function_not_sidebar_link(self):
-        source = Path(selenium_local_module.__file__).read_text(encoding="utf-8")
+        from ambulance_bot import selenium_fuel
 
-        self.assertIn("typeof window.queryFCNo !== 'function'", source)
-        self.assertIn("window.queryFCNo();", source)
-        self.assertNotIn("text.includes('查詢')", source)
-        self.assertNotIn("text.includes('Query')", source)
+        query = inspect.getsource(selenium_fuel.ensure_fuel_query_period)
+        self.assertIn("typeof window.queryFCNo !== 'function'", query)
+        self.assertIn("window.queryFCNo();", query)
+        for module in (selenium_local_module, selenium_fuel):
+            source = inspect.getsource(module)
+            self.assertNotIn("text.includes('查詢')", source)
+            self.assertNotIn("text.includes('Query')", source)
 
     def test_disaster_fuel_record_uses_the_shared_fuel_record_flow(self):
         source = Path(selenium_local_module.__file__).read_text(encoding="utf-8")

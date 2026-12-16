@@ -1,0 +1,198 @@
+"""Handle Worker heartbeats and claim at most one eligible job in the active transaction."""
+
+import json
+import re
+import secrets
+
+from flask import abort
+
+from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback
+from .overtime_corrections import review_current
+from .overtime_rules import bind_current, safe_result
+
+
+def record_worker_state(db, data, now, team, hold, *, worker_release, response):
+    pid, version, state = (data.get(k) for k in ("pid","version","state"))
+    if (type(pid) is not int or not 0 <= pid <= 4294967295
+            or (pid==0 and state not in ("paused","failed")) or not isinstance(version,str)
+            or not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",version)
+            or state not in ("idle","busy","waiting","failed","updating","paused")):
+        abort(400)
+    blocked = data.get("blocked","")
+    if not isinstance(blocked,str) or (blocked and not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",blocked)):
+        abort(400)
+    db.execute("INSERT OR REPLACE INTO query_blocked VALUES(1,?)",(blocked,))
+    detail = data.get("diagnostic")
+    if detail is not None:
+        if (not isinstance(detail,dict)
+                or set(detail)!={"stage","number","reason","version","failures","rollback","event"}
+                or detail["stage"] not in ("claim","fetch","driver","login","base","sheet","members",
+                                           "statistics","portal","notice","finish","startup")
+                or detail["reason"] not in ("startup","timeout","exit")
+                or type(detail["failures"]) is not int or not 1<=detail["failures"]<=3
+                or type(detail["rollback"]) is not bool
+                or not isinstance(detail["event"],str) or not re.fullmatch("[0-9a-f]{16}",detail["event"])
+                or not isinstance(detail["number"],str) or not re.fullmatch("(?:[1-9][0-9]{0,2})?",detail["number"])
+                or not isinstance(detail["version"],str)
+                or not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",detail["version"])):
+            abort(400)
+        encoded = json.dumps(detail,sort_keys=True)
+        prior = db.execute("SELECT detail FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
+        if not prior or prior[0]!=encoded:
+            db.execute("INSERT INTO query_faults(updated,detail) VALUES(?,?)",(now,encoded))
+    old = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+    restart = old["restart"] if old else ""
+    if restart and restart == data.get("seen"):
+        restart = ""
+    db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,?,?,?,?,?)",
+               (pid,version,state,now,restart))
+    if (hold or (team and team["state"] in ("previewing","writing"))
+            or db.execute("SELECT 1 FROM months WHERE state='running'").fetchone()):
+        return response(restart="",release={})
+    return response(restart=restart,release=worker_release())
+
+
+def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response):
+    channel = data.get("channel","legacy")
+    if channel not in ("desk","query","legacy","independent"):
+        abort(400)
+    independent = channel=="independent"
+    if independent:
+        if (data.get("team") or data.get("cleanup") or data.get("directReview")) and not (
+                data.get("teamWriter") is True and data.get("team") is True
+                and data.get("directReview") is True and data.get("cleanup") is True
+                and isinstance(data.get("version"),str) and data["version"]>="2026.12.13.2302"):
+            abort(400)
+        runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+        if (not runner or runner["updated"]<now-90 or runner["restart"]
+                or runner["state"] not in ("waiting","idle","busy")
+                or runner["pid"]!=data.get("pid") or runner["version"]!=data.get("version")):
+            return response(task=None)
+    if channel == "legacy" and db.execute("SELECT 1 FROM query_worker").fetchone():
+        return response(task=None)
+    names = data.get("leaders", [])
+    if (not isinstance(names,list) or len(names)>40 or any(
+            not isinstance(n,str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z·・]{1,20}",n) for n in names)
+            or len(set(names))!=len(names)):
+        abort(400)
+    if names or not independent:
+        db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
+    if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
+        return response(task=None)
+    if team and team["state"] in ("previewing","writing"):
+        return response(task=None)
+    if (independent and data.get("noticeSearch") is True and not (team and team["state"] in ("queued","confirmed"))
+            and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
+        job=db.execute("SELECT * FROM notice_search WHERE state='queued' AND created>=? "
+                       "ORDER BY created LIMIT 1",(now-180,)).fetchone()
+        if job:
+            lease=secrets.token_hex(24)
+            db.execute("UPDATE notice_search SET state='running',lease=? WHERE token=?",(lease,job["token"]))
+            return response(task=None,noticeSearch=dict(token=job["token"],lease=lease,month=job["month"],
+                            months=json.loads(job["months"]),keyword=job["keyword"]))
+    if (independent and data.get("noticeOcr") is True and not (team and team["state"] in ("queued","confirmed"))
+            and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
+        image=db.execute("SELECT token,month FROM notice_images WHERE state='queued' AND created>=? "
+                         "ORDER BY created LIMIT 1",(now-180,)).fetchone()
+        if image:
+            lease=secrets.token_hex(24)
+            db.execute("UPDATE notice_images SET state='running',lease=? WHERE token=?",(lease,image["token"]))
+            return response(task=None,noticeOcr=dict(token=image["token"],lease=lease,month=image["month"]))
+    if independent and data.get("staffSupport") and not (team and team["state"] in ("queued","confirmed")):
+        binding = bind_current(db,data,now)
+        if binding:
+            return response(task=None,bind=binding)
+    mounted = book_root.is_dir() or bool(db.execute("SELECT 1 FROM books LIMIT 1").fetchone())
+    if mounted and data.get("books") is not True:
+        return response(task=None)
+    if team and team["state"] in ("queued","confirmed"):
+        managed = team["mode"] in ("initial","rest","rotation")
+        if channel=="query" or (independent and (not managed or data.get("team") is not True)):
+            return response(task=None)
+        if managed and not independent and db.execute("SELECT 1 FROM query_worker").fetchone():
+            return response(task=None)
+    if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
+        direct = team["mode"] in ("rest","rotation")
+        if direct and (channel not in ("desk","independent") or data.get("directReview") is not True or not mounted):
+            return response(task=None)
+        cleanup = team["mode"] in ("cleanup","rotation")
+        if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
+            return response(task=None)
+        preview = team["state"] == "queued"
+        extra = dict(nasBook=mounted)
+        manual = team["mode"]=="manual"
+        if manual and (channel!="desk" or data.get("manualExcel") is not True or not mounted):
+            return response(task=None)
+        if team["mode"] in ("manual","correct","rest"):
+            prior = db.execute("SELECT * FROM months WHERE month=?", (team["month"],)).fetchone()
+            saved = safe_result(prior) if prior else None
+            if prior and prior["result"] and not saved:
+                return response(task=None)
+            extra["protected"] = {p["name"]:sorted({d for a,b,*_ in p["moves"] for d in (a,b)})
+                                  for p in (saved or {}).get("people",[]) if p["moves"]}
+        if (direct or cleanup or manual) and not preview:
+            selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
+            if not selection or not selection[0]:
+                abort(409)
+            extra["selected"] = json.loads(selection[0])
+            if direct:
+                review = db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
+                if not review_current(db, team["month"], review):
+                    db.execute("UPDATE team SET state='failed',info='總表已變動，請重新預覽'")
+                    return response(task=None)
+                items = json.loads(review["items"])
+                extra["review"] = [items[k] for k in extra["selected"]]
+                extra["digest"] = review["digest"]
+                if team["mode"]=="rest":
+                    source = storage() / "overtime" / "rest_sheet.txt"
+                    if source.is_file():
+                        extra["restSheet"] = source.read_text("utf-8-sig").strip()
+                        extra["restEdges"] = rest_edges(db,team["month"])
+                        extra["rule"] = annual_rule(db,team["month"])
+        lease = secrets.token_hex(24)
+        db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
+                   ("previewing" if preview else "writing", lease, now,
+                    "公務機正在預覽" if preview else "公務機正在核對刪除" if cleanup else "公務機正在逐人登打"))
+        return response(task=dict(action="preview" if preview else "confirm", lease=lease, **extra,
+                                  **{k:team[k] for k in ("job","month","leader","mode")}))
+    if channel=="desk":
+        return response(task=None)
+    row = db.execute("SELECT * FROM months WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
+    if independent and row:
+        queued = json.loads(row["command"])
+        if queued["action"]=="query" and queued.get("leader") not in names:
+            row = None
+    if not row and independent and data.get("personDuty") is True:
+        row = claim_readback(db,storage()/"overtime"/"maintenance",now,names,runner["version"])
+    if not row and data.get("completedList") is True:
+        row = claim_person_checks(db, now)
+    if not row and data.get("daily") is True and not db.execute(
+            "SELECT 1 FROM months WHERE state='queued'").fetchone():
+        row = schedule_query(db, now, names)
+    if not row:
+        return response(task=None)
+    if json.loads(row["command"])["action"]=="duty" and (
+            channel not in ("query","independent") or data.get("personDuty") is not True):
+        return response(task=None)
+    if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
+        return response(task=None)
+    if json.loads(row["command"])["action"] == "query":
+        db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
+                   "DO UPDATE SET started=excluded.started", (row["month"], now))
+    lease = secrets.token_hex(24)
+    db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
+               (now,lease,row["month"]))
+    db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
+               (row["month"],row["job"],now,now,"claimed"))
+    command = json.loads(row["command"])
+    command.setdefault("rule", annual_rule(db, row["month"]))
+    if command["action"] in ("query","restSheet") and not command.get("teamDays"):
+        command["readCalendar"] = command["action"]=="query"
+        source = storage() / "overtime" / "rest_sheet.txt"
+        if source.is_file():
+            key = source.read_text("utf-8-sig").strip()
+            if re.fullmatch(r"[\w-]{20,128}",key):
+                command["restSheet"] = key
+                command["restEdges"] = rest_edges(db,row["month"])
+    return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
+                              previous=safe_result(row)))

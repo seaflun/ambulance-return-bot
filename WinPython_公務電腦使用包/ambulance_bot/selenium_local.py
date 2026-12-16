@@ -12,7 +12,7 @@ import urllib.request
 from urllib.parse import parse_qs, urlsplit
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 
@@ -60,6 +60,59 @@ from .profile_paths import cleanup_runtime_profiles_for_startup_failure, cleanup
 from .task_cancellation import TaskCancellationError
 from .update_safety import ManualUpdateRequiredError, manual_update_reason
 from .vehicle_reconciliation import VehicleCandidateLookupError
+# Keep existing callers on this entry point while the feature modules own the implementation.
+from .selenium_cases import (
+    _extract_selected_case_form,
+    _case_query_start_at,
+    _set_case_query_date_range,
+    _roc_date,
+    _extract_emergency_cases,
+    _case_lookup_total_pages,
+    _click_next_page_if_present,
+)
+from .selenium_disinfection import (
+    _set_disinfection_query_date,
+    _click_disinfection_query,
+    _wait_for_disinfection_query_fields,
+    _wait_for_disinfection_query_completed,
+    _wait_for_disinfection_detail_ready,
+    _disinfection_case_at,
+    _disinfection_query_date,
+    _open_disinfection_detail_for_case,
+    _disinfection_detail_rows,
+    _open_disinfection_detail_row,
+    _select_disinfection_detail_row,
+    _disinfection_text_matches_case_at,
+    _disinfection_text_matches_vehicle,
+    _disinfection_vehicle_candidates,
+    _disinfection_item_ids,
+    _set_disinfection_item_statuses,
+)
+from .selenium_forms import (
+    _PPE_OPTION_NAME_FIELDS,
+    _PPE_OPTION_ID_FIELDS,
+    _normalize_ppe_option_name,
+    _ppe_option_records_from_script,
+    _ppe_option_name,
+    _ppe_option_id,
+    _ppe_option_value,
+    _ppe_option_names,
+    normalize_hhmm_local,
+)
+from .selenium_fuel import (
+    _fuel_query_period,
+    ensure_fuel_query_period,
+    _fuel_query_results_refreshed,
+    _fuel_card_labels,
+    _click_fuel_card_register,
+    _click_fuel_add_row,
+    _wait_for_fuel_driver_value,
+    _normalize_fuel_decimal,
+    _normalize_fuel_date,
+    _fuel_grid_matching_row_indices,
+    _fill_fuel_grid_record,
+    _assert_fuel_grid_record_present,
+)
 from .window_layout import apply_tile, worker_browser_in_background
 
 
@@ -92,8 +145,6 @@ _GENERATED_SELENIUM_PROFILE_PREFIXES = (
     "acs_login_test_",
 )
 _CHROME_PROFILE_LOCK_NAMES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
-_PPE_OPTION_NAME_FIELDS = ("Text", "Name", "DriverName", "UserName", "EmpName")
-_PPE_OPTION_ID_FIELDS = ("Value", "Id", "UserId", "EmpId", "Code", "Driver")
 WAITING_CONFIRMATION_MARKER = "waiting_confirmation:"
 
 
@@ -107,69 +158,6 @@ class _ExistingMileageDetail(str):
 def _report_progress(progress: Callable[[str], None] | None, stage: str) -> None:
     if progress is not None:
         progress(stage)
-
-
-def _normalize_ppe_option_name(value: object) -> str:
-    return " ".join(str(value or "").split())
-
-
-def _ppe_option_records_from_script(script_text: str) -> list[dict[str, object]]:
-    records: list[dict[str, object]] = []
-    for match in re.finditer(r"\{[^{}]*\}", str(script_text or "")):
-        fragment = match.group(0)
-        if not any(f'"{field}"' in fragment for field in _PPE_OPTION_NAME_FIELDS):
-            continue
-        if not any(f'"{field}"' in fragment for field in _PPE_OPTION_ID_FIELDS):
-            continue
-        try:
-            record = json.loads(fragment)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict):
-            records.append(record)
-    return records
-
-
-def _ppe_option_name(record: dict[str, object]) -> str:
-    for field in _PPE_OPTION_NAME_FIELDS:
-        value = _normalize_ppe_option_name(record.get(field))
-        if value:
-            return value
-    return ""
-
-
-def _ppe_option_id(record: dict[str, object]) -> str:
-    for field in _PPE_OPTION_ID_FIELDS:
-        value = str(record.get(field) or "").strip()
-        if value and value != "0":
-            return value
-    return ""
-
-
-def _ppe_option_value(options: object, requested_name: str) -> str:
-    expected = _normalize_ppe_option_name(requested_name)
-    if not expected or not isinstance(options, list):
-        return ""
-    for item in options:
-        if not isinstance(item, dict) or _ppe_option_name(item) != expected:
-            continue
-        return _ppe_option_id(item)
-    return ""
-
-
-def _ppe_option_names(options: object, limit: int = 8) -> list[str]:
-    names: list[str] = []
-    if not isinstance(options, list) or limit <= 0:
-        return names
-    for item in options:
-        if not isinstance(item, dict):
-            continue
-        name = _ppe_option_name(item)
-        if name and name not in names:
-            names.append(name)
-        if len(names) >= limit:
-            break
-    return names
 
 
 @dataclass(frozen=True, slots=True)
@@ -3004,448 +2992,12 @@ def _load_fuel_detail_records(
         raise WebDriverException(f"加油明細查詢失敗或資料不完整；已停止後續操作。{message}")
 
 
-def _fuel_query_period(driver: webdriver.Chrome) -> str:
-    try:
-        return str(
-            driver.execute_script(
-                "return document.getElementById('FuelUseYM') ? document.getElementById('FuelUseYM').value : '';"
-            )
-            or ""
-        ).strip()
-    except WebDriverException:
-        return ""
-
-
 def _ensure_fuel_query_period(driver: webdriver.Chrome, target_period: str) -> str:
-    query_result = dict(
-        driver.execute_script(
-            """
-            const targetPeriod = arguments[0];
-            const compactTarget = targetPeriod.replace('/', '');
-            const el = document.getElementById('FuelUseYM');
-            const refreshStateKey = '__sinpoFuelQueryState';
-            const refreshStorageKey = '__sinpoFuelQueryPending';
-            const normalizePeriod = value => String(value ?? '').replace(/\\D/g, '');
-            const queryState = {
-              targetPeriod,
-              refreshed: false,
-              requestStarted: false,
-              requestCompleted: false,
-              responseSuccess: false,
-              dataReady: false,
-              dataPeriods: []
-            };
-            const markRefreshed = () => { queryState.refreshed = true; };
-            const bindOnce = (source, eventName) => {
-              if (!source) return;
-              try {
-                if (typeof source.one === 'function') {
-                  source.one(eventName, markRefreshed);
-                  return;
-                }
-                if (typeof source.bind !== 'function') return;
-                const listener = () => {
-                  markRefreshed();
-                  try { source.unbind(eventName, listener); } catch (_) {}
-                };
-                source.bind(eventName, listener);
-              } catch (_) {}
-            };
-            if (!el) return {changed: false, clicked: false, value: ''};
-            window[refreshStateKey] = queryState;
-            try {
-              sessionStorage.setItem(refreshStorageKey, JSON.stringify({targetPeriod, issuedAt: Date.now()}));
-            } catch (_) {}
-            const grid = window.jQuery ? window.jQuery('#grid').data('kendoGrid') : null;
-            bindOnce(grid, 'dataBound');
-            bindOnce(grid?.dataSource, 'change');
-            let changed = false;
-            if (window.jQuery) {
-              try {
-                const field = window.jQuery(el);
-                for (const widgetName of ['kendoDatePicker', 'kendoDateInput', 'kendoMaskedTextBox']) {
-                  const widget = field.data(widgetName);
-                  if (!widget || typeof widget.value !== 'function') continue;
-                  widget.value(new Date(Number(targetPeriod.slice(0, 4)), Number(targetPeriod.slice(5, 7)) - 1, 1));
-                  changed = true;
-                  break;
-                }
-              } catch (_) {}
-            }
-            if (!changed) el.value = targetPeriod;
-            const value = String(el.value || '').trim();
-            if (value !== targetPeriod && value.replace(/\\D/g, '') !== compactTarget) {
-              return {changed: false, clicked: false, value};
-            }
-            if (typeof window.queryFCNo !== 'function') {
-              return {changed, clicked: false, value};
-            }
-            const originalPostJsonData = window.PostJsonData;
-            if (typeof originalPostJsonData === 'function') {
-              window.PostJsonData = function (...args) {
-                const url = String(args[0] || '');
-                const payload = args[1] || {};
-                const callback = args[2];
-                const requestPeriod = normalizePeriod(payload?.period);
-                if (
-                  !url.includes('/FUC04100/QueryFCUseInfo')
-                  || requestPeriod !== compactTarget
-                  || typeof callback !== 'function'
-                ) {
-                  return originalPostJsonData.apply(this, args);
-                }
-                queryState.requestStarted = true;
-                const nextArgs = Array.from(args);
-                nextArgs[2] = function (...callbackArgs) {
-                  const data = callbackArgs[0] || {};
-                  const rows = Array.isArray(data.Data) ? data.Data : null;
-                  const periods = rows
-                    ? rows.map(row => normalizePeriod(row?.Close_Period))
-                    : [];
-                  queryState.requestCompleted = true;
-                  queryState.responseSuccess = !!data.Success;
-                  queryState.dataPeriods = periods;
-                  try {
-                    const callbackResult = callback.apply(this, callbackArgs);
-                    queryState.dataReady = queryState.responseSuccess
-                      && rows !== null
-                      && (
-                        rows.length === 0
-                        || (
-                          periods.length === rows.length
-                          && periods.every(period => period === compactTarget)
-                        )
-                      );
-                    queryState.refreshed = queryState.dataReady;
-                    return callbackResult;
-                  } finally {
-                    window.PostJsonData = originalPostJsonData;
-                  }
-                };
-                return originalPostJsonData.apply(this, nextArgs);
-              };
-            }
-            window.queryFCNo();
-            return {changed, clicked: true, value};
-            """,
-            target_period,
-        )
-        or {}
+    return ensure_fuel_query_period(
+        driver, target_period,
+        read_period=_fuel_query_period,
+        results_refreshed=_fuel_query_results_refreshed,
     )
-    if not query_result.get("clicked"):
-        raise WebDriverException(f"fuel query control not found: period={target_period}")
-    deadline = time.monotonic() + 8
-    latest_period = _fuel_query_period(driver)
-    while time.monotonic() < deadline:
-        if latest_period == target_period and _fuel_query_results_refreshed(driver, target_period):
-            return latest_period
-        time.sleep(0.5)
-        latest_period = _fuel_query_period(driver)
-    if latest_period == target_period:
-        raise WebDriverException(f"fuel query results did not refresh: period={target_period}")
-    return latest_period
-
-
-def _fuel_query_results_refreshed(driver: webdriver.Chrome, target_period: str) -> bool:
-    try:
-        result = dict(
-            driver.execute_script(
-                """
-                const targetPeriod = arguments[0];
-                const state = window.__sinpoFuelQueryState;
-                const stateRefreshed = !!state
-                  && state.targetPeriod === targetPeriod
-                  && !!state.refreshed
-                  && !!state.requestStarted
-                  && !!state.requestCompleted
-                  && !!state.responseSuccess
-                  && !!state.dataReady;
-                let pageReloaded = false;
-                try {
-                  const pending = JSON.parse(sessionStorage.getItem('__sinpoFuelQueryPending') || 'null');
-                  pageReloaded = !!pending && pending.targetPeriod === targetPeriod
-                    && Number(performance.timeOrigin || 0) >= Number(pending.issuedAt || Number.MAX_SAFE_INTEGER);
-                } catch (_) {}
-                return {
-                  refreshed: stateRefreshed || pageReloaded,
-                  dataReady: stateRefreshed || pageReloaded,
-                  dataPeriods: Array.isArray(state?.dataPeriods) ? state.dataPeriods : []
-                };
-                """,
-                target_period,
-            )
-            or {}
-        )
-        return bool(result.get("refreshed")) and bool(result.get("dataReady"))
-    except WebDriverException:
-        return False
-
-
-def _fuel_card_labels(request: AmbulanceReturnRequest, artifacts_dir: Path | None = None) -> list[str]:
-    plate = str(request.mileage_system_name or "").strip()
-    if not plate:
-        plate = str(vehicle_ppe_names(artifacts_dir).get(request.vehicle, "")).strip()
-    return [plate] if plate else []
-
-
-def _click_fuel_card_register(driver: webdriver.Chrome, vehicle_labels: str | list[str] | tuple[str, ...]) -> None:
-    labels = [vehicle_labels] if isinstance(vehicle_labels, str) else list(vehicle_labels)
-    labels = [str(label or "").strip() for label in labels if str(label or "").strip()]
-    result: dict[str, object] = {}
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        result = dict(
-            driver.execute_script(
-                """
-                const vehicles = arguments[0];
-                const rows = Array.from(document.querySelectorAll('tr,[role="row"]'));
-                for (const row of rows) {
-                  const rowText = String(row.innerText || '').replace(/\\s+/g, ' ');
-                  if (!vehicles.some(vehicle => rowText.includes(vehicle))) continue;
-                  const controls = Array.from(row.querySelectorAll('button,a,input[type=button],input[type=submit]'));
-                  const availableControls = controls.filter(el => {
-                    const text = [el.innerText, el.value, el.textContent, el.title, el.id, el.name].map(x => String(x || '')).join(' ');
-                    return !text.includes('送出審核') && !text.includes('儲存');
-                  });
-                  const target = availableControls.find(el => {
-                    const text = [el.innerText, el.value, el.textContent, el.title, el.id, el.name].map(x => String(x || '')).join(' ');
-                    return text.includes('登錄');
-                  }) || (availableControls.length === 1 ? availableControls[0] : null);
-                  if (target) {
-                    target.scrollIntoView({block: 'center', inline: 'center'});
-                    target.click();
-                    return {clicked: true, rowMatched: true, rowCount: rows.length};
-                  }
-                  return {clicked: false, rowMatched: true, rowCount: rows.length};
-                }
-                return {clicked: false, rowMatched: false, rowCount: rows.length};
-                """,
-                labels,
-            )
-            or {}
-        )
-        if result.get("clicked"):
-            return
-        time.sleep(0.5)
-    label_text = " / ".join(labels)
-    if result.get("rowMatched"):
-        raise WebDriverException(f"fuel register button not found: {label_text}")
-    raise WebDriverException(f"fuel card not found: {label_text}; rows={result.get('rowCount', 0)}")
-
-
-def _click_fuel_add_row(driver: webdriver.Chrome) -> None:
-    clicked = bool(
-        driver.execute_script(
-            """
-            const controls = Array.from(document.querySelectorAll('button,a,input[type=button],input[type=submit]'));
-            const target = controls.find(el => {
-              if (!el || el.disabled) return false;
-              const text = [el.innerText, el.value, el.textContent, el.title, el.id, el.name].map(x => String(x || '')).join(' ');
-              return text.includes('新增') && !text.includes('送出審核');
-            });
-            if (!target) return false;
-            target.scrollIntoView({block: 'center', inline: 'center'});
-            target.click();
-            return true;
-            """
-        )
-    )
-    if not clicked:
-        raise WebDriverException("missing fuel add button")
-    time.sleep(1)
-
-
-def _wait_for_fuel_driver_value(
-    driver: webdriver.Chrome,
-    driver_name: str,
-    timeout: float = 12,
-) -> str:
-    deadline = time.monotonic() + max(float(timeout), 0)
-    candidate_names: list[str] = []
-    while True:
-        script_text = str(
-            driver.execute_script(
-                "return Array.from(document.scripts).map(script => String(script.textContent || '')).join('\\n');"
-            )
-            or ""
-        )
-        options = _ppe_option_records_from_script(script_text)
-        value = _ppe_option_value(options, driver_name)
-        if value:
-            return value
-        candidate_names = _ppe_option_names(options)
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.25)
-    candidates = ",".join(candidate_names) or "none"
-    raise WebDriverException(f"missing fuel driver: requested={driver_name}; candidates={candidates}")
-
-
-def _normalize_fuel_decimal(value: object) -> str:
-    text = str(value or "").strip().replace(",", "")
-    try:
-        normalized = Decimal(text).normalize()
-    except (InvalidOperation, ValueError):
-        return text
-    return format(normalized, "f")
-
-
-def _normalize_fuel_date(value: object) -> str:
-    digits = re.sub(r"\D", "", str(value or ""))
-    return digits[:8]
-
-
-def _fuel_grid_matching_row_indices(
-    driver: webdriver.Chrome,
-    request: AmbulanceReturnRequest,
-) -> list[int]:
-    rows = driver.execute_script(
-        """
-        const grid = window.jQuery ? jQuery('#grid').data('kendoGrid') : null;
-        if (!grid) return [];
-        const dateText = value => {
-          if (value instanceof Date && !Number.isNaN(value.getTime())) {
-            const pad = number => String(number).padStart(2, '0');
-            return `${value.getFullYear()}${pad(value.getMonth() + 1)}${pad(value.getDate())}`;
-          }
-          return String(value || '');
-        };
-        return Array.from(grid.dataSource.data()).map((row, rowIndex) => ({
-          row_index: rowIndex,
-          date: dateText(row.FuelDate),
-          time: String(row.FuelTime || ''),
-          driver: String(row.DriverName || ''),
-          product: String(row.FuelTypeName || ''),
-          quantity: String(row.FuelQty ?? ''),
-          unit_price: String(row.FuelPrice ?? '')
-        }));
-        """
-    )
-    if not isinstance(rows, list):
-        raise WebDriverException("fuel grid rows unavailable")
-    fuel = request.fuel_record
-    expected = {
-        "date": _normalize_fuel_date(fuel.date),
-        "time": normalize_hhmm_local(fuel.time),
-        "driver": " ".join(str(fuel.driver or request.driver or "").split()),
-        "product": " ".join(str(fuel.product or "").split()),
-        "quantity": _normalize_fuel_decimal(fuel.quantity),
-        "unit_price": _normalize_fuel_decimal(fuel.unit_price),
-    }
-    matches: list[int] = []
-    for fallback_index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
-        actual = {
-            "date": _normalize_fuel_date(row.get("date")),
-            "time": normalize_hhmm_local(str(row.get("time") or "")),
-            "driver": " ".join(str(row.get("driver") or "").split()),
-            "product": " ".join(str(row.get("product") or "").split()),
-            "quantity": _normalize_fuel_decimal(row.get("quantity")),
-            "unit_price": _normalize_fuel_decimal(row.get("unit_price")),
-        }
-        if actual != expected:
-            continue
-        try:
-            row_index = int(row.get("row_index", fallback_index))
-        except (TypeError, ValueError):
-            row_index = fallback_index
-        matches.append(row_index)
-    return matches
-
-
-def _fill_fuel_grid_record(
-    driver: webdriver.Chrome,
-    request: AmbulanceReturnRequest,
-    *,
-    row_index: int | None = None,
-) -> None:
-    fuel = request.fuel_record
-    driver_name = fuel.driver or request.driver
-    driver_value = _wait_for_fuel_driver_value(driver, driver_name)
-    result = driver.execute_script(
-        """
-        const fuel = arguments[0];
-        const driverValue = arguments[1];
-        const requestedRowIndex = arguments[2];
-        const grid = window.jQuery ? jQuery('#grid').data('kendoGrid') : null;
-        if (!grid) return {ok: false, reason: 'missing grid'};
-        const rows = Array.from(grid.dataSource.data());
-        let item = Number.isInteger(requestedRowIndex)
-          ? rows[requestedRowIndex]
-          : rows.find(row => Number(row.FCUseID || 0) === 0);
-        if (Number.isInteger(requestedRowIndex) && !item) {
-          return {ok: false, reason: 'missing requested row'};
-        }
-        if (!item) {
-          grid.addRow();
-          item = Array.from(grid.dataSource.data()).find(row => Number(row.FCUseID || 0) === 0);
-        }
-        if (!item) return {ok: false, reason: 'missing new row'};
-        const scripts = Array.from(document.scripts).map(s => String(s.textContent || '')).join('\\n');
-        const escapeRegex = value => String(value).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
-        function lookupValue(text, fieldName) {
-          const direct = new RegExp('"Value"\\\\s*:\\\\s*"([^"]+)"\\\\s*,\\\\s*"Text"\\\\s*:\\\\s*"' + escapeRegex(text) + '"').exec(scripts);
-          if (direct) return direct[1];
-          const rows = Array.from(grid.dataSource.data());
-          const matched = rows.find(row => String(row[fieldName + 'Name'] || '') === text);
-          return matched ? matched[fieldName] : null;
-        }
-        const fuelTypeValue = lookupValue(fuel.product, 'FuelType') || 535;
-        const date = `${fuel.date.slice(0, 4)}-${fuel.date.slice(4, 6)}-${fuel.date.slice(6, 8)}T${fuel.time.slice(0, 2)}:${fuel.time.slice(2, 4)}:00`;
-        const qty = Number(fuel.quantity);
-        const price = Number(fuel.unit_price);
-        item.set('FuelDate', date);
-        item.set('FuelTime', fuel.time);
-        item.set('DriverName', fuel.driver);
-        item.set('Driver', Number(driverValue));
-        item.set('FuelTypeName', fuel.product);
-        item.set('FuelType', Number(fuelTypeValue));
-        item.set('FuelQty', qty);
-        item.set('FuelPrice', price);
-        item.set('FuelAmount', Math.round(qty * price));
-        item.set('MUserName', fuel.driver);
-        item.set('CreateBy', fuel.driver);
-        grid.refresh();
-        return {ok: true};
-        """,
-        {
-            "date": fuel.date,
-            "time": fuel.time,
-            "driver": fuel.driver or request.driver,
-            "product": fuel.product,
-            "quantity": fuel.quantity,
-            "unit_price": fuel.unit_price,
-        },
-        driver_value,
-        row_index,
-    )
-    if not isinstance(result, dict) or not result.get("ok"):
-        raise WebDriverException(f"fuel grid fill failed: {result}")
-
-
-def _assert_fuel_grid_record_present(driver: webdriver.Chrome, request: AmbulanceReturnRequest) -> None:
-    fuel = request.fuel_record
-    present = bool(
-        driver.execute_script(
-            """
-            const fuel = arguments[0];
-            const text = document.body ? document.body.innerText : '';
-            return text.includes(fuel.date) && text.includes(fuel.time) && text.includes(fuel.driver)
-              && text.includes(fuel.product) && text.includes(String(fuel.quantity)) && text.includes(String(fuel.unit_price));
-            """,
-            {
-                "date": fuel.date,
-                "time": fuel.time,
-                "driver": fuel.driver or request.driver,
-                "product": fuel.product,
-                "quantity": fuel.quantity,
-                "unit_price": fuel.unit_price,
-            },
-        )
-    )
-    if not present:
-        raise WebDriverException("fuel grid values not visible after fill")
 
 
 def _save_fuel_record_form(
@@ -4203,255 +3755,10 @@ def _ems_ap_url(ap_name: str) -> str:
         f"&pushButton=load&nextAPname={ap_name}&_txtFirstEntry=TRUE"
     )
 
-def _set_disinfection_query_date(driver: webdriver.Chrome, date_text: str) -> None:
-    from_value = f"{date_text} 00:00:00"
-    to_value = f"{date_text} 23:59:59"
-    changed = driver.execute_script(
-        """
-        const fromValue = arguments[0];
-        const toValue = arguments[1];
-        function setDate(id, value) {
-          const el = document.getElementById(id);
-          if (!el) return false;
-          el.value = value;
-          el.setAttribute('realvalue', value);
-          if ('realValue' in el) el.realValue = value;
-          return true;
-        }
-        return [
-          setDate('_txtFromDate', fromValue),
-          setDate('_txtToDate', toValue)
-        ];
-        """,
-        from_value,
-        to_value,
-    )
-    if not all(bool(item) for item in changed):
-        raise WebDriverException("missing disinfection date fields _txtFromDate/_txtToDate")
-
-
-def _click_disinfection_query(driver: webdriver.Chrome) -> bool:
-    return bool(
-        driver.execute_script(
-            """
-            const target = document.getElementById('_btnQuery') ||
-              Array.from(document.querySelectorAll('input[type=button], input[type=submit], button'))
-                .find(el => String(el.value || el.innerText || el.textContent || '').includes('查詢'));
-            if (!target) return false;
-            target.click();
-            return true;
-            """
-        )
-    )
-
-
-def _wait_for_disinfection_query_fields(driver: webdriver.Chrome, timeout: float = 4) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if driver.execute_script("return !!document.getElementById('_txtFromDate') && !!document.getElementById('_txtToDate');"):
-            return
-        time.sleep(0.2)
-    raise TimeoutException("disinfection query fields did not appear")
-
-
-def _wait_for_disinfection_query_completed(driver: webdriver.Chrome, timeout: float = 3) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        text = driver.execute_script("return document.body ? document.body.innerText : '';") or ""
-        if "查無資料" in str(text):
-            raise WebDriverException("missing disinfection detail: query returned no data")
-        if "查詢完成" in str(text):
-            return
-        time.sleep(0.2)
-    raise TimeoutException("disinfection query did not complete")
-
-
-def _wait_for_disinfection_detail_ready(driver: webdriver.Chrome, timeout: float = 3) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        ready = driver.execute_script(
-            """
-            return Array.from(document.querySelectorAll('select, input, button'))
-              .some(el => /已選取區|消毒|儲存|存檔/.test(String(el.value || el.innerText || el.textContent || el.name || el.id || '')));
-            """
-        )
-        if ready:
-            return
-        time.sleep(0.2)
-    raise TimeoutException("disinfection detail controls did not become ready")
-
-
 def _save_disinfection_progress_artifacts(driver: webdriver.Chrome, output_dir: Path, task_id: str, site_key: str) -> None:
     enabled = os.getenv("SAVE_DISINFECTION_PROGRESS_ARTIFACTS", "").strip().lower() in {"1", "true", "yes", "on"}
     if enabled:
         _save_artifacts(driver, output_dir, task_id, site_key)
-
-
-def _disinfection_case_at(request: AmbulanceReturnRequest) -> datetime | None:
-    """消毒紀錄使用案件受理時間；各梯次出動時間仍保留在 request.case_time。"""
-    case_id = str(request.case_id or "").strip()
-    if len(case_id) >= 14 and case_id.isdigit():
-        timestamp = f"{case_id[:8]}{case_id[14:20]}" if len(case_id) >= 20 else case_id[:14]
-        try:
-            return datetime.strptime(timestamp, "%Y%m%d%H%M%S")
-        except ValueError:
-            pass
-    return None
-
-
-def _disinfection_query_date(request: AmbulanceReturnRequest) -> str:
-    case_at = _disinfection_case_at(request) or request.service_case_date()
-    return case_at.strftime("%Y-%m-%d")
-
-
-def _open_disinfection_detail_for_case(
-    driver: webdriver.Chrome, case_time: str, vehicle: str = "", *,
-    case_at: datetime | None = None, dispatch_time: str = "",
-) -> bool:
-    rows = _disinfection_detail_rows(driver)
-    row_index = _select_disinfection_detail_row(
-        rows, case_time, vehicle, case_at=case_at, dispatch_time=dispatch_time,
-    )
-    if row_index is None:
-        return False
-    return _open_disinfection_detail_row(driver, row_index)
-
-
-def _disinfection_detail_rows(driver: webdriver.Chrome) -> list[dict[str, object]]:
-    rows = driver.execute_script(
-        """
-        return Array.from(document.querySelectorAll('tr')).map((tr, index) => ({
-          index,
-          text: tr.innerText || ''
-        }));
-        """
-    )
-    return [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
-
-
-def _open_disinfection_detail_row(driver: webdriver.Chrome, row_index: int) -> bool:
-    return bool(
-        driver.execute_script(
-                """
-                const rows = Array.from(document.querySelectorAll('tr'));
-                const row = rows[arguments[0]];
-                if (!row) return false;
-                const controls = Array.from(row.querySelectorAll('a, button, input[type=button], input[type=submit]'));
-                const detail = controls.find(el => {
-                  const text = [el.innerText, el.value, el.title, el.getAttribute('aria-label')].map(x => String(x || '')).join(' ');
-                  return text.includes('明細');
-                }) || controls[controls.length - 1];
-                if (!detail) return false;
-                detail.click();
-                return true;
-                """,
-                row_index,
-        )
-    )
-
-
-def _select_disinfection_detail_row(
-    rows: object, case_time: str, vehicle: str = "", *, case_at: datetime | None = None,
-    dispatch_time: str = "",
-) -> int | None:
-    if not isinstance(rows, list):
-        return None
-    digits = normalize_hhmm_local(case_time)
-    variants = [digits, f"{digits[:2]}:{digits[2:]}"] if len(digits) == 4 else []
-    matches: list[int] = []
-    near_matches: list[int] = []
-    dispatch_matches: list[int] = []
-    dispatch_at = None
-    dispatch_hhmm = normalize_hhmm_local(dispatch_time)
-    if case_at and vehicle and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", dispatch_hhmm):
-        dispatch_at = case_at.replace(hour=int(dispatch_hhmm[:2]), minute=int(dispatch_hhmm[2:]), second=0)
-    for fallback_index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
-        text = str(row.get("text") or "")
-        if not case_at and variants and not any(variant in text for variant in variants):
-            continue
-        if vehicle and not _disinfection_text_matches_vehicle(text, vehicle):
-            continue
-        try:
-            row_index = int(row.get("index"))
-        except (TypeError, ValueError):
-            row_index = fallback_index
-        if dispatch_at and _disinfection_text_matches_case_at(text, dispatch_at, match_minute=True):
-            dispatch_matches.append(row_index)
-        if case_at:
-            if not _disinfection_text_matches_case_at(text, case_at, match_seconds=False):
-                continue
-            near_matches.append(row_index)
-            if not _disinfection_text_matches_case_at(text, case_at):
-                continue
-        matches.append(row_index)
-    if matches:
-        return matches[0] if len(matches) == 1 else None
-    if near_matches:
-        return near_matches[0] if vehicle and len(near_matches) == 1 else None
-    return dispatch_matches[0] if len(dispatch_matches) == 1 else None
-
-
-def _disinfection_text_matches_case_at(
-    text: str, case_at: datetime, *, match_seconds: bool = True, match_minute: bool = False,
-) -> bool:
-    timestamps = re.findall(r"\d{4}[/-]\d{2}[/-]\d{2}\s+\d{2}:\d{2}:\d{2}", text)
-    for value in timestamps:
-        try:
-            actual = datetime.strptime(" ".join(value.replace("-", "/").split()), "%Y/%m/%d %H:%M:%S")
-        except ValueError:
-            continue
-        if match_minute:
-            if actual.replace(second=0) == case_at:
-                return True
-            continue
-        if actual == case_at or (not match_seconds and actual.date() == case_at.date()
-                                 and abs((actual - case_at).total_seconds()) < 60):
-            return True
-    return False
-
-
-def _disinfection_text_matches_vehicle(text: str, vehicle: str) -> bool:
-    needle = re.sub(r"\s+", "", str(vehicle or ""))
-    if not needle:
-        return False
-    callsign = r"\s*".join(re.escape(char) for char in needle)
-    return bool(re.search(rf"(?<![0-9]){callsign}(?![0-9])", str(text or "")))
-
-
-def _disinfection_vehicle_candidates(
-    rows: object,
-    request: AmbulanceReturnRequest,
-) -> list[dict[str, str]]:
-    if not request.vehicle or not isinstance(rows, list):
-        return []
-    case_at = _disinfection_case_at(request)
-    digits = case_at.strftime("%H%M") if case_at else normalize_hhmm_local(request.case_time)
-    variants = [digits, f"{digits[:2]}:{digits[2:]}"] if len(digits) == 4 else []
-    candidates: list[dict[str, str]] = []
-    for fallback_index, row in enumerate(rows):
-        if not isinstance(row, dict):
-            continue
-        text = str(row.get("text") or "")
-        if case_at and not _disinfection_text_matches_case_at(text, case_at):
-            continue
-        if variants and not any(variant in text for variant in variants):
-            continue
-        for vehicle in vehicle_ppe_names():
-            if vehicle == request.vehicle or not _disinfection_text_matches_vehicle(text, vehicle):
-                continue
-            row_index = str(row.get("index") if row.get("index") is not None else fallback_index)
-            candidates.append(
-                {
-                    "vehicle": vehicle,
-                    "source": "緊急救護消毒",
-                    "record_id": f"{(case_at or request.service_case_date()):%Y%m%d}{digits}:{row_index}",
-                    "case_id": str(request.case_id or ""),
-                    "case_time": digits,
-                }
-            )
-    return candidates
 
 
 def _effective_disinfection_items(items: list[str]) -> list[str]:
@@ -4460,43 +3767,6 @@ def _effective_disinfection_items(items: list[str]) -> list[str]:
     if cleaned == legacy_default:
         return list(DEFAULT_DISINFECTION_ITEMS)
     return cleaned
-
-
-def _disinfection_item_ids(items: list[str]) -> list[int]:
-    item_ids = {
-        '\u6551\u8b77\u8eca\u9ad4': 1,
-        '\u64d4\u67b6\u5e8a': 2,
-        '\u64d4\u67b6\u5e8a\u588a': 3,
-        '\u5152\u7ae5\u64d4\u67b6\u56fa\u5b9a\u5668': 4,
-        '\u5b30\u5152\u64d4\u67b6\u56fa\u5b9a\u5668': 5,
-        '\u642c\u904b\u6905': 6,
-        '\u56fa\u5b9a\u5f0f\u6c27\u6c23\u7d44': 7,
-        '\u81ea\u52d5\u7d66\u6c27\u6a5f': 8,
-        '\u651c\u5e36\u5f0f\u6c27\u6c23\u7d44(\u542b\u5167\u5bb9\u7269)': 9,
-        '\u6025\u6551\u7bb1/\u6025\u6551\u5305': 10,
-        '\u651c\u5e36\u5f0f\u62bd\u5438\u5668': 11,
-        '\u9577\u80cc\u677f(\u542b\u982d\u90e8\u56fa\u5b9a\u5668)': 12,
-        '\u93df\u5f0f\u64d4\u67b6(\u542b\u982d\u90e8\u56fa\u5b9a\u5668)': 13,
-        '\u9aa8\u6298\u56fa\u5b9a\u677f': 14,
-        '\u62bd\u6c23\u5f0f\u8b77\u6728': 15,
-        '\u8ec0\u5e79\u56fa\u5b9a\u5668': 16,
-        '\u8840\u6c27\u6fc3\u5ea6\u5206\u6790\u5100': 17,
-        '\u9ad4\u6eab\u8a08': 18,
-        '\u8840\u58d3\u8a08': 19,
-        '\u8840\u7cd6\u6a5f': 20,
-        '\u5fc3\u81df\u96fb\u64ca\u53bb\u986b\u5668': 21,
-        '\u81ea\u52d5\u5fc3\u80ba\u5fa9\u7526\u6a5f': 22,
-        '\u6210\u4eba\u7526\u9192\u7403': 23,
-        '\u5152\u7ae5\u7526\u9192\u7403': 24,
-        '\u5b30\u5152\u7526\u9192\u7403': 25,
-        '\u6210\u4eba\u9838\u5708': 26,
-        '\u5152\u7ae5\u9838\u5708': 27,
-        '\u6bdb\u6bef/\u88ab\u5b50': 28,
-        '\u88ab\u55ae': 29,
-        '\u9ad8\u6551\u5305(\u542b\u5167\u5bb9\u7269)': 30,
-        '\u5927\u91cf\u50b7\u75c5\u60a3\u4e8b\u4ef6\u5668\u6750\u5305(\u542b\u5167\u5bb9\u7269)': 31,
-    }
-    return [item_ids[item] for item in items if item in item_ids]
 
 
 def _verify_saved_disinfection_record(
@@ -4536,34 +3806,6 @@ def _verify_saved_disinfection_record(
     )
     if saved is not True:
         raise WebDriverException("消毒回查品項與填寫內容不符。")
-
-
-def _set_disinfection_item_statuses(driver: webdriver.Chrome, items: list[str], status_text: str) -> int:
-    selected_ids = _disinfection_item_ids(items)
-    if not selected_ids:
-        return 0
-    return int(
-        driver.execute_script(
-            """
-            const selectedIds = arguments[0];
-            let updated = 0;
-            for (const id of selectedIds) {
-              const select = document.getElementById(`_selIVBALL_${id}`);
-              if (!select) continue;
-              select.value = '1';
-              select.dispatchEvent(new Event('input', {bubbles: true}));
-              select.dispatchEvent(new Event('change', {bubbles: true}));
-              updated++;
-            }
-            return updated;
-            """,
-            selected_ids,
-        )
-    )
-
-def normalize_hhmm_local(value: str) -> str:
-    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
-    return digits[:4] if len(digits) >= 4 else digits
 
 
 def _disinfection_save_document_origin(driver: webdriver.Chrome) -> float | None:
@@ -6004,38 +5246,6 @@ def _click_case_choose(driver: webdriver.Chrome, case_id: str) -> bool:
     return False
 
 
-def _extract_selected_case_form(driver: webdriver.Chrome) -> dict[str, object]:
-    script = """
-    function valueOf(id) {
-      const el = document.getElementById(id);
-      return el ? String(el.value || el.innerText || '').trim() : '';
-    }
-    function selectedText(id) {
-      const el = document.getElementById(id);
-      if (!el || typeof el.selectedIndex !== 'number' || el.selectedIndex < 0) return valueOf(id);
-      return String(el.options[el.selectedIndex].text || el.value || '').trim();
-    }
-    const rawPeople = valueOf('_areMan');
-    const rawHiddenPeople = valueOf('_hidManId');
-    const peopleSource = rawPeople || rawHiddenPeople;
-    const people = peopleSource.split(/[\\n,，、\\s]+/)
-      .map(x => x.trim())
-      .filter(x => x && !/^\\d+$/.test(x))
-      .filter(x => !/^[A-Z]\\d+/i.test(x) && !/^tyfd\\d+/i.test(x));
-    return {
-      case_date: valueOf('_txtDATE'),
-      case_time_h: selectedText('_selTIMEH'),
-      case_time_m: selectedText('_selTIMEM'),
-      description: valueOf('_areDescription'),
-      personnel_raw: rawPeople,
-      personnel_hidden_raw: rawHiddenPeople,
-      personnel: Array.from(new Set(people)),
-    };
-    """
-    result = driver.execute_script(script)
-    return dict(result or {})
-
-
 def _attach_case_form_details(
     driver: webdriver.Chrome,
     cases: list[dict[str, str]],
@@ -6129,143 +5339,6 @@ def _wait_for_case_query_page(
     return state
 
 
-def _case_query_start_at(request: AmbulanceReturnRequest) -> datetime | None:
-    case_id = "".join(ch for ch in str(request.case_id or "") if ch.isdigit())
-    if len(case_id) >= 14:
-        try:
-            case_at = datetime.strptime(case_id[:14], "%Y%m%d%H%M%S")
-            return case_at - timedelta(minutes=1)
-        except ValueError:
-            pass
-    case_hhmm = normalize_hhmm_local(request.case_time)
-    if len(case_hhmm) != 4:
-        return None
-    try:
-        case_at = request.service_case_date().replace(
-            hour=int(case_hhmm[:2]),
-            minute=int(case_hhmm[2:]),
-            second=0,
-            microsecond=0,
-        )
-    except (TypeError, ValueError):
-        return None
-    return case_at - timedelta(minutes=1)
-
-
-def _set_case_query_date_range(
-    driver: webdriver.Chrome,
-    lookup_range: str = "24h",
-    start_at: datetime | None = None,
-) -> None:
-    end_at = datetime.now()
-    if start_at is None:
-        start_at = end_at - timedelta(hours=24)
-    start_date = _roc_date(start_at)
-    end_date = _roc_date(end_at)
-    driver.execute_script(
-        """
-        const startDate = arguments[0];
-        const endDate = arguments[1];
-        const startHour = arguments[2];
-        const startMinute = arguments[3];
-        const endHour = arguments[4];
-        const endMinute = arguments[5];
-        const pairs = [
-          ['_txtSDATE', startDate],
-          ['_txtEDATE', endDate],
-          ['_selSTIMEH', startHour],
-          ['_selSTIMEM', startMinute],
-          ['_selETIMEH', endHour],
-          ['_selETIMEM', endMinute],
-        ];
-        for (const [id, value] of pairs) {
-          const el = document.getElementById(id);
-          if (!el) continue;
-          el.value = value;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        """,
-        start_date,
-        end_date,
-        f"{start_at.hour:02d}",
-        f"{start_at.minute:02d}",
-        f"{end_at.hour:02d}",
-        f"{end_at.minute:02d}",
-    )
-
-
-def _roc_date(value: datetime) -> str:
-    return f"{value.year - 1911:03d}{value.month:02d}{value.day:02d}"
-
-
-def _extract_emergency_cases(driver: webdriver.Chrome) -> list[dict[str, str]]:
-    script = """
-    function textOf(el) {
-      return (el && (el.innerText || el.value || el.textContent) || '').trim().replace(/\\s+/g, ' ');
-    }
-    function hhmm(value) {
-      const match = String(value || '').match(/(\\d{1,2}):(\\d{2})/);
-      if (!match) return '';
-      return match[1].padStart(2, '0') + match[2];
-    }
-    const cases = [];
-    const rows = Array.from(document.querySelectorAll('tr'));
-    for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-      const row = rows[rowIndex];
-      const cells = Array.from(row.querySelectorAll('td, th')).map(textOf).filter(Boolean);
-      const category = cells.find(cell => cell.includes('緊急救護') || cell.includes('火災') || cell.includes('災害搶救') || cell.startsWith('其他-')) || '';
-      const isSalvagedBody = category.includes('其他-打撈浮屍');
-      const isSupportedCase = Boolean(category);
-      if (!isSupportedCase) continue;
-      const caseId = cells[0] || '';
-      if (!/^\\d{17}$/.test(caseId)) continue;
-      const choose = Array.from(row.querySelectorAll('input, button, a')).find(el => {
-        const haystack = [el.value, el.innerText, el.title, el.id, el.name].map(x => String(x || '')).join(' ');
-        return haystack.includes('選擇');
-      });
-      const chooseDataMatch = String(choose ? (choose.getAttribute('onclick') || '') : '').match(/choose\\('([\\s\\S]*)'\\)/);
-      const chooseParts = chooseDataMatch ? chooseDataMatch[1].split('(^w^)') : [];
-      const reason = isSalvagedBody ? '溺水' : (category.includes('-') ? category.split('-').slice(1).join('-').trim() : (category.includes('火災') ? '火災' : ''));
-      const personnelRaw = chooseParts[34] || '';
-      cases.push({
-        row_index: String(rowIndex),
-        case_id: caseId,
-        report_time: cells[1] || '',
-        return_time: cells[2] || '',
-        case_time_hhmm: hhmm(cells[1] || ''),
-        return_time_hhmm: hhmm(cells[2] || ''),
-        category,
-        reason,
-        address: chooseParts[8] || cells[4] || '',
-        choose_id: choose ? (choose.id || '') : '',
-        choose_name: choose ? (choose.name || '') : '',
-        case_date: chooseParts[1] || '',
-        case_time_h: chooseParts[2] || '',
-        case_time_m: chooseParts[3] || '',
-        summary_type: category.includes('災害搶救') ? '災害搶救' : (category.includes('火災') ? '火災' : (category.includes('緊急救護') ? '救護' : (category.startsWith('其他-') ? '災害搶救' : ''))),
-        description: chooseParts.length ? ['119案件', chooseParts[5] || '', `返隊時間:${chooseParts[35] || ''}`, `地點:${chooseParts[8] || ''}`].join('\\n') : '',
-        personnel_raw: personnelRaw,
-        personnel_hidden_raw: chooseParts[33] || '',
-        personnel: personnelRaw ? Array.from(new Set(personnelRaw.split(/[\\n,，、\\s]+/).map(x => x.trim()).filter(Boolean))) : [],
-      });
-    }
-    return cases;
-    """
-    cases = driver.execute_script(script)
-    if not isinstance(cases, list):
-        return []
-    normalized = []
-    for item in cases:
-        row = {}
-        for key, value in dict(item).items():
-            if isinstance(value, list):
-                row[str(key)] = [str(part or "") for part in value]
-            else:
-                row[str(key)] = str(value or "")
-        normalized.append(row)
-    return normalized
-
-
 def _extract_all_emergency_cases(driver: webdriver.Chrome) -> list[dict[str, str]]:
     seen: set[str] = set()
     results: list[dict[str, str]] = []
@@ -6288,59 +5361,6 @@ def _extract_all_emergency_cases(driver: webdriver.Chrome) -> list[dict[str, str
             raise WebDriverException(f"案件清單無法前往第 {page_number + 1} 頁，尚未完成全部查詢。")
         current = _wait_for_case_query_page(driver, expected_page=page_number + 1, previous_query=previous_query)
     return results
-
-
-def _case_lookup_total_pages(driver: webdriver.Chrome) -> int:
-    script = """
-    const pageText = document.querySelector('.page')?.innerText || document.body?.innerText || '';
-    const match = pageText.match(/共\\s*([0-9][0-9,]*)\\s*筆/);
-    if (!match) return 1;
-    const total = Number(match[1].replace(/,/g, ''));
-    return Number.isFinite(total) ? Math.max(1, Math.ceil(total / 10)) : 1;
-    """
-    try:
-        return max(1, int(driver.execute_script(script)))
-    except (TypeError, ValueError, WebDriverException):
-        return 1
-
-
-def _click_next_page_if_present(driver: webdriver.Chrome) -> bool:
-    script = """
-    const pageText = document.querySelector('.page')?.innerText || document.body?.innerText || '';
-    const totalMatch = pageText.match(/共\\s*([0-9][0-9,]*)\\s*筆/);
-    const total = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : NaN;
-    const totalPages = Number.isFinite(total) ? Math.max(1, Math.ceil(total / 10)) : 1;
-    const pageSelect = document.querySelector('select[name="pageSelect"]');
-    const pageField = document.getElementById('selectedPage');
-    const selectedPage = Number.parseInt(pageSelect?.value || '', 10);
-    const hiddenPage = Number.parseInt(pageField?.value || '', 10);
-    const currentPage = Number.isFinite(selectedPage) && selectedPage >= 1
-      ? selectedPage
-      : (Number.isFinite(hiddenPage) && hiddenPage >= 1 ? hiddenPage : 1);
-    const nextPage = currentPage + 1;
-    if (nextPage > totalPages) return false;
-    const controls = Array.from(document.querySelectorAll('input, button, a, label, [onclick]'));
-    const target = controls.find(el => {
-      const text = [el.value, el.innerText, el.title].map(x => String(x || '')).join(' ');
-      const handler = [el.getAttribute('onclick'), el.getAttribute('href')].map(x => String(x || '')).join(' ');
-      const pageMatch = handler.match(/pageSelect_1\\s*\\(\\s*['"]?(\\d+)/i);
-      const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true' || /\\bdisabled\\b/i.test(String(el.className || ''));
-      return !disabled && text.includes('下一頁') && pageMatch && Number(pageMatch[1]) === nextPage;
-    });
-    if (target) {
-      target.click();
-      return true;
-    }
-    const option = pageSelect && Array.from(pageSelect.options).find(item => Number(item.value) === nextPage);
-    if (!option) return false;
-    pageSelect.value = String(nextPage);
-    pageSelect.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-    """
-    try:
-        return bool(driver.execute_script(script))
-    except WebDriverException:
-        return False
 
 
 def _detail_with_failure_evidence(

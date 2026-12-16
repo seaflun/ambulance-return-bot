@@ -1,0 +1,371 @@
+"""Reconcile duty, travel, signed hours and leave across fire-service days."""
+
+from datetime import datetime, timedelta
+import hashlib
+import json
+import re
+
+from flask import abort
+
+from .overtime_rules import staff_key
+
+
+def notice_span(value):
+    if not isinstance(value,str) or not re.fullmatch(r"\d\d-\d\d",value):
+        return None
+    start,end=map(int,value.split("-"))
+    return (start,end) if 0<=start<end<=24 else None
+
+
+def missed_rest(person, day):
+    details = person.get("details") or {}
+    if not isinstance(details, dict):
+        return False
+    rows = details.get(str(day), [])
+    if not isinstance(rows, list) or any(not isinstance(r, list) or len(r)<3 for r in rows):
+        return False
+    gaps = person.get("gaps")
+    shortage = isinstance(gaps,dict) and gaps.get(str(day),0)
+    if shortage and re.fullmatch(r"休[23]",person["top"][day-1].strip()):
+        return True
+    rests = [r for r in rows if r[0]=="休息"]
+    if not rests:
+        return bool(re.fullmatch(r"\s*休\s*1\s*", str(person["top"][day-1]))
+                    or re.search(r"休\s*0(?!\d)", str(person["top"][day-1])))
+    total = 0
+    for _, period, hours, *_ in rests:
+        m = re.fullmatch(r"(\d{1,2})(?::00)?[–-](\d{1,2})(?::00)?", str(period))
+        if not m or not re.fullmatch(r"[01](?:\.0+)?", str(hours).strip()):
+            return False
+        start, end = map(int, m.groups())
+        duration = int(float(hours))
+        if start>23 or end>24 or (start+duration)%24!=end%24:
+            return False
+        total += duration
+    return total<=1
+
+
+def day_reasons(db, month, result, edit=None, *, public=False):
+    table = "public_reasons" if public else "rest_reasons"
+
+    def eligible(person, day):
+        if public:
+            return 1<=day<=len(person["top"]) and person["top"][day-1].strip()=="連公"
+        return missed_rest(person,day)
+
+    people = result["people"] if result else []
+    keys = [staff_key(p) for p in people]
+    unique = {key:i for i,key in enumerate(keys) if key and keys.count(key)==1}
+    reasons = {}
+    for name, number, day, reason in db.execute(
+            f"SELECT name,number,day,reason FROM {table} WHERE month=? AND reason!=''", (month,)):
+        i = unique.get((name,number))
+        if i is not None and eligible(people[i], day):
+            reasons.setdefault(str(i), {})[str(day)] = reason
+    if edit is None:
+        return reasons
+    i, day, reason = (edit.get(k) for k in ("index","day","reason"))
+    if (type(i)!=int or not 0<=i<len(people) or keys[i] not in unique
+            or type(day)!=int or not 1<=day<=len(people[i]["top"]) or not eligible(people[i],day)
+            or not isinstance(reason,str) or len(reason)>(64 if public else 40) or (reason and not reason.isprintable())):
+        abort(400)
+    if reasons.get(str(i),{}).get(str(day),"") != edit.get("previous"):
+        abort(409)
+    if not public and any(move[0]==day for move in people[i]["moves"]):
+        # Keep the existing transfer date and its reason in sync, including exports.
+        if not reason.strip():
+            abort(409)
+        for move in people[i]["moves"]:
+            if move[0]==day:
+                move[3] = reason.strip()
+        db.execute("UPDATE months SET result=? WHERE month=?", (json.dumps(result,ensure_ascii=False),month))
+    db.execute(f"INSERT OR REPLACE INTO {table} VALUES (?,?,?,?,?)",
+               (month,*keys[i],day,reason.strip()))
+
+
+def travel_duty_matches(upper,details,start,hours):
+    if upper.startswith(("○","⊙")):
+        if not re.fullmatch(r"[○⊙](?:停\d+)*",upper) or any(e[0] not in ("輪休","月輪休","停休") for e in details):
+            return False
+        return True
+    if not re.fullmatch(r"(?:休\d+)+",upper) or not details:
+        return False
+    durations=[]
+    occupied=set()
+    matched=False
+    for entry in details:
+        if len(entry)<3 or entry[0]!="休息" or not str(entry[2]).isdigit():
+            return False
+        duration=int(entry[2])
+        # Fire-day times before 08:00 belong to the following calendar date.
+        clock=str(entry[1]).replace("–","-").replace(":00","").replace("翌日 ","")
+        if not re.fullmatch(r"\d\d-\d\d",clock):
+            return False
+        a,b=map(int,clock.split("-"))
+        if a>23 or b>24 or not 0<duration<=24 or (a+duration)%24!=b%24:
+            return False
+        offset=a if a>=8 else a+24
+        slots=set(range(offset,offset+duration))
+        if offset+duration>32 or occupied.intersection(slots):
+            return False
+        occupied.update(slots)
+        durations.append(duration)
+        # A longer rest ending at the fire-day boundary can include the entire trip.
+        matched |= offset+duration==32 and 0<hours<=duration and (start+hours)%24==8
+    return matched and sorted(durations)==sorted(map(int,re.findall(r"休(\d+)",upper)))
+
+
+def travel_status(p, day, month):
+    key = str(day)
+    refs = p.get("notices",{}).get(key,[])
+    if len(refs)!=1 or refs[0].get("state")!="路程待確認" or not refs[0].get("source"):
+        return ""
+    ref = refs[0]
+    periods = p.get("public_leave",{}).get(key,[])
+    if len(periods)!=1 or day>=len(p["top"]):
+        return ""
+    match = re.fullmatch(r"(翌日 )?([01]\d|2[0-3])-(?:翌日 )?08",periods[0])
+    if not match:
+        return ""
+    start = int(match[2])
+    hours = (8-start)%24
+    if not hours or bool(match[1])!=(start<8) or re.sub(r"\s","",p["lower"][day-1])!="公"+str(hours):
+        return ""
+    upper = re.sub(r"\s","",p["top"][day-1])
+    details = p["details"].get(key,[])
+    if not travel_duty_matches(upper,details,start,hours):
+        return "mismatch"
+    following = p.get("notices",{}).get(str(day+1),[])
+    if len(following)!=1 or any(ref.get(k)!=following[0].get(k) for k in ("source","tab","row","title")):
+        return ""
+    text = re.sub(r"\s","",ref.get("excerpt",""))
+    explicit = (f"{month}月{day}日{start}時起" in text if start>=8 else
+                f"每日上午{start}時至" in text)
+    return "auto" if explicit and "公假" in text and following[0]["state"]=="符合" else "manual"
+
+
+def signed_hours(p,month,records):
+    for day,refs in p.get("notices",{}).items():
+        if len(refs)!=1 or refs[0]["state"]!="工時待確認":
+            continue
+        ref = refs[0]
+        matches = [r for r in records if r["date"]==f"{month}-{int(day):02}"
+                   and all(r[k]==ref[k] for k in ("source","month","tab","row","title"))]
+        if len(matches)!=1:
+            continue
+        rec = matches[0]
+        actual = sorted(e[1].replace("–","-").replace(":00","") for e in p["details"].get(day,[]) if "公假" in e[0])
+        if not actual or not rec["hours"] or not re.fullmatch("[0-9a-f]{64}",rec["sha256"]):
+            continue
+        matches = actual==sorted(rec["hours"])
+        if p.get("top") and p["top"][int(day)-1].strip()=="連公":
+            hours = approved_public_hours([dict(ref,state="符合",hours=rec["hours"])])
+            matches = bool(hours and hours>=8)
+        ref.update(hours=rec["hours"],state="符合" if matches else "工時不符",
+                   signedPage=rec["page"],excerpt=f"簽准文第 {rec['page']} 頁核准工時 " + "、".join(rec["hours"]))
+
+
+def travel_review(db,month,result,edit=None):
+    if not result:
+        if edit is not None:
+            abort(409)
+        return
+    for i,p in enumerate(result["people"]):
+        p["travel"] = {}
+        for day in p.get("notices",{}):
+            status = travel_status(p,int(day),int(month[-2:]))
+            if not status:
+                continue
+            if status=="manual":
+                evidence = [p[k].get(day) for k in ("details","public_leave","notices")]
+                evidence.extend([p["top"][int(day)-1],p["lower"][int(day)-1],p["notices"].get(str(int(day)+1))])
+                token = hashlib.sha256(json.dumps(evidence,sort_keys=True).encode()).hexdigest()
+                identity = staff_key(p)
+                if not identity:
+                    if edit is not None and edit.get("index")==i:
+                        abort(409)
+                    p["travel"][day] = "manual"
+                    continue
+                key = (month,identity[1],p["name"],int(day))
+                saved = db.execute("SELECT digest FROM travel_review WHERE month=? AND number=? AND name=? AND day=?",key).fetchone()
+                confirmed = bool(saved and saved[0]==token)
+                if edit is not None and edit.get("index")==i and edit.get("day")==int(day):
+                    if (type(edit["index"])!=int or type(edit["day"])!=int or type(edit.get("confirm"))!=bool
+                            or edit["confirm"]==confirmed):
+                        abort(409)
+                    db.execute("INSERT OR REPLACE INTO travel_review VALUES(?,?,?,?,?)",(*key,token if not confirmed else ""))
+                    return
+                if confirmed:
+                    status = "confirmed"
+            p["travel"][day]=status
+    if edit is not None:
+        abort(409)
+
+
+def approved_public_hours(refs):
+    """Only count unambiguous, non-overlapping work slots in one approved notice."""
+    if len(refs)!=1 or not refs[0].get("source") or refs[0]["state"]!="符合":
+        return None
+    slots = set()
+    for span in refs[0].get("hours",[]):
+        if not re.fullmatch(r"\d\d-\d\d",span):
+            return None
+        start,end = map(int,span.split("-"))
+        if not 0<=start<end<=24 or slots.intersection(range(start,end)):
+            return None
+        slots.update(range(start,end))
+    return len(slots) or None
+
+
+def keep_public_notice(previous, result):
+    if not previous:
+        return
+    members = {staff_key(p):p for p in previous["people"] if p.get("personId")}
+    for p in result["people"]:
+        old = members.get(staff_key(p)) if p.get("personId") else None
+        if not old:
+            continue
+        for i,top in enumerate(p["top"]):
+            key = str(i+1)
+            if top.strip()!="連公" or p.get("notices",{}).get(key):
+                continue
+            details = p["details"].get(key,[])
+            if len(details)!=1 or len(details[0])!=4 or details[0][0]!="連休(公假)" or str(details[0][2])!="8":
+                continue
+            spans = p.get("public_leave",{}).get(key)
+            refs = old.get("notices",{}).get(key,[])
+            if (not spans or spans!=old.get("public_leave",{}).get(key)
+                    or p["lower"][i]!=old["lower"][i] or not p["lower"][i].startswith("公")
+                    or details[0][3].strip()):
+                continue
+            hours = approved_public_hours(refs)
+            original = "".join(old["top"][i].split())
+            if (hours and hours>=8 and (original=="連公" or
+                    (re.fullmatch(r"(?:公\d+|休\d+)+",original)
+                     and sum(map(int,re.findall(r"公(\d+)",original)))==hours))):
+                p.setdefault("notices",{})[key] = refs
+
+
+def office_leave(person, month, red, previous, following, minimum=7, public_min=8):
+    """Only explicit consecutive rotations may extend the leave endpoints."""
+    year, number = map(int,month.split("-"))
+    first = datetime(year+1911,number,1)
+    out = dict(errors={},pending={},notes=[],days=[])
+    run = []
+    def flag(group, day, text):
+        group[day] = "、".join(filter(None,(group.get(day),text)))
+
+    def finish():
+        while run and not run[-1][2] and run[-1][1]!="連○":
+            run.pop()
+        if len(run)<minimum or not any(r[2] for r in run):
+            run.clear()
+            return
+        local = [r for r in run if r[0].month==number]
+        if not local:
+            run.clear()
+            return
+        start,end = run[0][0],run[-1][0]
+        uncertain = any(r[3] for r in run)
+        if uncertain or red is None:
+            flag(out["pending"],local[0][0].day,"內勤連休小時假待查" if uncertain else "內勤紅字日待查")
+        for date,top,kind,partial,reason,raw in local:
+            d = date.day
+            out["days"].append(d)
+            if "⊙" in top:
+                flag(out["errors"],d,"內勤連休不可夾月輪休")
+                continue
+            if uncertain or red is None:
+                continue
+            registered = [r for r in person["details"].get(str(d),[]) if len(r)>=3 and str(r[0]).startswith("連休")]
+            if kind and kind!="公" and registered and sum(int(r[2]) for r in registered if str(r[2]).isdigit())!=8:
+                flag(out["errors"],d,"內勤連休應登8小時")
+            if top=="連○" and d not in red and any(r[2]=="公" for r in run):
+                flag(out["pending"],d,"非紅字連休，請核對訓練指定輪休")
+                continue
+            if kind=="公" and ("公" in top or "□" in top):
+                # Training hours remain subject to the notice check.
+                continue
+            expected = "連○" if d in red else "連"+kind if kind else ""
+            if not expected:
+                flag(out["errors"],d,"內勤上班日缺假別")
+            elif top!=expected:
+                flag(out["errors"],d,"內勤應登"+expected)
+            if d not in red and kind:
+                if not raw:
+                    flag(out["pending"],d,"內勤差勤假別待查")
+                elif kind=="補" and raw!="補8":
+                    flag(out["errors"],d,"內勤補休應請8小時")
+                elif kind!="補" and raw not in (kind,kind+"8"):
+                    flag(out["errors"],d,"內勤應請8小時")
+        if not uncertain and red is not None and not out["errors"].keys() & {r[0].day for r in local}:
+            # Link only public days and subsequent compensatory leave in the same spell.
+            days = [date.day for date,top,kind,_,_,_ in local
+                    if date.day not in red and kind=="公" and re.fullmatch(r"(?:公\d+|休\d+)+",top)
+                    and sum(map(int,re.findall(r"公(\d+)",top)))>=max(8,public_min)]
+            if days and not out["pending"].keys() & {r[0].day for r in local}:
+                comp = [date.day for date,top,_,_,_,raw in local
+                        if date.day>days[0] and top=="連補" and raw=="補8"]
+                out.setdefault("publicRuns",[]).append(dict(days=days,compDays=comp))
+            public = [r for r in run if r[2]=="公"]
+            title = next((r[4] for r in public if r[4]),"")
+            if public and run[-1][2]!="公" and title:
+                body = title+"公假後接著"+("補休" if run[-1][2]=="補" else "請假")+"達內勤連續休假"
+            elif public and run[0][2] not in ("","公") and title:
+                body = ("補休" if run[0][2]=="補" else "請休")+"後接續"+title+"公假達內勤連續休假"
+            elif public:
+                body = "達內勤連續公假" + ("與休假" if any(r[2] not in ("","公") for r in run) else "")
+            else:
+                body = "達內勤連續休假"
+            if start.month!=end.month:
+                body += "(跨月)"
+            out["notes"].append([local[0][0].day,f"{start:%m/%d}-{end:%m/%d}",body])
+        run.clear()
+
+    for p,offset in ((previous,-len(previous["top"]) if previous else 0),(person,0),(following,len(person["top"]))):
+        if not p:
+            continue
+        for i,(upper,lower) in enumerate(zip(p["top"],p["lower"])):
+            date = first+timedelta(days=offset+i)
+            top = re.sub(r"停\d+","","".join(upper.split())).replace("請","△").replace("\ufe0f","")
+            raw = re.sub(r"停\d+","","".join(lower.split())).replace("請","△").replace("\ufe0f","")
+            details = p["details"].get(str(i+1),[])
+            public = [r for r in details if "公假" in r[0]]
+            leave = re.fullmatch(r"連?([△補病事公榮喪產婚特生家娩流陪安原器災疫消❤])(\d*)",raw or top)
+            kind = leave[1] if leave else ""
+            partial = False
+            if re.search(r"[公□]\d",top) or top in ("公","連公"):
+                recognized = 8 if top in ("公","連公") else sum(map(int,re.findall(r"[公□](\d+)",top)))
+                refs = p.get("notices",{}).get(str(i+1),[])
+                approved = approved_public_hours(refs)
+                if len(refs)==1 and refs[0].get("manual"):
+                    approved = sum(b-a for a,b in map(notice_span,refs[0]["hours"]))
+                if (approved if approved is not None else recognized) < max(8,public_min):
+                    finish()
+                    continue
+                kind = "公"
+            elif public or "●" in top or "路" in top:
+                finish()
+                continue
+            elif raw.startswith("公") and (top.startswith("休") or top in ("○","⊙")):
+                kind = ""  # travel is not a full leave day
+            elif top=="補" and re.fullmatch(r"(?:補\d+){2,}",raw) and sum(map(int,re.findall(r"\d+",raw)))==12:
+                kind = "補"
+            elif kind:
+                partial = bool(leave[2] and leave[2] not in ("8","12") or
+                               re.search(r"[△補]\d+休",top) or kind=="補" and raw=="補8" and top!="連補")
+            elif re.match(r"[補△]\d",raw):
+                kind,partial = raw[0],True
+            if not kind and top not in ("○","⊙","連○","連⊙"):
+                finish()
+            elif run or kind or top=="連○":
+                reason = p.get("publicReasons",{}).get(str(i+1),"") if top=="連公" else ""
+                reason = reason or next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
+                run.append((date,top,kind,partial,reason,raw))
+    finish()
+    for day,top in enumerate(person["top"],1):
+        if "連" in top and day not in out["days"]:
+            edge = (day<minimum and previous is None) or (day>len(person["top"])-minimum+1 and following is None)
+            flag(out["pending"] if edge else out["errors"],day,
+                 "連休跨月資料待查" if edge else "連休不在連續請假區間")
+    return out

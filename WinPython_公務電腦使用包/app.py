@@ -141,17 +141,12 @@ from ambulance_bot.record_folders import (
     firecam_folder_plan,
 )
 from ambulance_bot.site_diagnostics import (
-    CIVILPOWER_STAGE_GROUPS,
     DIAGNOSTIC_FIELDS,
     SITE_STAGE_GROUPS,
     SITE_STAGE_DEFINITIONS,
     UNKNOWN_FAILURE_STAGE,
     BROWSER_STAGE_CATEGORIES,
     browser_failure_stage_from_events,
-    execution_stage_from_detail,
-    civilpower_stage_from_detail,
-    merge_diagnostic_fields,
-    site_stage_from_detail,
 )
 from ambulance_bot.overtime_web import install_overtime
 from ambulance_bot.sinposmart_backend import (
@@ -171,6 +166,84 @@ from ambulance_bot.sinposmart_backend import (
     sinposmart_status_label,
     sinposmart_trigger_label,
     taipei_local_datetime,
+)
+# Keep existing callers on this entry point while the feature modules own the implementation.
+from ambulance_bot.task_event_history import (
+    PUBLIC_PC_LEGACY_RECONCILE_ACTION,
+    PUBLIC_PC_SUCCESS_RECONCILE_ACTION,
+    _entry_elapsed_seconds,
+    task_entry_timing as _build_task_entry_timing,
+    public_pc_site_failure_history as _build_public_pc_site_failure_history,
+    _public_pc_worker_startup,
+    _public_pc_event_lifecycle,
+    public_pc_event_rows as _build_public_pc_event_rows,
+    public_pc_event_display_detail,
+)
+from ambulance_bot.task_presentation import (
+    public_pc_report_service_type,
+    task_progress_summary,
+    task_title,
+    task_short_case_timestamp,
+    task_detail_title,
+    task_time_range,
+    _fuel_total_amount,
+    task_vehicle_display_entries,
+    task_site_count_label,
+    task_run_button_label,
+    task_card_station_label,
+    site_vehicle_candidate_rows,
+    task_vehicle_substitution_rows,
+    _positive_quantity,
+    site_short_name,
+    display_case_title,
+    display_case_address,
+    task_datetime_display,
+    case_time_range,
+    selected_return_time_input,
+    selected_case_address,
+    selected_case_date_input,
+    selected_return_date_input,
+    date_input_value,
+    short_date,
+    parse_datetime_text,
+    _time_from_text,
+    placeholder_return_datetime,
+    visible_events,
+    event_site_key,
+    event_detail_text,
+    public_pc_task_action_event,
+    form_flag_enabled,
+)
+from ambulance_bot.task_status import (
+    SITE_RUN_ORDER,
+    SITE_SHORT_NAMES,
+    SITE_DISPLAY_NAMES,
+    SITE_UPDATE_BUTTON_LABELS,
+    site_display_name,
+    status_label,
+    status_class,
+    site_is_complete,
+    site_waits_for_confirmation,
+    task_has_waiting_confirmation,
+    task_has_failed_site,
+    task_edit_is_locked,
+    task_edit_lock_message,
+    site_can_run_individually,
+    admin_retryable_site_keys,
+    site_action_button_label,
+    combined_mileage_site_status,
+    site_diagnostic,
+    site_display_detail,
+    site_stage_rows,
+    site_stage_summary_rows,
+    site_active_stage_summary,
+    civilpower_stage_summary_rows,
+    effective_task_status,
+    active_task_status,
+    task_has_fuel_record,
+    task_has_active_fuel_site,
+    active_site_keys_for_task,
+    task_site_display_pairs,
 )
 from ambulance_bot.task_runner import TaskRunner
 from ambulance_bot.task_cancellation import clear_task_cancellation, request_task_cancellation
@@ -193,8 +266,6 @@ from ambulance_bot.task_store import (
     worker_queue_state,
 )
 from ambulance_bot.vehicle_reconciliation import (
-    VEHICLE_RECORD_SKIPPED,
-    reconciliation_targets,
     site_vehicle_reconciliation_ready_to_retry,
 )
 
@@ -280,8 +351,6 @@ NAS_RECORD_FOLDERS_MIN_WORKER_VERSION = "2026.11.30.2032"
 WORKER_HEARTBEAT_STATES = frozenset({"starting", "idle", "busy", "update_handoff", "recovering", "stopping"})
 WORKER_ROUTE_IDENTITY_STATUSES = frozenset({"verified", "unverified"})
 PUBLIC_PC_LEGACY_RECONCILE_LIMIT = 500
-PUBLIC_PC_LEGACY_RECONCILE_ACTION = "補正舊版後台重送狀態"
-PUBLIC_PC_SUCCESS_RECONCILE_ACTION = "依成功事件修正狀態"
 PUBLIC_PC_PENDING_REPORT_FLUSH_INTERVAL_SECONDS = 30
 PUBLIC_PC_LEGACY_RECONCILE_ERRORS = (
     AttributeError,
@@ -331,31 +400,6 @@ REMOTE_UPDATE_TRANSITIONS = {
     "updating": {"updating", "completed", "up_to_date", "failed"},
 }
 VALID_SITE_KEYS = {site.key for site in SITE_DEFINITIONS}
-SITE_RUN_ORDER = ["duty_work_log", "volunteer_assist", "vehicle_mileage", "fuel_record", "consumables", "disinfection"]
-SITE_SHORT_NAMES = {
-    "duty_work_log": "工作",
-    "vehicle_mileage": "里程",
-    "fuel_record": "加油",
-    "disinfection": "消毒",
-    "consumables": "耗材",
-    "volunteer_assist": "民力系統",
-}
-SITE_DISPLAY_NAMES = {
-    "duty_work_log": "工作",
-    "vehicle_mileage": "里程",
-    "fuel_record": "加油",
-    "consumables": "耗材",
-    "disinfection": "消毒",
-    "volunteer_assist": "民力",
-}
-SITE_UPDATE_BUTTON_LABELS = {
-    "duty_work_log": "更新工作",
-    "vehicle_mileage": "更新里程",
-    "fuel_record": "更新加油",
-    "consumables": "更新耗材",
-    "disinfection": "更新消毒",
-    "volunteer_assist": "更新民力系統",
-}
 CONSUMABLE_PACKAGE_KEYS = {"glucose", "iv", "io", "ecg", "ohca"}
 STALE_RUNNING_TASK_DETAIL = "登打流程超過 10 分鐘未回報，已自動中止；請先修復 Chrome 或重新啟動 Worker 後再重試。"
 
@@ -4209,11 +4253,6 @@ def public_pc_report_result(report: dict) -> str:
     return "pending"
 
 
-def public_pc_report_service_type(report: dict) -> str:
-    task = report.get("task") if isinstance(report.get("task"), dict) else {}
-    return "disaster" if str(task.get("service_type") or "ems").strip().lower() == "disaster" else "ems"
-
-
 def upsert_public_pc_report(data: dict) -> dict:
     with _public_pc_report_lock:
         path = public_pc_report_file()
@@ -5915,13 +5954,6 @@ def _name_from_display_name(display_name: str, account: str = "", actor_no: str 
     return text
 
 
-def site_display_name(site_key: str) -> str:
-    for site in SITE_DEFINITIONS:
-        if site.key == site_key:
-            return site.name
-    return site_key
-
-
 def effective_task_execution_mode() -> str:
     if task_entry_console_request():
         return "worker_queue"
@@ -6697,141 +6729,6 @@ def site_update_contexts_for_task_edit(previous_task: dict, current_task: dict, 
     }
 
 
-def status_label(status: str, detail: str = "") -> str:
-    value = str(status or "")
-    detail_value = str(detail or "")
-    if value == VEHICLE_RECORD_SKIPPED:
-        return "無同案紀錄，已略過"
-    if "vehicle_candidate_available" in value:
-        return "待選車輛"
-    if "vehicle_candidate_selected" in value:
-        return "已選車待登打"
-    if "case not found" in detail_value.lower() or "找不到符合案件" in detail_value or "missing disinfection detail" in detail_value.lower():
-        return "找不到案件"
-    if site_waits_for_confirmation(value):
-        return "待人工確認"
-    if value == "desktop_fast_running":
-        return "本機快速執行"
-    if value == "desktop_fast_completed_with_errors":
-        return "部分失敗"
-    if value == "desktop_fast_completed":
-        return "完成"
-    if value == "site_run_completed":
-        return "部分完成"
-    if value == "site_needs_update" or value.endswith("_needs_update"):
-        return "需更新"
-    if value in {"not_started", ""}:
-        return "未執行"
-    if value in {"completed_by_user"} or value.endswith("_saved"):
-        return "完成"
-    if value == "duty_case_not_found":
-        return "找不到案件"
-    if "running" in value or value in {"queued_for_worker", "claimed_by_worker"}:
-        return "執行中"
-    if "failed" in value or "error" in value:
-        return "失敗"
-    if "captcha" in value or "ready" in value or "prefilled" in value:
-        return "待確認"
-    return "其他"
-
-
-def status_class(status: str) -> str:
-    value = str(status or "")
-    if value == VEHICLE_RECORD_SKIPPED:
-        return "complete"
-    if "vehicle_candidate" in value:
-        return "waiting"
-    if site_waits_for_confirmation(value):
-        return "waiting"
-    if value == "desktop_fast_completed":
-        return "complete"
-    if value == "site_run_completed":
-        return "waiting"
-    if value == "desktop_fast_completed_with_errors":
-        return "failed"
-    if value == "site_needs_update" or value.endswith("_needs_update"):
-        return "waiting"
-    if value in {"completed_by_user"} or value.endswith("_saved"):
-        return "complete"
-    if value == "duty_case_not_found":
-        return "failed"
-    if "failed" in value or "error" in value:
-        return "failed"
-    if "running" in value or value in {"queued_for_worker", "claimed_by_worker"}:
-        return "running"
-    if "captcha" in value or "ready" in value or "prefilled" in value:
-        return "waiting"
-    return "idle"
-
-
-def site_is_complete(status: str) -> bool:
-    return status_class(status) == "complete"
-
-
-def site_waits_for_confirmation(status: str) -> bool:
-    value = str(status or "")
-    return "waiting_confirmation" in value or value == "manual_confirmation_required"
-
-
-def task_has_waiting_confirmation(site_statuses: dict) -> bool:
-    return any(
-        site_waits_for_confirmation(str(dict(site or {}).get("status") or ""))
-        for site in dict(site_statuses or {}).values()
-    )
-
-
-def task_has_failed_site(site_statuses: dict) -> bool:
-    return any(
-        status_class(str(dict(site or {}).get("status") or "")) == "failed"
-        for site in dict(site_statuses or {}).values()
-    )
-
-
-def task_edit_is_locked(payload: dict) -> bool:
-    return (
-        task_payload_is_active_for_edit(payload)
-        or task_has_waiting_confirmation(dict(payload.get("site_statuses") or {}))
-        or task_has_vehicle_reconciliation(payload)
-    )
-
-
-def task_edit_lock_message(payload: dict) -> str:
-    if task_has_vehicle_reconciliation(payload):
-        return "任務已有同案件不同車輛候選資料；請先確認候選車輛並完成該站單獨登打。"
-    if task_has_waiting_confirmation(dict(payload.get("site_statuses") or {})):
-        return "任務尚有待人工確認的資料，請先到官方網頁核對或完成人工更新，再按「已確認」。"
-    return "任務正在執行中，請等待完成或先中止登打後再編輯。"
-
-
-def site_can_run_individually(site_statuses: dict, site_key: str) -> bool:
-    if site_key == "volunteer_assist":
-        duty_status = str(dict(site_statuses.get("duty_work_log") or {}).get("status") or "")
-        volunteer_status = str(dict(site_statuses.get("volunteer_assist") or {}).get("status") or "")
-        return site_is_complete(duty_status) and not site_is_complete(volunteer_status)
-
-    blocked = False
-    for ordered_key in SITE_RUN_ORDER:
-        site = dict(site_statuses.get(ordered_key) or {})
-        current_status = str(site.get("status") or "")
-        current_class = status_class(current_status)
-        if current_class == "failed":
-            blocked = True
-        if ordered_key != site_key:
-            continue
-        if site_vehicle_reconciliation_ready_to_retry(site):
-            return True
-        if "vehicle_candidate_available" in current_status:
-            return False
-        if "vehicle_candidate_selected" in current_status:
-            return True
-        if site_waits_for_confirmation(current_status):
-            return True
-        if current_status.endswith("_needs_update"):
-            return True
-        return current_class == "failed" or (blocked and current_class != "complete")
-    return False
-
-
 def public_pc_report_for_task(task_id: str) -> dict | None:
     target_task_id = str(task_id or "").strip()
     if not target_task_id:
@@ -7203,265 +7100,6 @@ def sync_public_pc_report_retry_task(
     )
 
 
-def admin_retryable_site_keys(item: Mapping[str, object]) -> list[str] | None:
-    task = item.get("task") if isinstance(item.get("task"), dict) else {}
-    task_id = str(task.get("task_id") or item.get("task_id") or "").strip()
-    if not task_id:
-        return None
-    site_statuses = item.get("site_statuses") if isinstance(item.get("site_statuses"), dict) else {}
-    try:
-        site_pairs = task_site_display_pairs(task, site_statuses)
-    except (KeyError, TypeError, ValueError):
-        return []
-    return [
-        site_key for site_key, _ in site_pairs
-        if site_can_run_individually(site_statuses, site_key)
-        and not vehicle_reconciliation_run_block_detail(item, site_key)
-    ]
-
-
-def site_action_button_label(status: str, site_key: str) -> str:
-    if str(status or "").endswith("_needs_update"):
-        return SITE_UPDATE_BUTTON_LABELS.get(site_key, "更新")
-    return "單獨登打"
-
-
-def combined_mileage_site_status(site_statuses: dict, task: dict) -> dict:
-    mileage_site = dict((site_statuses or {}).get("vehicle_mileage") or {})
-    if not task_has_active_fuel_site(task, site_statuses):
-        mileage_site["run_site_key"] = "vehicle_mileage"
-        return mileage_site
-
-    fuel_site = dict((site_statuses or {}).get("fuel_record") or {})
-    mileage_status = str(mileage_site.get("status") or "")
-    fuel_status = str(fuel_site.get("status") or "")
-    for preferred_site, status in ((fuel_site, fuel_status), (mileage_site, mileage_status)):
-        if status_class(status) == "failed":
-            combined = dict(preferred_site)
-            combined["run_site_key"] = "fuel_record" if preferred_site is fuel_site else "vehicle_mileage"
-            return combined
-    for preferred_site, status in ((mileage_site, mileage_status), (fuel_site, fuel_status)):
-        if status_class(status) == "running":
-            combined = dict(preferred_site)
-            combined["run_site_key"] = "fuel_record" if preferred_site is fuel_site else "vehicle_mileage"
-            return combined
-    for preferred_site, status in ((fuel_site, fuel_status), (mileage_site, mileage_status)):
-        if status.endswith("_needs_update") or status_class(status) == "waiting":
-            combined = dict(preferred_site)
-            combined["run_site_key"] = "fuel_record" if preferred_site is fuel_site else "vehicle_mileage"
-            return combined
-    if status_class(mileage_status) == "complete" and status_class(fuel_status) == "complete":
-        combined = dict(fuel_site or mileage_site)
-        combined["run_site_key"] = "vehicle_mileage"
-        return combined
-    mileage_site["run_site_key"] = "vehicle_mileage"
-    return mileage_site
-
-
-def site_diagnostic(site: dict) -> dict[str, str]:
-    return merge_diagnostic_fields(dict(site or {}))
-
-
-def site_display_detail(site: dict, maximum: int = 160) -> str:
-    diagnostic = site_diagnostic(site)
-    reason = str(diagnostic.get("failure_reason") or "").strip()
-    if reason:
-        return reason
-    detail = " ".join(str(dict(site or {}).get("detail") or "").split())
-    stacktrace_at = detail.lower().find("stacktrace:")
-    if stacktrace_at >= 0:
-        detail = detail[:stacktrace_at].rstrip(" :;-")
-    if len(detail) > maximum:
-        detail = f"{detail[:max(maximum - 1, 0)].rstrip()}…"
-    return detail or "程式回報此站未完成。"
-
-
-def site_stage_rows(site_statuses: dict, site_key: str) -> list[dict[str, str]]:
-    site = dict(site_statuses.get(site_key) or {})
-    current_class = status_class(str(site.get("status") or ""))
-    diagnostic = site_diagnostic(site)
-    focus_stage = diagnostic.get("failure_stage") or ""
-    stages = SITE_STAGE_DEFINITIONS.get(site_key, [])
-    runtime_stage = execution_stage_from_detail(site_key, str(site.get("detail") or ""))
-    if runtime_stage:
-        focus_stage = runtime_stage
-    elif site_key == "volunteer_assist":
-        focus_stage = civilpower_stage_from_detail(str(site.get("detail") or "")) or focus_stage
-    else:
-        focus_stage = site_stage_from_detail(site_key, str(site.get("detail") or "")) or focus_stage
-    focus_index = stages.index(focus_stage) if focus_stage in stages else -1
-    if current_class == "failed" and focus_index < 0:
-        return [{"name": focus_stage, "state": "失敗點", "class": "failed"}] if focus_stage else []
-    rows: list[dict[str, str]] = []
-    for index, stage in enumerate(stages):
-        if current_class == "complete":
-            state = "已完成"
-            state_class = "complete"
-        elif current_class == "running":
-            if focus_index >= 0 and index < focus_index:
-                state = "已通過"
-                state_class = "complete"
-            elif focus_index >= 0 and index == focus_index:
-                state = "執行中"
-                state_class = "running"
-            else:
-                state = "執行中" if index == 0 else "待執行"
-                state_class = "running" if index == 0 else "idle"
-        elif current_class == "failed":
-            if focus_index >= 0 and index < focus_index:
-                state = "已通過"
-                state_class = "complete"
-            elif (focus_index < 0 and index == 0 and focus_stage != UNKNOWN_FAILURE_STAGE) or index == focus_index:
-                state = "失敗點"
-                state_class = "failed"
-            else:
-                state = "未完成"
-                state_class = "idle"
-        elif current_class == "waiting":
-            if focus_index >= 0 and index < focus_index:
-                state = "已通過"
-                state_class = "complete"
-            elif (focus_index < 0 and index == 0) or index == focus_index:
-                state = "待確認"
-                state_class = "waiting"
-            else:
-                state = "未完成"
-                state_class = "idle"
-        else:
-            state = "未執行"
-            state_class = "idle"
-        rows.append({"name": stage, "state": state, "class": state_class})
-    return rows
-
-
-def site_stage_summary_rows(site_statuses: dict, site_key: str) -> list[dict[str, str]]:
-    site_class = status_class(str(dict(site_statuses.get(site_key) or {}).get("status") or ""))
-    rows_by_name = {
-        str(stage["name"]): stage
-        for stage in site_stage_rows(site_statuses, site_key)
-    }
-    summaries: list[dict[str, str]] = []
-    if not rows_by_name:
-        return []
-    standalone = next((row for row in rows_by_name.values()
-                       if row["class"] == "failed" and row["name"] not in SITE_STAGE_DEFINITIONS.get(site_key, ())), None)
-    if standalone:
-        return [dict(standalone, detail="")]
-    for group_name, group_stage_names in SITE_STAGE_GROUPS.get(site_key, ()):
-        group_rows = [
-            rows_by_name[stage_name]
-            for stage_name in group_stage_names
-            if stage_name in rows_by_name
-        ]
-        active_row = next(
-            (
-                stage
-                for stage in group_rows
-                if stage["class"] in {"failed", "running", "waiting"}
-            ),
-            None,
-        )
-        if active_row is not None:
-            summaries.append(
-                {
-                    "name": group_name,
-                    "detail": str(active_row["name"]),
-                    "state": str(active_row["state"]),
-                    "class": str(active_row["class"]),
-                }
-            )
-        elif group_rows and all(stage["class"] == "complete" for stage in group_rows):
-            state = "已完成" if site_class == "complete" else "已通過"
-            summaries.append({"name": group_name, "detail": "", "state": state, "class": "complete"})
-        elif any(stage["class"] == "complete" for stage in group_rows):
-            summaries.append({"name": group_name, "detail": "", "state": "已通過", "class": "complete"})
-        else:
-            summaries.append({"name": group_name, "detail": "", "state": "待執行", "class": "idle"})
-    return summaries
-
-
-def site_active_stage_summary(site_statuses: Mapping[str, object], site_key: str) -> dict[str, str]:
-    statuses = dict(site_statuses) if isinstance(site_statuses, Mapping) else {}
-    return next(
-        (
-            dict(row)
-            for row in site_stage_summary_rows(statuses, site_key)
-            if str(row.get("class") or "") in {"failed", "running", "waiting"}
-        ),
-        {},
-    )
-
-
-def civilpower_stage_summary_rows(site_statuses: dict) -> list[dict[str, str]]:
-    rows_by_name = {
-        str(stage["name"]): stage
-        for stage in site_stage_rows(site_statuses, "volunteer_assist")
-    }
-    summaries: list[dict[str, str]] = []
-    for group_name, group_stage_names in CIVILPOWER_STAGE_GROUPS:
-        group_rows = [
-            rows_by_name[stage_name]
-            for stage_name in group_stage_names
-            if stage_name in rows_by_name
-        ]
-        active_row = next(
-            (
-                stage
-                for stage in group_rows
-                if stage["class"] in {"failed", "running", "waiting"}
-            ),
-            None,
-        )
-        if active_row is not None:
-            summaries.append(
-                {
-                    "name": group_name,
-                    "detail": str(active_row["name"]),
-                    "state": str(active_row["state"]),
-                    "class": str(active_row["class"]),
-                }
-            )
-        elif group_rows and all(stage["class"] == "complete" for stage in group_rows):
-            summaries.append({"name": group_name, "detail": "", "state": "已完成", "class": "complete"})
-        elif any(stage["class"] == "complete" for stage in group_rows):
-            summaries.append({"name": group_name, "detail": "", "state": "已通過", "class": "complete"})
-        else:
-            summaries.append({"name": group_name, "detail": "", "state": "待執行", "class": "idle"})
-    return summaries
-
-
-def effective_task_status(payload: dict) -> str:
-    snapshot = task_completion_snapshot(payload)
-    if snapshot["running_site_keys"]:
-        return "desktop_fast_running"
-    if snapshot["failed_site_keys"]:
-        return "failed"
-    if snapshot["needs_update_site_keys"]:
-        return "site_needs_update"
-    site_statuses = dict(payload.get("site_statuses") or {})
-    if any(
-        site_waits_for_confirmation(
-            str(dict(site_statuses.get(site_key) or {}).get("status") or "")
-        )
-        for site_key in snapshot["waiting_site_keys"]
-    ):
-        return "manual_confirmation_required"
-    if snapshot["waiting_site_keys"]:
-        return "manual_captcha_required"
-    if snapshot["all_complete"]:
-        return "desktop_fast_completed"
-    return str(payload.get("overall_status") or "")
-
-
-def active_task_status(payload: dict) -> str:
-    queue_state = worker_queue_state(payload)
-    if queue_state.get("status") == "queued":
-        return "queued_for_worker"
-    if worker_claim_lease_is_active(payload):
-        return "claimed_by_worker"
-    return effective_task_status(payload)
-
-
 def task_payload_is_active(payload: dict, *, lock_snapshot: dict[str, object] | None = None) -> bool:
     queue_state = worker_queue_state(payload)
     if queue_state.get("status") == "queued" or worker_claim_lease_is_active(payload):
@@ -7741,335 +7379,6 @@ def recent_tasks_need_refresh(recent_tasks: list[dict]) -> bool:
     return any(task_payload_is_active(dict(item or {})) for item in recent_tasks)
 
 
-def task_progress_summary(payload: dict) -> str:
-    snapshot = task_completion_snapshot(payload)
-    completed_count = int(snapshot["completed_count"])
-    total_count = int(snapshot["total_count"])
-    if snapshot["all_complete"]:
-        return f"{snapshot['site_count_label']}登打完成"
-    if snapshot["running_site_keys"]:
-        site_key = snapshot["running_site_keys"][0]
-        return (
-            f"已完成 {completed_count}/{total_count}；"
-            f"目前：{SITE_SHORT_NAMES[site_key]}執行中"
-        )
-    if snapshot["needs_update_site_keys"]:
-        names = "、".join(
-            SITE_SHORT_NAMES[key] for key in snapshot["needs_update_site_keys"]
-        )
-        return f"已完成 {completed_count}/{total_count}；需更新：{names}"
-    if snapshot["waiting_site_keys"]:
-        site_key = snapshot["waiting_site_keys"][0]
-        return (
-            f"已完成 {completed_count}/{total_count}；"
-            f"待確認：{SITE_SHORT_NAMES[site_key]}"
-        )
-    if len(snapshot["failed_site_keys"]) == 1:
-        site_key = snapshot["failed_site_keys"][0]
-        return (
-            f"已完成 {completed_count}/{total_count}；"
-            f"失敗：{SITE_SHORT_NAMES[site_key]}"
-        )
-    if snapshot["failed_site_keys"]:
-        return (
-            f"已完成 {completed_count}/{total_count}；"
-            f"{len(snapshot['failed_site_keys'])} 站失敗"
-        )
-    return f"已完成 {completed_count}/{total_count}；尚未開始"
-
-
-def task_title(task: dict) -> str:
-    reason = str(task.get("case_reason") or "救護").strip()
-    address = display_case_address(task).strip()
-    if address:
-        is_disaster = str(task.get("service_type") or "ems").strip().lower() == "disaster"
-        prefix = str(task.get("summary_type") or "救災").strip() if is_disaster else "緊急救護"
-        return f"{prefix}-{reason} - {address}"
-    vehicle = str(task.get("vehicle") or "").strip()
-    driver = str(task.get("driver") or "").strip()
-    if vehicle or driver:
-        return f"{vehicle} {driver}".strip()
-    return str(task.get("task_id") or "未命名任務")
-
-
-def task_short_case_timestamp(task: dict) -> str:
-    case_date = parse_case_date(str(task.get("case_date") or ""))
-    case_time = normalize_hhmm(str(task.get("case_time") or ""))
-    if case_date is None or len(case_time) != 4:
-        return ""
-    return f"{case_date:%m%d}{case_time}"
-
-
-def task_detail_title(task: dict) -> str:
-    reason = str(task.get("case_reason") or "救護").strip()
-    is_disaster = str(task.get("service_type") or "ems").strip().lower() == "disaster"
-    prefix = str(task.get("summary_type") or "救災").strip() if is_disaster else "緊急救護"
-    return f"{prefix}-{reason}\n{display_case_address(task) or '未填地址'}"
-
-
-def task_time_range(task: dict) -> str:
-    start = task_datetime_display(task, "case_date", "case_time")
-    end = task_datetime_display(task, "return_date", "return_time")
-    return f"{start} - {end}" if end != "未填" else start
-
-
-def _fuel_total_amount(quantity: object, unit_price: object) -> str:
-    quantity_text = str(quantity if quantity is not None else "").strip()
-    unit_price_text = str(unit_price if unit_price is not None else "").strip()
-    if not quantity_text or not unit_price_text:
-        return ""
-    try:
-        total = float(quantity_text) * float(unit_price_text)
-    except (TypeError, ValueError):
-        return ""
-    if not math.isfinite(total) or total < 0:
-        return ""
-    return str(int(total + 0.5))
-
-
-def task_vehicle_display_entries(task: dict) -> list[dict[str, object]]:
-    task = dict(task or {})
-    raw_entries = task.get("vehicle_entries")
-    entries = raw_entries if isinstance(raw_entries, list) and raw_entries else []
-    if not entries:
-        entries = [task]
-    multiple = len(entries) > 1
-    shared_case_time = normalize_hhmm(str(task.get("case_time") or ""))
-    display_entries: list[dict[str, object]] = []
-    for index, raw_entry in enumerate(entries, start=1):
-        entry = dict(raw_entry or {}) if isinstance(raw_entry, dict) else {}
-        consumables = entry.get("consumables") if isinstance(entry.get("consumables"), dict) else {}
-        consumable_parts = [
-            f"{name} x{qty}"
-            for name, qty in consumables.items()
-            if str(name or "").strip() and _positive_quantity(qty)
-        ]
-        fuel_record = entry.get("fuel_record") if isinstance(entry.get("fuel_record"), dict) else {}
-        fuel_enabled = form_flag_enabled(fuel_record.get("enabled")) if fuel_record else False
-        fuel_parts = [
-            str(fuel_record.get("date") or "").strip(),
-            str(fuel_record.get("time") or "").strip(),
-            str(fuel_record.get("driver") or "").strip(),
-            str(fuel_record.get("product") or "").strip(),
-            str(fuel_record.get("quantity") or "").strip(),
-            str(fuel_record.get("unit_price") or "").strip(),
-        ]
-        patient_summary = str(entry.get("patient_summary") or "").strip()
-        patient_gender = patient_summary.removesuffix("\u4e00\u540d")
-        refusal_summary = str(entry.get("refusal_summary") or "").strip()
-        disinfection_items = [
-            str(item).strip()
-            for item in entry.get("disinfection_items", [])
-            if str(item).strip()
-        ] if isinstance(entry.get("disinfection_items"), list) else []
-        display_entries.append(
-            {
-                "label": f"{index}\u8eca" if multiple else "登打明細",
-                "vehicle": str(entry.get("vehicle") or "").strip(),
-                "case_time": normalize_hhmm(str(entry.get("case_time") or "")) or shared_case_time,
-                "driver": str(entry.get("driver") or "").strip(),
-                "mileage": str(entry.get("mileage") or "").strip(),
-                "return_date": str(entry.get("return_date") or "").strip(),
-                "return_time": normalize_hhmm(str(entry.get("return_time") or "")),
-                "patient_summary": patient_summary,
-                "patient_gender": patient_gender,
-                "refusal_summary": refusal_summary,
-                "consumables_items": list(consumable_parts),
-                "consumables_summary": "\u3001".join(consumable_parts),
-                "fuel_enabled": fuel_enabled,
-                "fuel_time": str(fuel_record.get("time") or "").strip() if fuel_enabled else "",
-                "fuel_product": str(fuel_record.get("product") or "").strip() if fuel_enabled else "",
-                "fuel_quantity": str(fuel_record.get("quantity") or "").strip() if fuel_enabled else "",
-                "fuel_unit_price": str(fuel_record.get("unit_price") or "").strip() if fuel_enabled else "",
-                "fuel_total": _fuel_total_amount(
-                    fuel_record.get("quantity"),
-                    fuel_record.get("unit_price"),
-                ) if fuel_enabled else "",
-                "fuel_summary": " / ".join(part for part in fuel_parts if part) if fuel_enabled else "",
-                "volunteer_assist_member_name": str(task.get("volunteer_assist_member_name") or "").strip(),
-                "disinfection": str(entry.get("disinfection") or "").strip(),
-                "disinfection_items": disinfection_items,
-                "disinfection_count": len(disinfection_items),
-                "disinfection_count_text": f"\u6d88\u6bd2{len(disinfection_items)}\u9805",
-            }
-        )
-    return display_entries
-
-
-def task_has_fuel_record(task: dict) -> bool:
-    return AmbulanceReturnRequest.from_dict(dict(task or {})).has_fuel_record()
-
-
-def task_has_active_fuel_site(task: dict, site_statuses: dict | None = None) -> bool:
-    if task_has_fuel_record(task):
-        return True
-    fuel_status = str(dict((site_statuses or {}).get("fuel_record") or {}).get("status") or "")
-    return "waiting_confirmation" in fuel_status
-
-
-def active_site_keys_for_task(task: dict, site_statuses: dict | None = None) -> list[str]:
-    keys = AmbulanceReturnRequest.from_dict(dict(task or {})).active_site_keys()
-    fuel_status = str(dict((site_statuses or {}).get("fuel_record") or {}).get("status") or "")
-    if "waiting_confirmation" in fuel_status and "fuel_record" not in keys:
-        keys.append("fuel_record")
-    return [site_key for site_key in SITE_RUN_ORDER if site_key in keys]
-
-
-def task_site_count_label(task: dict, site_statuses: dict | None = None) -> str:
-    return {2: "二站", 3: "三站", 4: "四站", 5: "五站", 6: "六站"}.get(
-        len(active_site_keys_for_task(task, site_statuses)),
-        f"{len(active_site_keys_for_task(task, site_statuses))}站",
-    )
-
-
-def task_run_button_label(payload: dict) -> str:
-    snapshot = task_completion_snapshot(payload)
-    total_count = int(snapshot["total_count"])
-    remaining_count = len(snapshot["remaining_site_keys"])
-    if 0 < remaining_count < total_count:
-        remaining_label = {1: "一站", 2: "兩站", 3: "三站", 4: "四站", 5: "五站", 6: "六站"}.get(
-            remaining_count,
-            f"{remaining_count}站",
-        )
-        return f"剩餘{remaining_label}登打啟動"
-    return f"{snapshot['site_count_label']}登打啟動"
-
-
-def task_site_display_pairs(task: dict, site_statuses: dict | None = None) -> list[tuple[str, str]]:
-    return [
-        (site_key, SITE_DISPLAY_NAMES.get(site_key, site_key))
-        for site_key in active_site_keys_for_task(task, site_statuses)
-    ]
-
-
-def task_card_station_label(
-    task: dict,
-    site_statuses: dict | None,
-    site_key: str,
-) -> str:
-    active_site_keys = active_site_keys_for_task(task, site_statuses)
-    if site_key == "vehicle_mileage":
-        mileage_keys = [key for key in ("vehicle_mileage", "fuel_record") if key in active_site_keys]
-        positions = [active_site_keys.index(key) + 1 for key in mileage_keys]
-        if not positions:
-            return ""
-        return "第" + "、".join(str(position) for position in positions) + "站"
-    if site_key not in active_site_keys:
-        return ""
-    return f"第{active_site_keys.index(site_key) + 1}站"
-
-
-def site_vehicle_candidate_rows(site: dict | object) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for vehicle_key, target in reconciliation_targets(site).items():
-        candidates = [dict(candidate) for candidate in list(target.get("candidates") or []) if isinstance(candidate, dict)]
-        rows.append(
-            {
-                "vehicle_key": vehicle_key,
-                "original_vehicle": str(target.get("original_vehicle") or vehicle_key),
-                "state": str(target.get("state") or "available"),
-                "selected_vehicle": str(target.get("selected_vehicle") or ""),
-                "candidates": candidates,
-            }
-        )
-    return rows
-
-
-def task_vehicle_substitution_rows(payload: Mapping[str, object] | object) -> list[dict[str, object]]:
-    """Summarize lookup vehicles that differ from the task's original vehicle."""
-
-    if not isinstance(payload, Mapping):
-        return []
-    task = payload.get("task") if isinstance(payload.get("task"), Mapping) else {}
-    raw_entries = task.get("vehicle_entries")
-    entries = raw_entries if isinstance(raw_entries, list) and raw_entries else [task]
-    original_vehicles = {
-        str(entry.get("vehicle") or "").strip()
-        for entry in entries
-        if isinstance(entry, Mapping) and str(entry.get("vehicle") or "").strip()
-    }
-    rows_by_pair: dict[tuple[str, str], dict[str, object]] = {}
-
-    def add_row(original: object, selected: object, site_key: object, state: object) -> None:
-        original_vehicle = str(original or "").strip()
-        selected_vehicle = str(selected or "").strip()
-        normalized_site_key = str(site_key or "").strip()
-        if (
-            not original_vehicle
-            or not selected_vehicle
-            or original_vehicle == selected_vehicle
-            or normalized_site_key not in {"consumables", "disinfection"}
-            or (original_vehicles and original_vehicle not in original_vehicles)
-        ):
-            return
-        pair = (original_vehicle, selected_vehicle)
-        row = rows_by_pair.setdefault(
-            pair,
-            {
-                "original_vehicle": original_vehicle,
-                "selected_vehicle": selected_vehicle,
-                "state": "selected",
-                "site_keys": [],
-            },
-        )
-        site_keys = row["site_keys"]
-        if isinstance(site_keys, list) and normalized_site_key not in site_keys:
-            site_keys.append(normalized_site_key)
-        if str(state or "").strip() == "resolved":
-            row["state"] = "resolved"
-
-    site_statuses = payload.get("site_statuses")
-    if isinstance(site_statuses, Mapping):
-        for raw_site_key, raw_site in site_statuses.items():
-            site_key = str(raw_site_key or "").strip()
-            if site_key not in {"consumables", "disinfection"}:
-                continue
-            for original_vehicle, target in reconciliation_targets(raw_site).items():
-                add_row(
-                    target.get("original_vehicle") or original_vehicle,
-                    target.get("selected_vehicle"),
-                    site_key,
-                    target.get("state"),
-                )
-
-    substitution_pattern = re.compile(
-        r"系統車輛\s*=\s*(?P<original>[^；;.。]+)\s*[；;]\s*"
-        r"已選擇查找車輛\s*=\s*(?P<selected>[^。.]+)\s*[。.]?"
-    )
-    events = payload.get("events")
-    if isinstance(events, list):
-        for raw_event in events:
-            if not isinstance(raw_event, Mapping):
-                continue
-            detail = str(raw_event.get("detail") or "")
-            match = substitution_pattern.search(detail)
-            if not match:
-                continue
-            add_row(
-                match.group("original"),
-                match.group("selected"),
-                event_site_key(dict(raw_event)),
-                "selected",
-            )
-
-    site_order = {site_key: index for index, site_key in enumerate(SITE_RUN_ORDER)}
-    rows = sorted(
-        rows_by_pair.values(),
-        key=lambda row: (
-            min(
-                site_order.get(site_key, len(SITE_RUN_ORDER))
-                for site_key in list(row.get("site_keys") or [])
-            ),
-            str(row.get("original_vehicle") or ""),
-            str(row.get("selected_vehicle") or ""),
-        ),
-    )
-    for row in rows:
-        site_keys = [str(site_key) for site_key in list(row.get("site_keys") or [])]
-        row["site_names"] = [SITE_SHORT_NAMES.get(site_key, site_key) for site_key in site_keys]
-    return rows
-
-
 def _last_vehicle_mileage_sort_key(payload: object) -> tuple[datetime, datetime]:
     if not isinstance(payload, dict):
         return datetime.min, datetime.min
@@ -8341,187 +7650,6 @@ def validate_vehicle_mileage_change(
     return errors
 
 
-def _positive_quantity(value: object) -> bool:
-    try:
-        return int(value) > 0
-    except (TypeError, ValueError):
-        return False
-
-
-def site_short_name(site: dict) -> str:
-    key = str(site.get("key") or "")
-    return SITE_SHORT_NAMES.get(key, str(site.get("name") or "站台"))
-
-
-def display_case_title(case: dict) -> str:
-    category = str(case.get("category") or "緊急救護").strip()
-    return f"{category} - {display_case_address(case) or '未填地址'}"
-
-
-def display_case_address(case: dict) -> str:
-    direct = clean_case_address(str(case.get("address") or case.get("case_address") or ""))
-    if direct:
-        return direct
-    description = str(case.get("description") or "")
-    for marker in ("地點:", "地點："):
-        if marker in description:
-            return clean_case_address(description.split(marker, 1)[1])
-    return ""
-
-
-def task_datetime_display(task: dict, date_key: str, time_key: str) -> str:
-    date_text = short_date(task.get(date_key) or task.get("case_date") or "")
-    hhmm = normalize_hhmm(str(task.get(time_key) or ""))
-    if date_text and hhmm:
-        return f"{date_text} {hhmm}"
-    return hhmm or date_text or "未填"
-
-
-def case_time_range(case: dict) -> str:
-    start_date = short_date(case.get("report_time") or case.get("case_date") or "")
-    start_time = normalize_hhmm(str(case.get("case_time_hhmm") or _time_from_text(case.get("report_time"))))
-    end_time = selected_return_time_input(case)
-    start = f"{start_date} {start_time}".strip() if start_date or start_time else "未填"
-    if not end_time:
-        return start
-    end_date = short_date(case.get("return_time") or "") or start_date
-    end = f"{end_date} {end_time}".strip() if end_date or end_time else ""
-    return f"{start} - {end}" if end else start
-
-
-def selected_return_time_input(case: dict) -> str:
-    if placeholder_return_datetime(case.get("return_time")):
-        return ""
-    return normalize_hhmm(str(case.get("return_time_hhmm") or _time_from_text(case.get("return_time"))))
-
-
-def selected_case_address(case: dict) -> str:
-    return display_case_address(case)
-
-
-def selected_case_date_input(case: dict) -> str:
-    return date_input_value(case.get("case_date") or case.get("report_time") or "")
-
-
-def selected_return_date_input(case: dict) -> str:
-    explicit_date = date_input_value(case.get("return_date") or "")
-    if explicit_date:
-        return explicit_date
-    if not selected_return_time_input(case):
-        return ""
-    return date_input_value(case.get("return_time") or case.get("case_date") or case.get("report_time") or "")
-
-
-def date_input_value(value: object) -> str:
-    parsed = parse_datetime_text(value) or parse_case_date(str(value or ""))
-    return parsed.strftime("%Y/%m/%d") if parsed else ""
-
-
-def short_date(value: object) -> str:
-    parsed = parse_datetime_text(value) or parse_case_date(str(value or ""))
-    return parsed.strftime("%m/%d") if parsed else ""
-
-
-def parse_datetime_text(value: object) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    for fmt in ("%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y/%m/%d", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text[:19], fmt)
-        except ValueError:
-            continue
-    return None
-
-
-def _time_from_text(value: object) -> str:
-    parsed = parse_datetime_text(value)
-    return parsed.strftime("%H%M") if parsed else ""
-
-
-def placeholder_return_datetime(value: object) -> bool:
-    parsed = parse_datetime_text(value)
-    return bool(parsed and parsed.year <= 1900 and parsed.month == 1 and parsed.day == 1)
-
-
-def visible_events(events: list[dict], task: dict | None = None) -> list[dict]:
-    important: list[dict] = []
-    seen_sites: set[str] = set()
-    active_site_keys = active_site_keys_for_task(task or {}) if task is not None else list(SITE_RUN_ORDER)
-    active_site_key_set = set(active_site_keys)
-    for event in reversed(events):
-        status = str(event.get("status") or "")
-        if status in {
-            "created",
-            "running",
-            "queued_for_worker",
-            "claimed_by_worker",
-            "desktop_fast_running",
-            "desktop_fast_completed",
-            "desktop_fast_completed_with_errors",
-        }:
-            continue
-        if status in {"local_pc_ready", "manual_captcha_required"}:
-            continue
-        site_key = event_site_key(event)
-        if site_key not in active_site_key_set:
-            continue
-        if site_key in seen_sites:
-            continue
-        seen_sites.add(site_key)
-        important.append(event)
-        if len(important) >= len(active_site_keys):
-            break
-    return list(reversed(important))
-
-
-def event_site_key(event: dict) -> str:
-    status = str(event.get("status") or "")
-    detail = str(event.get("detail") or "")
-    action = str(event.get("action") or "")
-    source_text = f"{status} {detail} {action}"
-    if status.startswith("volunteer_assist") or "義消協勤" in source_text or "民力運用" in source_text or "民力系統" in source_text:
-        return "volunteer_assist"
-    if status.startswith("vehicle_mileage") or "車輛里程" in source_text:
-        return "vehicle_mileage"
-    if status.startswith("fuel_record") or "加油" in source_text or "油耗" in source_text:
-        return "fuel_record"
-    if status.startswith("consumables") or "一站通耗材" in source_text:
-        return "consumables"
-    if status.startswith("disinfection") or "緊急救護消毒" in source_text:
-        return "disinfection"
-    if status.startswith("duty_work_log") or "消防勤務工作紀錄" in source_text:
-        return "duty_work_log"
-    return status or detail[:24]
-
-
-def event_detail_text(event: dict) -> str:
-    status = str(event.get("status") or "")
-    detail = str(event.get("detail") or "").strip()
-    if status in {"completed_by_user"} or status.endswith("_saved"):
-        return "已完成"
-    if "failed" in status or "error" in status:
-        return site_display_detail(
-            {
-                "key": event_site_key(event),
-                "status": status,
-                "detail": detail,
-            },
-            maximum=80,
-        )
-    if "captcha" in status or "ready" in status or "prefilled" in status:
-        return "待確認"
-    return detail[:80] or status_label(status)
-
-
-def public_pc_task_action_event(action: str) -> dict:
-    if action in {"建立任務", "建立救災任務"}:
-        return {"status": "created", "detail": "救災任務已建立。" if action == "建立救災任務" else "任務已建立。"}
-    if re.fullmatch(r"按下.+站登打", action):
-        return {"status": "task_run_requested", "detail": "已送出登打啟動要求。"}
-    return {}
-
-
 def public_pc_event_for_action(payload: dict, action: str) -> dict:
     events = payload.get("events") if isinstance(payload.get("events"), list) else []
     action_event = public_pc_task_action_event(action)
@@ -8640,180 +7768,8 @@ def task_failure_stage_view(payload: dict) -> dict:
     return view
 
 
-def _entry_elapsed_seconds(start: datetime | None, end: datetime | None) -> int | None:
-    if start is None or end is None or end < start:
-        return None
-    return int((end - start).total_seconds() + 0.5)
-
-
 def task_entry_timing(report: Mapping[str, object]) -> dict:
-    """Pair each station's attempts and the task's overall execution window."""
-    attempts = {key: [] for key in SITE_RUN_ORDER}
-    seconds: dict[str, int | None] = dict.fromkeys(SITE_RUN_ORDER)
-    timing = {"sites": attempts, "total_seconds": None, "latest_success": seconds}
-    site_statuses = report.get("site_statuses")
-    if not isinstance(site_statuses, Mapping):
-        return timing
-    starts: dict[str, datetime | None] = {}
-    latest_times: dict[str, datetime] = {}
-    results: dict[str, tuple[datetime | None, str, str]] = {}
-    vehicle_saves: dict[str, dict[str, datetime]] = {}
-    task = report.get("task") if isinstance(report.get("task"), Mapping) else {}
-    entries = task.get("vehicle_entries")
-    entries = entries if isinstance(entries, list) else []
-    vehicle_labels = {
-        key: {str(entry.get("vehicle") or f"{index}車")
-              for index, entry in enumerate(entries, 1)
-              if isinstance(entry, Mapping) and (key != "fuel_record"
-                  or (isinstance(entry.get("fuel_record"), Mapping)
-                      and form_flag_enabled(entry["fuel_record"].get("enabled"))))}
-        for key in ("vehicle_mileage", "fuel_record", "consumables", "disinfection")
-    } if len(entries) > 1 else {}
-    task_started_at = task_ended_at = task_boundary_at = last_site_result_at = None
-
-    def event_time(event: Mapping[str, object]) -> datetime | None:
-        try:
-            value = datetime.fromisoformat(str(event.get("time") or "").strip().replace("Z", "+00:00"))
-            # Legacy Worker/Desktop timestamps are local Taiwan time.
-            if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone(timedelta(hours=8)))
-            return value.astimezone(timezone.utc)
-        except (ValueError, OverflowError):
-            return None
-
-    for event in public_pc_report_display_events(report):
-        status = str(event.get("status") or "")
-        action = str(event.get("action") or "")
-        detail = str(event.get("detail") or "")
-        event_id = str(event.get("event_id") or "")
-        if (action in {PUBLIC_PC_LEGACY_RECONCILE_ACTION, PUBLIC_PC_SUCCESS_RECONCILE_ACTION}
-                or event_id.startswith(("retry-reconcile:", "success-reconcile:"))):
-            continue
-        timestamp = event_time(event)
-        if status == "desktop_fast_running" and (
-            "登打已啟動" in detail or detail.startswith(("本機快速執行已啟動", "本機快速執行中："))
-        ):
-            if timestamp is not None:
-                task_started_at = min(task_started_at, timestamp) if task_started_at else timestamp
-                if task_boundary_at is None or timestamp > task_boundary_at:
-                    task_boundary_at = timestamp
-                    task_ended_at = None
-        elif status in {"desktop_fast_completed", "desktop_fast_completed_with_errors", "site_run_completed", "cancelled"}:
-            if timestamp is not None and task_boundary_at is not None and timestamp >= task_boundary_at:
-                task_ended_at = max(task_ended_at, timestamp) if task_ended_at else timestamp
-            if status in {"desktop_fast_completed_with_errors", "cancelled"}:
-                for key in tuple(starts):
-                    if timestamp is not None and starts[key] is not None and timestamp >= starts[key]:
-                        attempts[key][-1]["outcome"] = "unreported"
-                        starts.pop(key)
-                        seconds[key] = None
-        elif (status in {"queued_for_worker", "claimed_by_worker"} and timestamp is not None
-              and (task_boundary_at is None or timestamp > task_boundary_at)):
-            task_boundary_at = timestamp
-            if task_ended_at is not None and timestamp > task_ended_at:
-                task_ended_at = None
-        worker_start = status == "worker_running" and "公務電腦 worker 執行中：" in detail
-        site_key = ("duty_work_log" if worker_start else
-                    next((key for key in SITE_RUN_ORDER if status.startswith(key + "_")), ""))
-        if site_key not in attempts:
-            continue
-        vehicle = str(event.get("vehicle_key") or "")
-        if vehicle:
-            if (site_key in starts and vehicle in vehicle_labels.get(site_key, ()) and timestamp is not None
-                    and starts[site_key] is not None and timestamp >= starts[site_key]):
-                saves = vehicle_saves[site_key]
-                if status == f"{site_key}_saved":
-                    saves[vehicle] = min(saves.get(vehicle, timestamp), timestamp)
-                elif status_class(status) in {"failed", "waiting"}:
-                    saves.pop(vehicle, None)
-            continue
-        # Delayed outbox events must not replace a newer attempt's lifecycle.
-        if timestamp is not None:
-            if site_key in latest_times and timestamp < latest_times[site_key]:
-                continue
-            latest_times[site_key] = timestamp
-        aggregate_detail = re.sub(r"^登入帳號\s*[：:][^。\r\n]*。\s*", "", detail, count=1)
-        for title in (site_display_name(site_key), SITE_SHORT_NAMES.get(site_key, "")):
-            aggregate_detail = aggregate_detail.removeprefix(f"{title}: ")
-        parts = [part.strip() for part in aggregate_detail.split(" | ") if part.strip()]
-        # Old NAS retry reports dropped vehicle_key. A multi-car terminal must
-        # explicitly cover every target; a partial or truncated report is unknown.
-        labels = vehicle_labels.get(site_key)
-        if (labels is not None and "vehicle_key" not in event and event_id.startswith("retry-status:")
-                and (status == f"{site_key}_saved" or status_class(status) in {"failed", "waiting"})):
-            if not labels or sorted(part.split(": ", 1)[0] for part in parts) != sorted(labels):
-                seconds[site_key] = None
-                continue
-        # A Desktop progress report can contain another vehicle's failed status.
-        if " 階段：" in action:
-            continue
-        skipped = "略過" in action or (bool(parts) and all(
-            "已完成，略過" in part or part.rstrip(" .。").endswith(": skipped")
-            or "NAS 已顯示此站完成，略過重試" in part for part in parts
-        ))
-        if skipped:
-            if site_key in starts:
-                starts.pop(site_key)
-                attempts[site_key].pop()
-            continue
-        if status == f"{site_key}_running" or worker_start:
-            explicit_start = (worker_start or "開始" in action or "重試" in action
-                              or "公務電腦 worker 執行" in detail
-                              or (site_key == "fuel_record" and _public_pc_worker_startup(site_key, detail))
-                              or (site_key == "volunteer_assist" and bool(re.fullmatch(
-                                  r"(?:登入帳號\s*[：:][^。\r\n]*。\s*)?公務電腦\s+worker\s+民力系統\s*[：:]\s*"
-                                  r"準備登入民力運用管理系統", aggregate_detail))))
-            progress_stage = (civilpower_stage_from_detail(detail) if site_key == "volunteer_assist"
-                              else site_stage_from_detail(site_key, detail))
-            if site_key not in starts and not explicit_start and progress_stage:
-                continue
-            if site_key in starts:
-                if not explicit_start or starts[site_key] == timestamp:
-                    continue
-                attempts[site_key][-1]["outcome"] = "unreported"
-            starts[site_key] = timestamp
-            attempts[site_key].append({"seconds": None, "outcome": "running"})
-            vehicle_saves[site_key] = {}
-            continue
-
-        if status == f"{site_key}_saved":
-            outcome = "saved"
-        elif status_class(status) == "failed":
-            outcome = "failed"
-        elif status_class(status) == "waiting" or site_waits_for_confirmation(status):
-            outcome = "waiting"
-        else:
-            continue
-        result = (timestamp, detail, outcome)
-        if site_key not in starts and results.get(site_key) == result:
-            continue
-        results[site_key] = result
-        duration = None
-        if site_key in starts:
-            finish = timestamp
-            saves = vehicle_saves[site_key]
-            if outcome == "saved" and labels and saves.keys() == labels and timestamp is not None:
-                # Each vehicle already confirmed the save before the aggregate report.
-                finish = min(timestamp, max(saves.values()))
-            duration = _entry_elapsed_seconds(starts.pop(site_key), finish)
-            attempts[site_key][-1].update(seconds=duration, outcome=outcome)
-            if duration is not None and timestamp is not None:
-                last_site_result_at = max(last_site_result_at, timestamp) if last_site_result_at else timestamp
-        elif not attempts[site_key]:
-            # A result alone establishes no later attempt boundary.
-            attempts[site_key].append({"seconds": None, "outcome": outcome})
-        seconds[site_key] = duration if outcome == "saved" else None
-
-    for key, site in site_statuses.items():
-        if key in starts and isinstance(site, Mapping) and status_class(site.get("status")) != "running":
-            attempts[key][-1]["outcome"] = "unreported"
-        if key in seconds and (key in starts or not isinstance(site, Mapping) or site.get("status") != f"{key}_saved"):
-            seconds[key] = None
-    if task_ended_at is not None:
-        # A site's result can arrive just after the overall completion event.
-        task_ended_at = max(task_ended_at, last_site_result_at) if last_site_result_at else task_ended_at
-        timing["total_seconds"] = _entry_elapsed_seconds(task_started_at, task_ended_at)
-    return timing
+    return _build_task_entry_timing(report, display_events=public_pc_report_display_events)
 
 
 def task_site_completion_seconds(report: Mapping[str, object]) -> dict[str, int | None]:
@@ -8821,289 +7777,11 @@ def task_site_completion_seconds(report: Mapping[str, object]) -> dict[str, int 
 
 
 def public_pc_site_failure_history(report: dict, site_key: str) -> list[dict]:
-    """Read failure attempts independently of the site's current success state."""
-    site = dict((report.get("site_statuses") or {}).get(site_key) or {})
-    rows: list[dict] = []
-    seen: set[tuple[str, str]] = set()
-    seen_ids: set[str] = set()
-    started_since_failure = False
-    events = public_pc_report_display_events(report, chronological=True)
-
-    def add(source: dict, timestamp: str, *, legacy: bool = False) -> None:
-        source = {**source, "key": site_key}
-        diagnostic = site_diagnostic(source)
-        stage = site_active_stage_summary({site_key: source}, site_key)
-        stage_text = stage.get("detail") or diagnostic.get("failure_stage") or ""
-        if site_is_complete(source.get("status")):
-            stage_text = diagnostic.get("failure_stage") or ""
-        rows.append({
-            "number": None if legacy else len(rows) + 1,
-            "time": timestamp, "diagnostic": diagnostic,
-            "stage": stage_text, "current": False,
-            "failure_screenshots": [dict(image) for image in source.get("failure_screenshots") or []
-                                    if isinstance(image, dict) and image.get("url")],
-            "failure_screenshot_error": str(source.get("failure_screenshot_error") or ""),
-        })
-
-    for event in events:
-        action = str(event.get("action") or "")
-        if action == PUBLIC_PC_LEGACY_RECONCILE_ACTION or str(event.get("event_id") or "").startswith("retry-reconcile:"):
-            continue
-        if action.startswith(("按下", "重試", "重新送出")) or " 階段：" in action or "略過" in action:
-            continue
-        reported_site = event_site_key({"action": action, "status": event.get("status")})
-        if reported_site == site_key and status_class(event.get("status")) == "running":
-            started_since_failure = True
-        if action.startswith("單站登打失敗") and rows and not started_since_failure:
-            continue
-        snapshots = event.get("failure_sites")
-        source = snapshots.get(site_key) if isinstance(snapshots, dict) else None
-        if not isinstance(source, dict):
-            if reported_site != site_key:
-                continue
-            if status_class(event.get("status")) != "failed":
-                continue
-            source = event
-        if status_class(source.get("status")) != "failed":
-            continue
-        timestamp = str(source.get("updated_at") or event.get("time") or "")
-        identity = (timestamp, str(source.get("status") or ""))
-        event_id = str(event.get("event_id") or "")
-        if (event_id and event_id in seen_ids) or (timestamp and identity in seen):
-            continue
-        seen.add(identity)
-        if event_id:
-            seen_ids.add(event_id)
-        add(source, timestamp)
-        started_since_failure = False
-
-    current_class = status_class(site.get("status"))
-    current_failure = current_class == "failed"
-    diagnostic = site_diagnostic(site)
-    if not rows and (current_failure or (current_class == "complete" and diagnostic.get("failure_reason"))):
-        add(site, str(site.get("updated_at") or ""), legacy=not current_failure)
-    if rows and current_failure:
-        rows[-1]["current"] = True
-    if current_class == "waiting" and diagnostic.get("failure_reason"):
-        add(site, str(site.get("updated_at") or ""), legacy=True)
-        rows[-1].update(current=True, label="目前待確認")
-
-    # Older reports kept attachments only on the latest site snapshot. Match only
-    # the next failure in the same run; naive report times are Taiwan time.
-    def evidence_time(value: object) -> datetime | None:
-        try:
-            parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        local_zone = timezone(timedelta(hours=8))
-        return parsed.replace(tzinfo=local_zone) if parsed.tzinfo is None else parsed.astimezone(local_zone)
-
-    known_urls = {image["url"] for row in rows for image in row["failure_screenshots"]}
-    images = [image for image in site.get("failure_screenshots") or []
-              if isinstance(image, dict) and image.get("url") and image["url"] not in known_urls]
-    boundaries = []
-    for event in events:
-        action = str(event.get("action") or "")
-        if action.startswith(("按下", "重試", "重新送出")) or " 階段：" in action:
-            continue
-        if event_site_key(event) == site_key and status_class(event.get("status")) in {"running", "complete"}:
-            boundary = evidence_time(event.get("time") or event.get("updated_at"))
-            if boundary is not None:
-                boundaries.append(boundary)
-    unmatched_images = []
-    for image in images:
-        captured = evidence_time(image.get("captured_at"))
-        candidates = []
-        if captured is not None:
-            for row in rows:
-                failed = evidence_time(row["time"])
-                if row["number"] is not None and failed is not None and captured <= failed:
-                    if any(captured < boundary <= failed for boundary in boundaries):
-                        break
-                    candidates.append(row)
-                    break
-        if len(candidates) == 1:
-            candidates[0]["failure_screenshots"].append(dict(image))
-        else:
-            unmatched_images.append(image)
-    capture_error = str(site.get("failure_screenshot_error") or "")
-    if any(row["failure_screenshot_error"] == capture_error for row in rows):
-        capture_error = ""
-    if unmatched_images or capture_error:
-        add({"failure_screenshots": unmatched_images, "failure_screenshot_error": capture_error}, "", legacy=True)
-    return rows
-
-
-def _public_pc_worker_startup(site_key: str, detail: str) -> bool:
-    startup_names = {"vehicle_mileage": "執行車輛里程", "consumables": "執行耗材",
-                     "disinfection": "執行消毒紀錄", "fuel_record": "登打加油紀錄"}
-    startup_name = startup_names.get(site_key)
-    if not startup_name:
-        return False
-    body = detail.removeprefix(f"{site_display_name(site_key)}: ")
-    body = re.sub(r"^登入帳號\s*[：:][^。\r\n]*。\s*", "", body, count=1)
-    return bool(re.fullmatch(rf"公務電腦\s+worker\s+{startup_name}[：:]\s*[\w.-]+", body)) and (
-        site_key != "fuel_record" or not site_stage_from_detail(site_key, body))
-
-
-def _public_pc_event_lifecycle(site_key: str, status: str, action: str, detail: str) -> tuple[str, str, str]:
-    for site in SITE_DEFINITIONS:
-        if site_key and site_key != site.key:
-            continue
-        body = detail.removeprefix(f"{site.name}: ")
-        body = re.sub(r"^登入帳號\s*[：:][^。\r\n]*。\s*", "", body, count=1)
-        report_actions = {"更新", "執行中", "公務電腦回報任務狀態", f"公務電腦回報{site.name}"}
-        if (status in {f"{site.key}_running", "manual_captcha_required"}
-                and action in report_actions
-                and _public_pc_worker_startup(site.key, detail)):
-            return site.key, "準備登打", "執行中"
-        if (status in {"manual_confirmation_required", "manual_captcha_required", "queued_for_worker"}
-                and action == f"後台重新送出{site.name}"
-                and detail == f"後台重新送出{site.name}，已排入公務電腦處理。"):
-            return site.key, "排隊等候", "等候執行"
-        if status == f"{site.key}_needs_update" and body == "任務內容已修改，請更新此站。":
-            return site.key, "內容已修改", "待重新登打"
-        recovery_messages = {
-            f"{site.name} Chrome 工作階段失效，正在自動重啟瀏覽器並重試。",
-            f"{site.name} 網頁工作階段失效，自動重啟瀏覽器後重試",
-        }
-        if (status == f"{site.key}_running" and body in recovery_messages
-                and (action in report_actions or action == body)):
-            return site.key, "重啟瀏覽器", "重試中"
-    return site_key, "", ""
+    return _build_public_pc_site_failure_history(report, site_key, display_events=public_pc_report_display_events)
 
 
 def public_pc_event_rows(report: dict) -> list[dict]:
-    rows = []
-    task_stages = {
-        "created": ("建立任務", "已建立"),
-        "ems_case_closed_confirmed": ("建立任務", "已確認結案"),
-        "queued_for_worker": ("排隊領取", "等候執行"),
-        "claimed_by_worker": ("排隊領取", "已領取"),
-        "task_run_requested": ("啟動執行", "已送出"),
-        "desktop_fast_running": ("啟動執行", "執行中"),
-        "worker_running": ("啟動執行", "執行中"),
-    }
-    events = public_pc_report_display_events(report)
-    has_worker_queue = bool(worker_queue_state(report).get("queued_at")) or any(
-        event.get("status") == "queued_for_worker" for event in events)
-    folders = report.get("record_folders") or confirmed_record_folders(report)
-    folder_row = None
-    folder_row_added = False
-    if folders:
-        if public_pc_report_service_type(report) == "ems":
-            folders = folders[:1]
-        folder_row = {"time": "", "action": "任務｜資料夾｜已建立", "detail": "",
-                      "stage_group": "資料夾", "folder_paths": folders}
-    for raw in events:
-        if not isinstance(raw, dict):
-            continue
-        event = dict(raw)
-        site_name, separator, preparation_detail = str(event.get("detail") or "").partition(": ")
-        if (has_worker_queue and event.get("status") in {"local_pc_ready", "manual_captcha_required"}
-                and separator and site_name in {site.name for site in SITE_DEFINITIONS}
-                and preparation_detail.startswith((
-                    "已建立本機電腦操作任務，第一版不自動送出。",
-                    "此站有驗證碼；本機電腦瀏覽器開啟後請人工登入並登打",
-                ))):
-            event.update(action="排隊前準備", detail=f"{site_name}：舊版排隊前提示；實際結果以後續 Worker 回報為準。")
-            rows.append(event)
-            continue
-        action = str(event.get("action") or "更新")
-        status = str(event.get("status") or "")
-        detail = str(event.get("detail") or "")
-        action_event = public_pc_task_action_event(action)
-        if action_event:
-            # Older reports borrowed the previous folder/confirmation event.
-            status, detail = action_event["status"], action_event["detail"]
-        elif folder_row is not None and status_class(status) != "failed" and (
-            action == "已建立的資料夾" or status == "disaster_record_folder_ready"
-            or detail.startswith("record folders ready: ")
-        ):
-            if not folder_row_added:
-                folder_row["time"] = str(event.get("time") or "")
-                rows.append(folder_row)
-                folder_row_added = True
-            continue
-        # Classify history from the event itself, never from the site's latest state.
-        site_key = event_site_key({"action": action})
-        if site_key not in SITE_STAGE_GROUPS:
-            site_key = next((key for key in SITE_STAGE_GROUPS if status.startswith(key + "_")), "")
-        lifecycle_group = lifecycle_state = ""
-        if not any(event.get(field) for field in DIAGNOSTIC_FIELDS):
-            site_key, lifecycle_group, lifecycle_state = _public_pc_event_lifecycle(site_key, status, action, detail)
-        failure_site_statuses = None
-        if site_key and status_class(status) == "failed":
-            failure_sites = event.get("failure_sites")
-            failure_site = failure_sites.get(site_key) if isinstance(failure_sites, Mapping) else None
-            if isinstance(failure_site, Mapping):
-                detail = str(failure_site.get("detail") or detail)
-                failure_site_statuses = {site_key: failure_site}
-        if site_key:
-            groups = SITE_STAGE_GROUPS[site_key]
-            if status == "desktop_fast_completed" and ("結果" in action or "成功" in action):
-                status = f"{site_key}_saved"
-                detail = f"{site_display_name(site_key)}登打完成。"
-            stage = execution_stage_from_detail(site_key, detail) or (
-                civilpower_stage_from_detail(detail) if site_key == "volunteer_assist"
-                else site_stage_from_detail(site_key, detail)
-            ) or str(event.get("failure_stage") or "")
-            group = lifecycle_group or next((name for name, stages in groups if stage in stages), "")
-            state_class = status_class(status)
-            if state_class == "complete":
-                group = groups[-1][0]
-            elif "開始" in action:
-                group = groups[0][0]
-                state_class = "running"
-            elif not group:
-                diagnostic = site_diagnostic({"key": site_key, "status": status, "detail": detail})
-                stage = str(diagnostic.get("failure_stage") or "")
-                group = next((name for name, stages in groups if stage in stages), stage)
-            state = lifecycle_state or {"complete": "已完成", "failed": "失敗", "waiting": "待確認", "running": "執行中"}.get(state_class, status_label(status))
-            if "略過" in action:
-                state = "略過（已完成）" if state_class == "complete" else "略過"
-            event.update(action="｜".join(part for part in (SITE_SHORT_NAMES[site_key], group, state) if part), stage_group=group)
-            if any(word in action for word in ("單站", "重試", "手動")) and action not in detail:
-                detail = f"{action}。{detail}"
-        elif status in task_stages:
-            group, state = task_stages[status]
-            event.update(action=f"任務｜{group}｜{state}", stage_group=group)
-            if action not in {"更新", status_label(status)} and action not in detail:
-                detail = f"{action}。{detail}"
-        elif re.fullmatch(r".+站登打成功", action) and status == "desktop_fast_completed":
-            detail = "所有有效站別皆已完成。"
-        event["status"] = status
-        event["detail"] = public_pc_event_display_detail(
-            status,
-            detail,
-            failure_site_statuses,
-            action=action,
-        )
-        rows.append(event)
-    if folder_row is not None and not folder_row_added:
-        rows.insert(0, folder_row)
-    return rows
-
-
-def public_pc_event_display_detail(
-    status: str,
-    detail: str,
-    site_statuses: Mapping[str, object] | None = None,
-    maximum: int = 160,
-    action: str = "",
-) -> str:
-    raw_status = str(status or "")
-    raw_detail = str(detail or "").strip()
-    if "failed" in raw_status or "error" in raw_status:
-        site_key = event_site_key({"status": raw_status, "detail": raw_detail, "action": action})
-        source_site = (site_statuses or {}).get(site_key) if isinstance(site_statuses, Mapping) else {}
-        site = dict(source_site) if isinstance(source_site, Mapping) else {}
-        site.update({"key": site_key, "status": raw_status, "detail": raw_detail})
-        return site_display_detail(site, maximum=maximum)
-    text = " ".join(raw_detail.split())
-    if len(text) > maximum:
-        return f"{text[:max(maximum - 1, 0)].rstrip()}…"
-    return text
+    return _build_public_pc_event_rows(report, display_events=public_pc_report_display_events)
 
 
 def site_error_guidance(site_statuses: dict) -> list[dict[str, str]]:
@@ -9870,10 +8548,6 @@ def validate_fuel_record(fuel_record, label: str) -> list[str]:
     except ValueError as exc:
         errors.append(f"{label}{exc}")
     return errors
-
-
-def form_flag_enabled(value: object) -> bool:
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def selected_consumable_packages_from_form(form) -> list[str]:

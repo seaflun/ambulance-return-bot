@@ -11,8 +11,23 @@ import time
 import urllib.request
 
 NAS = Path(r"\\100.114.126.58\docker\ambulance_return_bot")
-FILES = ("ambulance_bot/overtime_web.py", "static/overtime.css", "static/overtime_sheet.js",
-         "static/overtime.js", "templates/overtime.html", "templates/system_updates.html", "VERSION.txt")
+FILES = (
+    "ambulance_bot/overtime_attendance.py",
+    "ambulance_bot/overtime_corrections.py",
+    "ambulance_bot/overtime_month_commands.py",
+    "ambulance_bot/overtime_notices.py",
+    "ambulance_bot/overtime_queue.py",
+    "ambulance_bot/overtime_rules.py",
+    "ambulance_bot/overtime_worker_dispatch.py",
+    "ambulance_bot/overtime_worker_results.py",
+    "ambulance_bot/overtime_web.py",
+    "static/overtime.css",
+    "static/overtime_sheet.js",
+    "static/overtime.js",
+    "templates/overtime.html",
+    "templates/system_updates.html",
+    "VERSION.txt",
+)
 
 
 def digest(path):

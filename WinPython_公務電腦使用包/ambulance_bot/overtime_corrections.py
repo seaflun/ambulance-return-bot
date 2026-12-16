@@ -1,0 +1,270 @@
+"""Compare rest corrections with their original records and retain review history."""
+
+from datetime import datetime, timedelta, timezone
+import json
+import re
+import secrets
+
+from .overtime_rules import safe_result
+
+
+def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
+    if (lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
+            or any(day in move[:2] for move in p["moves"]) or floor is None
+            or p.get("notices",{}).get(str(day)) or p.get("public_leave",{}).get(str(day))
+            or any(str(v).strip() for v in p.get("hourly_leave",{}).get(str(day),[]))):
+        return
+    seen,cut = set(),set()
+    carry = set()
+    for _,slots,kind,_,_,dest in changes:
+        if seen.intersection(slots) or not set(slots)<=set(plan):
+            return
+        seen.update(slots)
+        if kind=="away" or (closed and kind=="missed" and not dest):
+            carry.update(slots)
+        elif kind in ("missed","return"):
+            cut.update(slots)
+    hours = sorted(set(plan)-cut)
+    if len(hours)+sum(len(r[1]) for r in changes if r[2]=="missed")<base:
+        return
+    restore = bool(carry)
+    if restore and (cut or any(r[2]=="paid" for r in changes)):
+        return
+    actual = []
+    rows = p["details"].get(str(day),[])
+    if not rows:
+        return
+    for row in rows:
+        if row[0]!="休息" or any(str(v).strip() for v in row[3:]):
+            return
+        pair = re.fullmatch(r"([01]\d|2[0-3])(?::00)?[–-]([01]\d|2[0-4])(?::00)?",row[1])
+        if not pair or not str(row[2]).isdigit() or not 0<=int(row[2])<=24:
+            return
+        start = int(pair[1])+(24 if int(pair[1])<8 else 0)
+        if (start+int(row[2]))%24!=int(pair[2])%24:
+            return
+        if not int(row[2]) and (not restore or len(rows)!=1 or start not in plan or top!="休0"):
+            return
+        actual.extend(range(start,start+int(row[2])))
+    expected = sorted(set(plan)-carry)
+    if (sorted(actual)!=expected or hours==expected or len(set(plan))!=len(plan)
+            or sum(map(int,re.findall(r"\d+",top)))!=len(actual)):
+        return
+    def fmt(slots):
+        ranges = []
+        for h in slots:
+            if ranges and ranges[-1][1]==h:
+                ranges[-1][1] += 1
+            else:
+                ranges.append([h,h+1])
+        return "、".join(("翌日" if a>=24 else "")+f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
+    why = "、".join(("跨月補回 "+r[5] if r[2]=="return" else "未休 "+r[4])+" "+r[3]
+                   for r in changes if r[2] in ("missed","return"))
+    if restore:
+        why = "跨月待補，恢復原排" if any(not r[5] for r in changes) else "跨月補回，恢復原排"
+    label = f"{fmt(expected)} → {fmt(hours)}（{why}，校正後 {total+len(hours)-len(actual)}／應休 {floor}）"
+    return dict(original=plan,hours=hours,old=len(actual),restore=restore,changes=changes,total=total,floor=floor,
+                workdays=p["workdays"],label=label)
+
+
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False):
+    """Only the server snapshot and selected book can provide review candidates."""
+    items = {}
+    by_person = {(str(no),name):days for no,name,days in plans}
+    for p in people:
+        no, name = str(p["number"]),p["name"]
+        if "personId" in p:
+            matches = [(n,days) for n,label,days in plans if label==name]
+            if not p["personId"] or len(matches)!=1:
+                continue
+            no,plan = matches[0]
+        else:
+            plan = by_person.get((no,name))
+        if plan is None or "實習" in p["role"]:
+            continue
+        if mode=="rest" and any(w.startswith("休息異動表") for w in p.get("warnings",[])):
+            continue
+        protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
+        protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
+        base = (rule or {}).get("member" if p["role"]=="隊員" else "officer",
+                                4 if year>=116 and p["role"]!="隊員" else 2)
+        extra = (rule or {}).get("extra",0 if year>=116 else 2)
+        work,total = p.get("workdays"),p.get("rest_total")
+        counted = sum(int(h) for cell in p["top"] for h in re.findall(r"休\s*(\d+)",cell))
+        floor = None
+        if (type(work)==int and 0<work<=len(p["top"]) and type(total)==int and total==counted
+                and not any(re.search("[○⊙]",c) and re.search(r"休\s*\d",c) for c in p["top"])):
+            floor = work*base+extra
+        earlier_zero = False
+        for day,(top,lower) in enumerate(zip(p["top"],p["lower"]),1):
+            top, lower = "".join(top.split()), "".join(lower.split())
+            earlier_zero |= "休0" in top
+            changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
+            if mode=="rest" and changes:
+                item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor,closed)
+                if item:
+                    item.update(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
+                                label=f"{no} 番 {name}　{day} 日　"+item["label"])
+                    if p.get("personId"):
+                        item["personId"] = p["personId"]
+                    items[secrets.token_hex(16)] = item
+                continue
+            rows = [r for r in p["details"].get(str(day),[]) if r[0]=="休息"]
+            if len(rows)!=1 or not str(rows[0][2]).isdigit():
+                continue
+            old = int(rows[0][2])
+            time_range = rows[0][1].replace(":00","").replace("-","–")
+            hours = plan.get(day,[])
+            guard = {}
+            if mode=="rotation":
+                if not re.fullmatch(r"連?[○⊙](?:停\d+)*休"+str(old)+r"(?:停\d+)*",top):
+                    continue
+                label = f"{top} → {re.sub('休[0-9]+','',top)}（只刪休息）"
+            else:
+                if (hours=="公假" or lower or day in protected or top!=f"休{old}" or old not in (2,4)
+                        or len(hours) not in (2,3,4) or earlier_zero and len(hours)>2):
+                    continue
+                if old==4 and len(hours)<4:
+                    pair = re.fullmatch(r"([01]\d|2[0-3])–([01]\d|2[0-3])",time_range)
+                    if (len(hours)!=2 or base>2 or hours[1]!=hours[0]+1 or not pair or earlier_zero
+                            or (int(pair[2])-int(pair[1]))%24!=4 or len(p["details"][str(day)])!=1
+                            or any(str(x).strip() for x in rows[0][3:]) or floor is None or (not open_month and total-2<floor)
+                            or any(int(k)<day and v for k,v in (p.get("gaps") or {}).items())):
+                        continue
+                    guard = dict(total=total,floor=floor,workdays=work)
+                elif old==2 and len(hours)==2:
+                    pair = re.fullmatch(r"([01]\d|2[0-3])–([01]\d|2[0-3])",time_range)
+                    if (not pair or (int(pair[2])-int(pair[1]))%24!=2 or len(p["details"][str(day)])!=1
+                            or any(str(x).strip() for x in rows[0][3:])):
+                        continue
+                    start = int(pair[1]) + (24 if int(pair[1])<8 else 0)
+                    if hours==[start,start+1]:
+                        continue
+                elif (old==4 and (year<116 or p["role"]=="隊員")
+                      or time_range!=f"08–{8+old:02}" or hours==list(range(8,8+old))):
+                    continue
+                ranges = []
+                for h in hours:
+                    if ranges and ranges[-1][1]==h:
+                        ranges[-1][1] += 1
+                    else:
+                        ranges.append([h,h+1])
+                def fmt(h):
+                    return ("翌日 " if h>=24 else "")+f"{h%24:02}"
+                before = ("翌日 " if int(time_range[:2])<8 else "")+time_range
+                label = before+" → "+"、".join(fmt(a)+"–"+fmt(b) for a,b in ranges)
+                if guard:
+                    label += f"（休4改休2，單筆校正後 {total-2}／應休 {floor}）"
+            if p.get("personId"):
+                guard["personId"] = p["personId"]
+            items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
+                hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
+    return items
+
+
+def ensure_corrections(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS rest_corrections (
+        id INTEGER PRIMARY KEY, month TEXT NOT NULL, person TEXT NOT NULL, name TEXT NOT NULL,
+        day INTEGER NOT NULL, job TEXT NOT NULL, mode TEXT NOT NULL, confirmed INTEGER NOT NULL,
+        original TEXT NOT NULL, target TEXT NOT NULL, observed TEXT, checked INTEGER,
+        UNIQUE(month,person,name,day,job))""")
+
+
+def rest_signature(person,day):
+    """Sorted duty-hour slots. An explicit zero and an absent row are distinct."""
+    top = "".join(person["top"][day-1].split())
+    counts = re.findall(r"休(\d+)",top)
+    rows = [r for r in person["details"].get(str(day),[]) if r and r[0]=="休息"]
+    if not rows:
+        return "none" if not counts and re.search("[○⊙]",top) else None
+    slots = []
+    for row in rows:
+        if len(row)<3 or not str(row[2]).isdigit():
+            return None
+        pair = re.fullmatch(r"([01]?\d|2[0-3])(?::00)?[–-]([01]?\d|2[0-4])(?::00)?",str(row[1]))
+        if not pair:
+            return None
+        start,end,hours = int(pair[1]),int(pair[2]),int(row[2])
+        start += 24 if start<8 else 0
+        if start+hours>32 or (start+hours)%24!=end%24:
+            return None
+        slots.extend(range(start,start+hours))
+    if not counts or sum(map(int,counts))!=len(slots) or len(set(slots))!=len(slots):
+        return None
+    return sorted(slots)
+
+
+def log_corrections(db,team,selected,verified,now):
+    if not isinstance(verified,list) or len(verified)>len(selected)*2:
+        return
+    confirmed = {tuple(pair) for pair in verified if isinstance(pair,list) and len(pair)==2
+                 and all(type(n)==int for n in pair)}
+    for item in selected:
+        if (item["no"],item["day"]) not in confirmed or not item.get("personId") or item.get("before") is None:
+            continue
+        target = "none" if team["mode"]=="rotation" else sorted(item["hours"])
+        db.execute("""INSERT OR IGNORE INTO rest_corrections
+            (month,person,name,day,job,mode,confirmed,original,target) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (team["month"],item["personId"],item["name"],item["day"],team["job"],team["mode"],
+             now,json.dumps(item["before"]),json.dumps(target)))
+
+
+def compare_corrections(db,result,command,now):
+    # Only compare dates actually reread from the duty system.
+    if command["action"] not in ("query","duty") or command.get("targets"):
+        return
+    people = result["people"]
+    if command["action"]=="duty":
+        people = [people[command["index"]]]
+    selected = {(name,day) for _,name,day in command.get("teamDays",[])}
+    for person in people:
+        if not person.get("personId"):
+            continue
+        records = db.execute("""SELECT day,max(id) AS id FROM rest_corrections
+            WHERE month=? AND person=? AND name=? GROUP BY day""",
+            (result["month"],person["personId"],person["name"])).fetchall()
+        for row in records:
+            if selected and (person["name"],row["day"]) not in selected:
+                continue
+            current = rest_signature(person,row["day"])
+            db.execute("UPDATE rest_corrections SET observed=?,checked=? WHERE id=?",
+                       (json.dumps(current),now,row["id"]))
+
+
+def correction_histories(db,month,people):
+    histories = {(p["name"],p["personId"]):{} for p in people if p.get("personId")}
+    if not histories:
+        return histories
+    def stamp(ts):
+        return datetime.fromtimestamp(ts,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")
+    for r in db.execute("SELECT * FROM rest_corrections WHERE month=? ORDER BY id DESC",(month,)):
+        history = histories.get((r["name"],r["person"]))
+        if history is None:
+            continue
+        history.setdefault(str(r["day"]),[]).append(dict(
+            at=stamp(r["confirmed"]), checked=stamp(r["checked"]) if r["checked"] else "",
+            mode=r["mode"],before=json.loads(r["original"]),after=json.loads(r["target"]),
+            current=json.loads(r["observed"]) if r["observed"] else None))
+    return histories
+
+
+def correction_source(row):
+    if not row:
+        return False
+    if row["state"] == "done":
+        return True
+    if row["state"] != "cancelled":
+        return False
+    # A missing-only job leaves the previous monthly snapshot intact on cancellation.
+    try:
+        command = json.loads(row["command"])
+    except (ValueError, TypeError):
+        return False
+    return command == {"action":"missing", "month":row["month"]} and safe_result(row) is not None
+
+
+def review_current(db, month, review):
+    if not review:
+        return False
+    row = db.execute("SELECT * FROM months WHERE month=? AND job=?", (month,review["source"])).fetchone()
+    return correction_source(row)

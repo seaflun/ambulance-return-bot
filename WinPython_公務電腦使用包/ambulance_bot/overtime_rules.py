@@ -1,0 +1,222 @@
+"""Validate overtime records, staff identities, duty dates and reported attendance."""
+
+from datetime import datetime, timedelta, timezone
+import calendar
+import json
+import re
+import time
+
+from flask import abort
+
+
+def current_duty_month(month, now):
+    return month == fire_month(now)
+
+
+def fire_month(now):
+    duty = datetime.fromtimestamp(now,timezone(timedelta(hours=8))) - timedelta(hours=8)
+    return f"{duty.year-1911:03}-{duty.month:02}"
+
+
+def settle_rest(person):
+    """Project closed, unpaid slots for display only. Keep the raw sheet for Worker checks."""
+    waiting = set()
+    for row in person.get("rest_changes",[]):
+        if row[2]=="missed" and not row[5]:
+            waiting.add(row[0])
+            row[2] = "away"
+    if waiting:
+        person["rest_sheet"] = [r for r in person.get("rest_sheet",[]) if r[0] not in waiting or r[3]]
+
+
+def over_budget(items, month=None, now=None):
+    if month and current_duty_month(month,now if now is not None else time.time()):
+        return None
+    reductions = {}
+    for item in items:
+        if "floor" in item:
+            no = item["no"]
+            if item["old"]<=len(item["hours"]):
+                continue
+            reductions[no] = reductions.get(no,0)+item["old"]-len(item["hours"])
+            if item["total"]-reductions[no]<item["floor"]:
+                return no
+
+
+def staff_key(person):
+    """Use the name as a second check. Only unconverted records have a legacy key."""
+    if "personId" in person:
+        return (person["name"],person["personId"]) if person["personId"] else None
+    return (person["name"],str(person["number"])) if person["number"] else None
+
+
+def identity_warnings(person):
+    warnings = list(person.get("warnings",[]))
+    if person.get("role")=="分隊長":
+        return [w for w in warnings if w not in ("固定身分待核，已略過本人補查","固定身分待核，未連結跨月資料")]
+    if person.get("personId")=="":
+        warnings.append("固定身分待核，未連結跨月資料")
+    return warnings
+
+
+def check_person(result, data):
+    i = data.get("index")
+    if not result or type(i)!=int or not 0<=i<len(result["people"]):
+        abort(400)
+    p = result["people"][i]
+    if "personId" in p and (not p["personId"] or data.get("personId")!=p["personId"]):
+        abort(409)
+    return i
+
+
+def valid_ids(ids):
+    return (all(isinstance(k,str) and (not k or re.fullmatch("[a-p]{32}",k)) for k in ids)
+            and len(set(ids)-{""})==sum(bool(k) for k in ids))
+
+
+def bind_legacy(db, result, ids):
+    people,month = result["people"],result["month"]
+    if not isinstance(ids,list) or len(ids)!=len(people) or not valid_ids(ids):
+        abort(400)
+    for p,token in zip(people,ids):
+        if p.get("personId"):
+            continue
+        name,no = p["name"],str(p["number"])
+        if sum(x["name"]==name for x in people)!=1:
+            token = ""
+        p["personId"] = token
+        if token and no:
+            db.execute("INSERT OR IGNORE INTO rest_reasons SELECT month,name,?,day,reason FROM rest_reasons "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+            db.execute("INSERT OR IGNORE INTO public_reasons SELECT month,name,?,day,reason FROM public_reasons "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+            db.execute("INSERT OR IGNORE INTO travel_review SELECT month,?,name,day,digest FROM travel_review "
+                       "WHERE month=? AND name=? AND number=?",(token,month,name,no))
+
+
+def bind_current(db, data, now):
+    # Only bootstrap the active month. Never guess identities in retired rosters.
+    date = datetime.fromtimestamp(now,timezone(timedelta(hours=8)))
+    month = f"{date.year-1911:03}-{date.month:02}"
+    row = db.execute("SELECT * FROM months WHERE month=? AND state='done'",(month,)).fetchone()
+    result = safe_result(row)
+    if not result or all("personId" in p for p in result["people"]):
+        return
+    reply = data.get("binding")
+    if not reply:
+        return dict(job=row["job"], names=[p["name"] for p in result["people"]])
+    if reply.get("job")!=row["job"]:
+        return
+    bind_legacy(db,result,reply.get("ids"))
+    if not valid_result(result,month):
+        abort(409)
+    db.execute("UPDATE months SET result=? WHERE month=? AND job=?",
+               (json.dumps(result,ensure_ascii=False),month,row["job"]))
+
+
+def valid_changes(rows,days):
+    return isinstance(rows,list) and len(rows)<=2*days*24 and all(
+        isinstance(r,list) and len(r)==6 and type(r[0])==int and 1<=r[0]<=days
+        and isinstance(r[1],list) and 1<=len(r[1])<=24
+        and all(type(h)==int and 8<=h<32 for h in r[1])
+        and r[1]==list(range(r[1][0],r[1][-1]+1))
+        and r[2] in ("missed","paid","away","return")
+        and isinstance(r[3],str) and 0<len(r[3])<=40 and r[3].isprintable()
+        and all(isinstance(v,str) and re.fullmatch(r"\d{4}-\d\d-\d\d",v)
+                for v in (r[4:5] if r[2]=="missed" and r[5]=="" else r[4:])) for r in rows)
+
+
+def safe_result(row):
+    if row:
+        try:
+            result = json.loads(row["result"])
+            if valid_result(result, row["month"]):
+                result["people"].sort(key=lambda p: (
+                    int(p["number"]) if str(p["number"]).isdigit() and int(p["number"]) > 0 else 99999,
+                    p["name"]))
+                return result
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def valid_notices(items, days):
+    if not isinstance(items,dict):
+        return False
+    for day,refs in items.items():
+        if (str(day) not in {str(i) for i in range(1,days+1)}
+                or not isinstance(refs,list) or not 1<=len(refs)<=24):
+            return False
+        for ref in refs:
+            if not isinstance(ref,dict):
+                return False
+            if set(ref)=={"state"} and ref["state"] in ("查無通報","通報讀取不完整"):
+                continue
+            if (set(ref)!={"state","source","month","tab","row","title","hours","excerpt"}
+                    or ref["state"] not in ("符合","工時待確認","通報衝突","工時不符","路程待確認","通報讀取不完整")
+                    or not isinstance(ref["source"],str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}",ref["source"])
+                    or not isinstance(ref["month"],str) or not re.fullmatch(r"\d{3}-(?:0[1-9]|1[012])",ref["month"])
+                    or type(ref["tab"]) is not int or not 1<=ref["tab"]<=31
+                    or type(ref["row"]) is not int or not 3<=ref["row"]<=250
+                    or not isinstance(ref["title"],str) or not 1<=len(ref["title"])<=160
+                    or not isinstance(ref["excerpt"],str) or len(ref["excerpt"])>480
+                    or not isinstance(ref["hours"],list) or len(ref["hours"])>12
+                    or not all(isinstance(s,str) and re.fullmatch(r"\d\d-\d\d",s) for s in ref["hours"])):
+                return False
+    return True
+
+
+def valid_attendance_dates(stamps,days):
+    if not isinstance(stamps,dict) or len(stamps)>3*days:
+        return False
+    for key,value in stamps.items():
+        match = re.fullmatch(r"(?:approvals|hourly_leave|public_leave):([1-9]\d?)",key)
+        if not match or int(match[1])>days or not isinstance(value,str) or not re.fullmatch(r"\d{4}-\d\d-\d\d",value):
+            return False
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            return False
+    return True
+
+
+def valid_result(result, month):
+    if not isinstance(result,dict) or set(result)-{"redDays"} != {"month","people","rule","queried"} or result["month"] != month:
+        return False
+    people = result["people"]
+    if not isinstance(people,list) or not 1 <= len(people) <= 100:
+        return False
+    if re.search(r"[a-z][1289]\d{8}|tyfd\d+", json.dumps(result, ensure_ascii=False), re.I):
+        return False
+    if not all(isinstance(p,dict) for p in people) or not valid_ids([p.get("personId","") for p in people]):
+        return False
+    allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
+               "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
+    days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
+    red = result.get("redDays",[])
+    if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
+        return False
+    return all(isinstance(p,dict) and (set(p) - {"attendance_checked","personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+               and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
+               and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
+               and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
+                       for k in ("duty_hours","overtime_hours"))
+               and (p.get("basic_hours") is None or (type(p["basic_hours"]) is int and 0<=p["basic_hours"]<=744))
+               and valid_notices(p.get("notices",{}),days)
+               and isinstance(p.get("duty_slots",{}),dict)
+               and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)
+                       and all(type(h)==int and 8<=h<32 for h in slots)
+                       for d,slots in p.get("duty_slots",{}).items())
+               and valid_attendance_dates(p.get("attendance_checked",{}),days)
+               and valid_changes(p.get("rest_changes",[]),days)
+               and isinstance(p.get("rest_sheet",[]),list)
+               and all(isinstance(r,list) and len(r)==4 and all(type(r[i])==int for i in (0,1,3))
+                       and 1<=r[0]<=days and 1<=r[1]<=24 and isinstance(r[2],str) and len(r[2])<=40
+                       and (not r[3] or r[0]<r[3]<=days) for r in p.get("rest_sheet",[]))
+               and all(isinstance(p.get(key,{}),dict)
+               and all(str(day) in {str(i) for i in range(1,days+1)} and isinstance(periods,list)
+                       and 1 <= len(periods) <= 24 and all(isinstance(t,str) and re.fullmatch(
+                           r"(?:翌日 )?(?:[01]\d|2[0-3])(?::[0-5]\d)?-(?:翌日 )?(?:[01]\d|2[0-4])(?::[0-5]\d)?",t)
+                           for t in periods) for day,periods in p.get(key,{}).items()) for key in ("hourly_leave","public_leave"))
+               and all(isinstance(p[field],list) and len(p[field])==n
+                       for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)

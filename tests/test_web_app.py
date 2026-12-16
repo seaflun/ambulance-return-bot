@@ -66,6 +66,28 @@ class FakeDesktopRunner:
         return True
 
 
+def stylesheet_text(response):
+    """Compare CSS on both LF checkouts and CRLF Windows release packages."""
+    return response.get_data(as_text=True).replace("\r\n", "\n")
+
+
+class TaskDisplayTests(unittest.TestCase):
+    def test_task_display_retains_manual_confirmation_instead_of_marking_success(self):
+        for status in ("manual_confirmation_required", "fuel_waiting_confirmation"):
+            with self.subTest(status=status):
+                self.assertEqual(app_module.status_label(status), "待人工確認")
+                self.assertEqual(app_module.status_class(status), "waiting")
+                self.assertFalse(app_module.site_is_complete(status))
+
+    def test_task_display_missing_events_do_not_imply_a_zero_duration(self):
+        report = {"task": {"service_type": "disaster"}, "events": []}
+        timing = app_module.task_entry_timing(report)
+        self.assertIsNone(timing["total_seconds"])
+        self.assertEqual(list(timing["sites"]), app_module.SITE_RUN_ORDER)
+        self.assertEqual(app_module.public_pc_event_rows(report), [])
+        self.assertEqual(app_module.public_pc_site_failure_history(report, "vehicle_mileage"), [])
+
+
 class WebAppTests(unittest.TestCase):
     def test_notice_password_ajax_reports_safe_progress_and_keeps_existing_request(self):
         os.environ["WORKER_TOKEN"] = "fixture-worker-envelope-key-32-characters"
@@ -2153,7 +2175,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         body = html.unescape(response.data.decode("utf-8"))
         workspace_response = self.client.get("/static/sinposmart-workspace.css")
         self.assertEqual(workspace_response.status_code, 200)
-        workspace_css = workspace_response.data.decode("utf-8")
+        workspace_css = stylesheet_text(workspace_response)
         self.assertIn("SinpoSmart - 救護Worker", body)
         self.assertIn("救護各項設定", body)
         self.assertIn('href="/admin/vehicles"', body)
@@ -2376,7 +2398,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_shared_ui_stylesheet_supports_touch_and_accessibility_states(self):
         response = self.client.get("/static/sinposmart-ui.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn("--control-height: 48px", css)
@@ -2404,7 +2426,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_home_portal_cards_use_destination_colors(self):
         response = self.client.get("/static/sinposmart-ui.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn(".portal-card--duty {\n  --choice-color: #7657c8;", css)
@@ -2419,7 +2441,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_workspace_stylesheet_defines_shared_apple_design_surface(self):
         response = self.client.get("/static/sinposmart-workspace.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn(".workspace-page .app-content > form", css)
@@ -2442,7 +2464,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_workspace_pages_use_destination_colors(self):
         response = self.client.get("/static/sinposmart-workspace.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn("body.workspace-page--duty {\n  --accent: #7657c8;", css)
@@ -2452,7 +2474,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
             self.assertIn("--page-tint: #f1f7ff;", css)
             self.assertIn("linear-gradient(180deg, var(--page-tint) 0, #f5f5f7 34rem)", css)
             with self.client.get("/static/sinposmart-ui.css") as shared_response:
-                shared_css = shared_response.get_data(as_text=True)
+                shared_css = stylesheet_text(shared_response)
             self.assertIn(".app-shell {", shared_css)
             self.assertIn("width: min(1120px, 100%);", shared_css)
         finally:
@@ -2523,7 +2545,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
                 self.assertIn(f'<header class="page-chrome" data-page-accent="{accent}">', body)
 
     def test_page_chrome_keeps_mobile_and_accessibility_treatments(self):
-        css = self.client.get("/static/sinposmart-ui.css").data.decode("utf-8")
+        css = stylesheet_text(self.client.get("/static/sinposmart-ui.css"))
 
         self.assertIn("@media (max-width: 760px)", css)
         self.assertIn(".page-chrome {\n    align-items: stretch;\n    flex-direction: column;", css)
@@ -2537,8 +2559,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         duty_body = html.unescape(self.client.get("/admin/sinposmart", headers=headers).data.decode("utf-8"))
         ems_body = html.unescape(self.client.get("/app", headers=headers).data.decode("utf-8"))
         disaster_body = html.unescape(self.client.get("/app/disaster", headers=headers).data.decode("utf-8"))
-        base_css = self.client.get("/static/sinposmart-ui.css").data.decode("utf-8")
-        workspace_css = self.client.get("/static/sinposmart-workspace.css").data.decode("utf-8")
+        base_css = stylesheet_text(self.client.get("/static/sinposmart-ui.css"))
+        workspace_css = stylesheet_text(self.client.get("/static/sinposmart-workspace.css"))
 
         self.assertIn('class="button secondary header-navigation-button" href="/">返回首頁</a>', duty_body)
         self.assertEqual(2, ems_body.count("header-navigation-button"))
@@ -2566,7 +2588,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
     def test_workspace_package_controls_are_compact_and_keep_selected_state(self):
         css_response = self.client.get("/static/sinposmart-workspace.css")
-        css = css_response.data.decode("utf-8")
+        css = stylesheet_text(css_response)
         css_response.close()
         self.import_case_for_form(
             {
@@ -2591,7 +2613,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_workspace_stylesheet_separates_date_selection_and_pads_duty_cards(self):
         response = self.client.get("/static/sinposmart-workspace.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn(
@@ -2613,7 +2635,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
     def test_workspace_secondary_controls_restore_visible_foreground_colors(self):
         response = self.client.get("/static/sinposmart-workspace.css")
         try:
-            css = response.data.decode("utf-8")
+            css = stylesheet_text(response)
 
             self.assertEqual(200, response.status_code)
             self.assertIn(".workspace-page .clear-button,\n.workspace-page .icon-button", css)
@@ -2693,7 +2715,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
         response = self.client.get("/app/disaster")
         body = html.unescape(response.data.decode("utf-8"))
         workspace_css_response = self.client.get("/static/sinposmart-workspace.css")
-        workspace_css = workspace_css_response.data.decode("utf-8")
+        workspace_css = stylesheet_text(workspace_css_response)
         workspace_css_response.close()
 
         self.assertEqual(200, response.status_code)
@@ -2741,7 +2763,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
         disaster_body = html.unescape(self.client.get("/app/disaster").data.decode("utf-8"))
         workspace_css_response = self.client.get("/static/sinposmart-workspace.css")
-        workspace_css = workspace_css_response.data.decode("utf-8")
+        workspace_css = stylesheet_text(workspace_css_response)
         workspace_css_response.close()
         settings_body = html.unescape(
             self.client.get("/admin/disaster-vehicles", headers={"Host": "100.114.126.58:8080"}).data.decode("utf-8")
@@ -4841,6 +4863,10 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn("portal-card--entry", body)
         self.assertIn("portal-card--vehicle", body)
         self.assertIn('class="choice-card portal-card portal-card--updates" href="/updates"', body)
+
+    def test_overtime_console_and_admin_share_the_month_handler(self):
+        views = app_module.app.view_functions
+        self.assertIs(views["console_ot_month"], views["overtime_month"])
 
     @mock.patch.dict(os.environ, {"TASK_ENTRY_PORT":"8091","REMOTE_UPDATE_ADMIN_TOKEN":"test-admin"})
     def test_console_overtime_is_operation_only(self):
@@ -12126,10 +12152,10 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         body = html.unescape(response.data.decode("utf-8"))
 
         css_response = self.client.get("/static/sinposmart-ui.css")
-        css = css_response.data.decode("utf-8")
+        css = stylesheet_text(css_response)
         css_response.close()
         workspace_css_response = self.client.get("/static/sinposmart-workspace.css")
-        workspace_css = workspace_css_response.data.decode("utf-8")
+        workspace_css = stylesheet_text(workspace_css_response)
         workspace_css_response.close()
         self.assertIn(".page-chrome {\n    align-items: stretch;\n    flex-direction: column;", css)
         self.assertIn(".page-chrome__actions .button {\n    width: 100%;", css)
@@ -12150,7 +12176,7 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         body = html.unescape(response.data.decode("utf-8"))
         response.close()
         workspace_css_response = self.client.get("/static/sinposmart-workspace.css")
-        workspace_css = workspace_css_response.data.decode("utf-8")
+        workspace_css = stylesheet_text(workspace_css_response)
         workspace_css_response.close()
 
         self.assertIn('workspace-page--disaster-task', body)
