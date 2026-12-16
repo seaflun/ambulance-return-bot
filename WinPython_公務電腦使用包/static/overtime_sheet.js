@@ -425,6 +425,15 @@ function trainingBreaks(p,d){
   return parts.length?"推算"+parts.join("、"):"";
 }
 
+// Compare the entire JSON report except progress. A job ID alone cannot
+// detect changes to leave evidence, hour limits or a corrected schedule.
+function sameBusyReport(previous,next){
+  if(!previous.result||!previous.job||previous.job!==next.job||
+     !["queued","running"].includes(previous.state)||previous.state!==next.state)return false;
+  const report=({progress,...rest})=>JSON.stringify(rest);
+  return report(previous)===report(next);
+}
+
 function correctionChanged(record){
   return record.current!=null&&JSON.stringify(record.current)!==JSON.stringify(record.after);
 }
@@ -583,4 +592,4 @@ function restGroups(choices, by, person="", day="", source="", changeIds=new Set
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={sameBusyReport,restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

@@ -683,12 +683,18 @@ function openMonth(){
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
   clearBooks();books();reload();
 }
-async function reload(){
+async function reload(poll=false){
   const seq=++version;
   clearTimeout(timer);
   try{
     const next=await api("month",{month:month(),action:"read"});
     if(seq!==version)return;
+    if(poll===true&&sameBusyReport(current,next)){
+      current.progress=next.progress;
+      liveProgress(current);
+      timer=setTimeout(()=>reload(true),2500);
+      return;
+    }
     if(current.job!==next.job)restCache=null;
     const focus=current.result?.people?.[selected];
     if(focus?.personId&&next.result){
@@ -713,7 +719,7 @@ async function reload(){
       if(selected>=data().people.length)selected=0;
       overview();
     }
-    if(busy)timer=setTimeout(reload,2500);
+    if(busy)timer=setTimeout(()=>reload(true),2500);
   }catch(e){if(seq===version){error(e.message);$("query").disabled=true;$("status").textContent="讀取失敗，進度暫停更新";
     if(["running","queued"].includes(current.state))timer=setTimeout(reload,5000);}}
 }

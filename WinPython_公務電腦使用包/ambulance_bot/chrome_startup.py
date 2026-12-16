@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 from ctypes import wintypes
+from functools import partial
 from pathlib import Path, PureWindowsPath
 
 from selenium import webdriver
@@ -322,6 +323,57 @@ def _quit_late_driver(driver) -> None:
         pass
 
 
+class _DriverCloseState:
+    """Only the owning driver and its current timer share this lock."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.timer = None
+        self.closed = False
+
+    def arm(self, driver, label, seconds, delay):
+        timer = threading.Timer(delay, partial(self.on_timeout, driver, label, seconds))
+        timer.daemon = True
+        self.timer = timer
+        try:
+            timer.start()
+        except Exception:
+            self.timer = None
+            raise
+        return timer
+
+    def on_timeout(self, driver, label, seconds):
+        with self.lock:
+            if self.closed:
+                return
+            self.timer = None
+            if bool(getattr(driver, "_ambulance_operation_active", False)):
+                self.arm(driver, label, seconds, min(max(seconds / 10, 1), 60))
+                return
+            try:
+                driver.quit()
+                self.closed = True
+                print(f"[chrome] auto closed {label} after {seconds:g} seconds", flush=True)
+            except Exception as exc:
+                print(f"[chrome] auto close skipped {label}: {_short_error(exc)}", flush=True)
+
+
+def quit_managed_driver(driver) -> None:
+    state = getattr(driver, "_ambulance_close_state", None)
+    if not isinstance(state, _DriverCloseState):
+        driver.quit()
+        return
+    with state.lock:
+        if state.closed:
+            return
+        # A failed quit must leave the delayed fallback intact.
+        driver.quit()
+        state.closed = True
+        if state.timer is not None:
+            state.timer.cancel()
+            state.timer = None
+
+
 def schedule_driver_auto_close(driver: webdriver.Chrome, label: str = "Chrome") -> threading.Timer | None:
     quit_driver = getattr(driver, "quit", None)
     if not callable(quit_driver):
@@ -330,23 +382,18 @@ def schedule_driver_auto_close(driver: webdriver.Chrome, label: str = "Chrome") 
     if seconds <= 0:
         return None
 
-    def _arm(delay: float) -> threading.Timer:
-        timer = threading.Timer(delay, _close)
-        timer.daemon = True
-        timer.start()
-        return timer
-
-    def _close() -> None:
-        if bool(getattr(driver, "_ambulance_operation_active", False)):
-            _arm(min(max(seconds / 10, 1), 60))
-            return
+    state = getattr(driver, "_ambulance_close_state", None)
+    if not isinstance(state, _DriverCloseState):
+        state = _DriverCloseState()
         try:
-            quit_driver()
-            print(f"[chrome] auto closed {label} after {seconds:g} seconds", flush=True)
-        except Exception as exc:
-            print(f"[chrome] auto close skipped {label}: {_short_error(exc)}", flush=True)
+            driver._ambulance_close_state = state
+        except (AttributeError, TypeError):
+            pass  # Some third-party driver proxies do not allow extra attributes.
 
-    return _arm(seconds)
+    with state.lock:
+        if state.closed:
+            return None
+        return state.timer or state.arm(driver, label, seconds, seconds)
 
 
 def mark_driver_operation_active(driver: object, active: bool = True) -> None:

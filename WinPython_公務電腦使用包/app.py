@@ -69,8 +69,6 @@ from ambulance_bot.desktop_fast_runner import DesktopFastRunner
 from ambulance_bot.disaster_settings import (
     DEFAULT_DISASTER_VEHICLE_LABELS,
     delete_disaster_vehicle_record,
-    disaster_vehicle_options,
-    disaster_vehicle_recorder_codes,
     load_disaster_action_packages,
     load_disaster_vehicle_records,
     save_disaster_action_packages,

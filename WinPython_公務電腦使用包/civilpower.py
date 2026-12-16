@@ -26,6 +26,7 @@ from ambulance_bot.chrome_startup import (
     add_worker_chrome_options,
     create_chrome_driver_with_retry,
     mark_driver_operation_active,
+    quit_managed_driver,
 )
 from ambulance_bot.civilpower_roster import HOME_RESCUE_UNIT, normalize_roster_members
 from ambulance_bot.civilpower_records import (
@@ -397,7 +398,7 @@ def login_civilpower_and_get_driver(
         raise RuntimeError("內部入口網登入失敗，已依帳號優先順序重試：" + "；".join(errors))
     except Exception:
         if os.getenv("CIVILPOWER_CLOSE_BROWSER_ON_LOGIN_FAILURE", "false").strip().lower() in {"1", "true", "yes", "on"}:
-            driver.quit()
+            quit_managed_driver(driver)
         raise
 
 
@@ -2727,29 +2728,6 @@ def _load_task_checkpoint(artifacts_dir: Path, plan: CivilpowerTaskPlan) -> dict
     if not isinstance(payload, dict) or payload.get("fingerprint") != fingerprint:
         return {"fingerprint": fingerprint, "created_at": datetime.now().isoformat(timespec="seconds")}
     return payload
-
-
-def _plan_with_checkpointed_in_time(
-    plan: CivilpowerTaskPlan,
-    checkpoint: dict[str, object],
-) -> CivilpowerTaskPlan:
-    in_date = _clean_text(checkpoint.get("civilpower_in_date"))
-    in_time = normalize_hhmm(checkpoint.get("civilpower_in_time"))
-    if _date_parts(in_date) is None or not _valid_hhmm(in_time):
-        return plan
-    return replace(plan, in_date=_normalized_civilpower_date(in_date, "checkpoint"), in_time=in_time)
-
-
-def _record_checkpointed_in_time(
-    checkpoint: dict[str, object],
-    plan: CivilpowerTaskPlan,
-) -> None:
-    checkpoint["civilpower_in_date"] = plan.in_date
-    checkpoint["civilpower_in_time"] = plan.in_time
-
-
-def _checkpointed_civilpower_login_account(checkpoint: dict[str, object]) -> str:
-    return _clean_text(checkpoint.get("civilpower_login_account"))
 
 
 def _save_task_checkpoint(artifacts_dir: Path, plan: CivilpowerTaskPlan, checkpoint: dict[str, object]) -> None:

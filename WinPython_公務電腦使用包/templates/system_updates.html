@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.17.0122">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.17.0122') }}</p>
+          <h3>加快超勤預覽與進度更新，改善瀏覽器關閉流程</h3>
+        </div>
+        <span class="update-card__versions">2026.12.17.0122</span>
+      </header>
+      <ul>
+        <li>同月份重複預覽相同班表時重用解析結果。更換檔案或月份會重新計算，正式校正仍重新讀取班表。</li>
+        <li>整批讀取校正紀錄，按姓名和人員識別碼核對。查詢期間報表內容相同時只更新進度，保留斷線重試與校正提醒。</li>
+        <li>救護 Worker 主動關閉瀏覽器後取消延後關閉計時器，工作進行中仍延後自動關閉。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.16.2036">
       <header class="update-card__header">
         <div>

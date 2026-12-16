@@ -34,6 +34,7 @@ from .chrome_startup import (
     cleanup_worker_chrome_residue,
     create_webdriver_chrome_with_timeout,
     mark_driver_operation_active,
+    quit_managed_driver,
     schedule_driver_auto_close,
 )
 from .daily_vehicle_mileage import (
@@ -1282,7 +1283,7 @@ def _quit_driver(driver: webdriver.Chrome | None) -> None:
     if not callable(quit_driver):
         return
     try:
-        quit_driver()
+        quit_managed_driver(driver)
     except Exception as exc:
         print(f"[selenium] driver quit skipped: {exc}", flush=True)
 
@@ -5353,26 +5354,6 @@ def _find_vehicle_mileage_row_index(driver: webdriver.Chrome, previous_request: 
         )
     return exact_matches[0]
 
-
-
-def _vehicle_mileage_row_value(driver: webdriver.Chrome, row_index: int, field_name: str) -> str:
-    value = driver.execute_script(
-        """
-        const rowIndex = arguments[0];
-        const fieldName = arguments[1];
-        const grid = window.$ && $("#grid").data("kendoGrid");
-        if (!grid) return '';
-        const row = grid.dataSource.data()[rowIndex];
-        if (!row) return '';
-        return String(row.get ? row.get(fieldName) : row[fieldName] || '');
-        """,
-        row_index,
-        field_name,
-    )
-    value = str(value or "").strip()
-    if not value:
-        raise WebDriverException(f"vehicle mileage row value not found: {field_name}")
-    return value
 
 
 def _delete_vehicle_mileage_row(driver: webdriver.Chrome, previous_request: AmbulanceReturnRequest) -> str:

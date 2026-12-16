@@ -15,7 +15,7 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
-from ambulance_bot.chrome_startup import add_worker_chrome_options, create_chrome_driver_with_retry
+from ambulance_bot.chrome_startup import add_worker_chrome_options, create_chrome_driver_with_retry, quit_managed_driver
 from ambulance_bot.duty_credentials import DutyCredential, load_duty_credential, load_synced_worker_credential, task_login_credential_attempts
 from ambulance_bot.failure_evidence import augment_failure_detail, capture_failure_artifacts, compact_failure_text
 from ambulance_bot.models import AmbulanceReturnRequest
@@ -128,7 +128,7 @@ def login_and_get_driver(
             detail = f"{compact_failure_text(exc)} [failure_capture_error:{capture_exc.__class__.__name__}]"
         if os.getenv("DISINFECTION_CLOSE_BROWSER_ON_LOGIN_FAILURE", "true").strip().lower() in {"1", "true", "yes", "on"}:
             try:
-                driver.quit()
+                quit_managed_driver(driver)
             except Exception as quit_exc:
                 print(f"[disinfection] driver quit skipped: {quit_exc}", flush=True)
         raise RuntimeError(f"消毒紀錄登入失敗：{detail}") from exc

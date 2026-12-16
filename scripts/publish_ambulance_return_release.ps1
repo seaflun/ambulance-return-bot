@@ -14,7 +14,10 @@ if ([string]::IsNullOrWhiteSpace($resolvedTarget)) {
         throw "Could not resolve the current Git commit for the release tag."
     }
 }
-$TargetCommitish = $resolvedTarget
+$TargetCommitish = (& git -C $project rev-parse --verify --end-of-options "$resolvedTarget^{commit}")
+if ($LASTEXITCODE -ne 0 -or $TargetCommitish -notmatch "^[0-9a-fA-F]{40}$") {
+    throw "Cannot pin the release to a Git commit."
+}
 $updateDir = Join-Path $project "UPDATE"
 $versionPath = Join-Path $updateDir "ambulance-return-version.txt"
 $zipPath = Join-Path $updateDir "ambulance-return-public-package.zip"
@@ -33,7 +36,7 @@ foreach ($path in @($versionPath, $zipPath, $shaPath, $updaterPath)) {
     }
 }
 
-& python -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --version $Version --package $zipPath
+& python -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --version $Version --package $zipPath --git-ref $TargetCommitish
 if ($LASTEXITCODE -ne 0) { throw "System update notes verification failed; release stopped." }
 
 $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ambulance-return-release-" + $Version)

@@ -124,6 +124,23 @@ def book_roster(raw, month, *, with_hours=False, only_day=None):
         book.close()
 
 
+def make_plan_reader():
+    """Per-app preview only. Keep one parsed plan, never workbook bytes."""
+    from copy import deepcopy
+    cached = None
+
+    def read(raw, month):
+        nonlocal cached
+        key = (month, hashlib.sha256(raw).digest())
+        entry = cached
+        if entry is not None and entry[0] == key:
+            return deepcopy(entry[1])
+        plan = book_roster(raw, month, with_hours=True)
+        cached = (key, deepcopy(plan))
+        return plan
+    return read
+
+
 def rest_edges(db,month):
     """Read the last duty day and next month repayment evidence from the selected books."""
     from werkzeug.exceptions import HTTPException
@@ -487,19 +504,21 @@ def compare_corrections(db,result,command,now):
                        (json.dumps(current),now,row["id"]))
 
 
-def correction_history(db,month,person):
-    history = {}
-    if not person.get("personId"):
-        return history
+def correction_histories(db,month,people):
+    histories = {(p["name"],p["personId"]):{} for p in people if p.get("personId")}
+    if not histories:
+        return histories
     def stamp(ts):
         return datetime.fromtimestamp(ts,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")
-    for r in db.execute("""SELECT * FROM rest_corrections WHERE month=? AND person=? AND name=?
-                           ORDER BY id DESC""",(month,person["personId"],person["name"])):
+    for r in db.execute("SELECT * FROM rest_corrections WHERE month=? ORDER BY id DESC",(month,)):
+        history = histories.get((r["name"],r["person"]))
+        if history is None:
+            continue
         history.setdefault(str(r["day"]),[]).append(dict(
             at=stamp(r["confirmed"]), checked=stamp(r["checked"]) if r["checked"] else "",
             mode=r["mode"],before=json.loads(r["original"]),after=json.loads(r["target"]),
             current=json.loads(r["observed"]) if r["observed"] else None))
-    return history
+    return histories
 
 
 def due_months(now):
@@ -1057,7 +1076,43 @@ def save_notice_links(db,row,data,token,sheet=None):
     return dict(count=count)
 
 
+def _month_progress(db,month,row,now):
+    if row["state"] not in ("running","queued","failed"):
+        return None
+    step = db.execute("SELECT started,changed,code,count,total,number FROM query_progress "
+                      "WHERE month=? AND job=?", (month,row["job"])).fetchone()
+    progress = dict(step) if step else dict(started=row["updated"],changed=row["updated"],
+        code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
+    progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
+    return progress
+
+
+def _enrich_month_result(db,month,now,result,folder,logger):
+    """Enrich the response copy only, without persisting display-only changes."""
+    if month < fire_month(now):
+        for person in result["people"]:
+            settle_rest(person)
+    evidence = folder / "signed_hours.json"
+    if evidence.is_file():
+        try:
+            records = json.loads(evidence.read_text("utf8"))
+            for person in result["people"]:
+                signed_hours(person,month,records)
+        except (OSError,ValueError,TypeError,KeyError):
+            logger.warning("Cannot verify signed training hours")
+    histories = correction_histories(db,month,result["people"])
+    for person in result["people"]:
+        person["warnings"] = identity_warnings(person)
+        history = histories.get((person["name"],person.get("personId")))
+        if history:
+            person["corrections"] = history
+    travel_review(db,month,result)
+    attach_manual_notices(db,result)
+    return attach_office(db,result,month,folder/"office_calendar.json")
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
+    read_plan = make_plan_reader()
     try:
         maintain_audit((storage()/"overtime").resolve())
         ready = True
@@ -1310,7 +1365,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
                     members = {staff_key(p):p for p in saved["people"] if p.get("personId")}
-                    histories = {key:correction_history(db,month,p) for key,p in members.items()}
+                    histories = correction_histories(db,month,members.values())
                     for item in items.values():
                         key = (item["name"],item.get("personId"))
                         if key not in members:
@@ -1380,7 +1435,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
             raw = book_bytes(folder, selected)
             try:
-                return response(plans=book_roster(raw, month, with_hours=True))
+                return response(plans=read_plan(raw, month))
             except Exception:
                 abort(422)
         now = int(time.time())
@@ -1483,38 +1538,15 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if row["state"] == "done" and not result:
                     return response(state="invalid", job=visible_job(row), result=None, limits=hour_limits(db, month), annual=annual_rule(db, month),
                                     info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
-                progress = None
-                if row["state"] in ("running","queued","failed"):
-                    step = db.execute("SELECT started,changed,code,count,total,number FROM query_progress "
-                                      "WHERE month=? AND job=?", (month,row["job"])).fetchone()
-                    progress = dict(step) if step else dict(started=row["updated"],changed=row["updated"],
-                        code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
-                    progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
+                progress = _month_progress(db,month,row,now)
+                public_reasons = {}
                 if result:
-                    if month < fire_month(now):
-                        for person in result["people"]:
-                            settle_rest(person)
-                    evidence = storage() / "overtime" / "signed_hours.json"
-                    if evidence.is_file():
-                        try:
-                            records = json.loads(evidence.read_text("utf8"))
-                            for person in result["people"]:
-                                signed_hours(person,month,records)
-                        except (OSError,ValueError,TypeError,KeyError):
-                            app.logger.warning("Cannot verify signed training hours")
-                    for person in result["people"]:
-                        person["warnings"] = identity_warnings(person)
-                        history = correction_history(db,month,person)
-                        if history:
-                            person["corrections"] = history
-                    travel_review(db,month,result)
-                    attach_manual_notices(db,result)
-                    public_reasons = attach_office(db,result,month,storage()/"overtime"/"office_calendar.json")
+                    public_reasons = _enrich_month_result(db,month,now,result,storage()/"overtime",app.logger)
                 return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
                                 seconds=timing[0] if timing else None,
                                 job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
                                 canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
-                                publicReasons=public_reasons if result else {},
+                                publicReasons=public_reasons,
                                 restReasons=day_reasons(db, month, result))
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):

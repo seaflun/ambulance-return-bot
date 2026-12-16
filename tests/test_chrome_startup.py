@@ -670,6 +670,75 @@ class ChromeStartupTests(unittest.TestCase):
         self.assertIsNotNone(driver)
         self.assertEqual(timers, [])
 
+    def test_auto_close_explicit_quit_cancels_current_retry_and_stale_callbacks(self):
+        from ambulance_bot.selenium_local import _quit_driver
+        driver = SimpleNamespace(quit=mock.Mock())
+        timers = []
+        def create(delay, callback):
+            timer = mock.Mock(callback=callback)
+            timers.append(timer)
+            return timer
+        with mock.patch.dict(os.environ, {"WORKER_BROWSER_AUTO_CLOSE_SECONDS": "60"}), mock.patch.object(
+            chrome_startup.threading, "Timer", side_effect=create
+        ):
+            chrome_startup.mark_driver_operation_active(driver)
+            first = chrome_startup.schedule_driver_auto_close(driver)
+            first.callback()
+            self.assertEqual(len(timers), 2)
+            chrome_startup.mark_driver_operation_active(driver, False)
+            _quit_driver(driver)
+            timers[1].cancel.assert_called_once()
+            first.callback()
+            timers[1].callback()
+            driver.quit.assert_called_once()
+
+    def test_auto_close_survives_unsuccessful_explicit_quit(self):
+        driver = SimpleNamespace(quit=mock.Mock(side_effect=[RuntimeError("busy"), None]))
+        with mock.patch.dict(os.environ, {"WORKER_BROWSER_AUTO_CLOSE_SECONDS": "60"}), mock.patch.object(
+            chrome_startup.threading, "Timer"
+        ) as make:
+            timer = chrome_startup.schedule_driver_auto_close(driver)
+            with self.assertRaises(RuntimeError):
+                chrome_startup.quit_managed_driver(driver)
+            timer.cancel.assert_not_called()
+            make.call_args.args[1]()
+            self.assertEqual(driver.quit.call_count, 2)
+
+    def test_auto_close_repeated_deferrals_and_simultaneous_quit(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        driver = SimpleNamespace(quit=mock.Mock())
+        timers = []
+        def create(delay, callback):
+            timer = SimpleNamespace(start=lambda: None, cancel=mock.Mock(), callback=callback)
+            timers.append(timer)
+            return timer
+
+        with mock.patch.dict(os.environ, {"WORKER_BROWSER_AUTO_CLOSE_SECONDS": "600"}), mock.patch.object(
+            chrome_startup.threading, "Timer", new=create
+        ):
+            chrome_startup.mark_driver_operation_active(driver)
+            timer = chrome_startup.schedule_driver_auto_close(driver)
+            for _ in range(1440):
+                timer.callback()
+                timer = timers[-1]
+                self.assertIs(chrome_startup.schedule_driver_auto_close(driver), timer)
+            self.assertEqual(len(timers), 1441)
+            driver.quit.assert_not_called()
+            chrome_startup.mark_driver_operation_active(driver, False)
+            barrier = threading.Barrier(2, timeout=5)
+            def close(callback):
+                barrier.wait()
+                callback()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                expiry = pool.submit(close, timer.callback)
+                explicit = pool.submit(close, lambda: chrome_startup.quit_managed_driver(driver))
+                expiry.result(timeout=5)
+                explicit.result(timeout=5)
+            driver.quit.assert_called_once()
+            self.assertIsNone(chrome_startup.schedule_driver_auto_close(driver))
+
     def test_auto_close_defers_while_worker_operation_is_active(self):
         timers = []
 

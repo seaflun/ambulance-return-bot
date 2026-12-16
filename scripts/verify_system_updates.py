@@ -1,5 +1,8 @@
 """Reject releases whose user-facing update page is missing or stale."""
 import argparse
+import ast
+import hashlib
+import subprocess
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -73,12 +76,79 @@ def verify_duty_history(text):
     return versions[0]
 
 
+def check_python_member(name, raw):
+    """Reject syntax failures and accidental shadowing of undecorated definitions."""
+    tree = compile(raw, name, "exec", flags=ast.PyCF_ONLY_AST)
+    compile(tree, name, "exec")
+    scopes = [tree] + [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]
+    for scope in scopes:
+        seen = {}
+        for node in scope.body:
+            if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.decorator_list:
+                continue
+            if node.name in seen:
+                raise ValueError(f"{name}: duplicate {node.name} at {seen[node.name]} and {node.lineno}")
+            seen[node.name] = node.lineno
+
+
+def verify_git_package(root, archive, ref):
+    """Compare ZIP members to a fixed Git object without checking out its files."""
+    prefix = "WinPython_公務電腦使用包/"
+    if not re.fullmatch("[0-9a-fA-F]{40}", ref):
+        raise ValueError("Expected a full Git object ID")
+    listing = subprocess.check_output(
+        ["git", "-C", str(root), "ls-tree", "-rz", ref, "--", prefix]
+    ).decode("utf-8")
+    blobs = {}
+    for line in listing.rstrip("\0").split("\0"):
+        meta, name = line.split("\t", 1)
+        mode, kind, digest = meta.split()
+        if mode not in ("100644", "100755") or kind != "blob":
+            raise ValueError("Unexpected Git file type")
+        blobs[name] = digest
+    names = archive.namelist()
+    if len(names) != len(set(names)):
+        raise ValueError("Duplicate ZIP entry")
+    manifest = prefix + "UPDATE_MANIFEST.json"
+    if manifest not in names:
+        raise ValueError("Missing update manifest")
+    index = json.loads(archive.read(manifest).decode("utf-8-sig"))
+    # Write-UpdateManifest manages itself, not the local launcher.
+    managed = [n[len(prefix):] for n in names if n != prefix + "UPDATE_PACKAGE.bat"]
+    if index.get("schema_version") != 1 or sorted(index["files"]) != sorted(managed):
+        raise ValueError("Update manifest differs from Git")
+    names.remove(manifest)
+    if set(names) != set(blobs):
+        raise ValueError("ZIP inventory differs from Git")
+    mismatches = []
+    for name, digest in blobs.items():
+        raw = archive.read(name)
+        if name.endswith((".py", ".pyw")):
+            check_python_member(name, raw)
+        if Path(name).suffix.lower() in (".py", ".pyw", ".qml", ".js", ".css", ".html", ".bat", ".vbs", ".ps1", ".json", ".md", ".txt", ".example", ".cer"):
+            raw = raw.replace(b"\r\n", b"\n")
+        variants = [raw]
+        # The Windows and PowerShell Core builders emit different UTF-8 markers.
+        if name[len(prefix):] in {"VERSION.txt", "README_公務電腦.txt", "check_environment.py",
+                                  "RUN_WORKER_GUI_WINPYTHON.bat", "SETUP_WINPYTHON.bat",
+                                  "find_winpython.ps1", "install_startup_shortcut.ps1"}:
+            bom = b"\xef\xbb\xbf"
+            variants.append(raw[len(bom):] if raw.startswith(bom) else bom + raw)
+        if not any(hashlib.sha1(b"blob %d\0" % len(v) + v).hexdigest() == digest for v in variants):
+            mismatches.append(name)
+    if mismatches:
+        raise ValueError("ZIP differs from Git: " + ", ".join(mismatches[:12]))
+
+
 def main():
     runtime = Path(__file__).resolve().parents[1] / "WinPython_公務電腦使用包"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version")
     parser.add_argument("--template", type=Path, default=runtime / "templates/system_updates.html")
     parser.add_argument("--package", type=Path)
+    parser.add_argument("--git-ref")
     parser.add_argument("--duty-history", type=Path, default=runtime / "templates/sinposmart_update_history.json")
     args = parser.parse_args()
     version = args.version or (runtime / "VERSION.txt").read_text(encoding="utf-8-sig").strip()
@@ -89,6 +159,8 @@ def main():
         duty_version = verify_duty_history(duty_source.decode("utf-8-sig"))
         if args.package:
             with zipfile.ZipFile(args.package) as archive:
+                if args.git_ref:
+                    verify_git_package(runtime.parent, archive, args.git_ref)
                 prefix = "WinPython_公務電腦使用包/"
                 if archive.read(prefix + "VERSION.txt").decode("utf-8-sig").strip() != version:
                     raise ValueError("Packaged version does not match release version.")
@@ -96,7 +168,7 @@ def main():
                     raise ValueError("Packaged updates page does not match the reviewed source.")
                 if archive.read(prefix + "templates/sinposmart_update_history.json") != duty_source:
                     raise ValueError("Packaged duty update history does not match the reviewed source.")
-    except (ValueError, OSError, KeyError, zipfile.BadZipFile) as error:
+    except (SyntaxError, ValueError, OSError, KeyError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         print(f"System updates check failed: {error}", file=sys.stderr)
         return 1
     print(f"System updates verified: {version}; duty history: {duty_version}")

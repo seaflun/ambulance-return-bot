@@ -3676,9 +3676,11 @@ process.stdout.write(JSON.stringify(states));
         items=[dict(no=2,day=d,name="甲",personId="a"*32,hours=[30,31],before=web.rest_signature(p,d))
                for d in (1,2)]
         web.log_corrections(db,team,items,[],10)
-        self.assertFalse(web.correction_history(db,"115-12",p))
+        def lookup(month,person):
+            return web.correction_histories(db,month,[person]).get((person["name"],person.get("personId")))
+        self.assertFalse(lookup("115-12",p))
         web.log_corrections(db,team,items,[[2,1],[2,1],[8,2]],11)
-        def history():return web.correction_history(db,"115-12",p)
+        def history():return lookup("115-12",p)
         self.assertEqual(list(history()),["1"])
         self.assertIsNone(history()["1"][0]["current"])
         p["number"]="25"
@@ -3693,9 +3695,9 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(history()["1"][0]["current"],[30,31])
         refresh(dict(action="duty",index=0))
         self.assertEqual(history()["1"][0]["current"],[8,9])
-        self.assertFalse(web.correction_history(db,"115-12",dict(p,personId="b"*32)))
-        self.assertFalse(web.correction_history(db,"115-12",dict(p,name="乙")))
-        self.assertFalse(web.correction_history(db,"116-12",p))
+        self.assertFalse(lookup("115-12",dict(p,personId="b"*32)))
+        self.assertFalse(lookup("115-12",dict(p,name="乙")))
+        self.assertFalse(lookup("116-12",p))
         web.log_corrections(db,dict(team,job="two"),items,[[2,1]],30)
         self.assertEqual(len(history()["1"]),2)
         self.assertIsNone(history()["1"][0]["current"])
@@ -3938,6 +3940,84 @@ process.stdout.write(JSON.stringify(states));
         self.assertNotEqual(manual_notice_state(p,17,proof),"符合")
         p["public_leave"]["16"]=["翌日 06-翌日 08"]
         self.assertEqual(manual_notice_state(p,17,proof),"差勤時段不符")
+
+    def test_overtime_progress_tracks_only_current_job_and_preserves_stall_boundary(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.execute("CREATE TABLE query_progress(month,job,started,changed,code,count,total,number)")
+        db.execute("INSERT INTO query_progress VALUES('115-12','old',0,1,'read',1,2,'3')")
+        row=dict(state="queued",job="new",updated=10)
+        progress=web._month_progress(db,"115-12",row,99)
+        self.assertEqual((progress["code"],progress["stalled"]),("queued",False))
+        row["state"]="running"
+        self.assertEqual(web._month_progress(db,"115-12",row,100)["code"],"legacy")
+        db.execute("INSERT INTO query_progress VALUES('115-12','new',5,20,'read',1,2,'3')")
+        self.assertFalse(web._month_progress(db,"115-12",row,109)["stalled"])
+        row["state"]="failed"
+        self.assertTrue(web._month_progress(db,"115-12",row,110)["stalled"])
+        row["state"]="done"
+        self.assertIsNone(web._month_progress(db,"115-12",row,111))
+
+    def test_overtime_month_bad_evidence_keeps_identity_history_and_office_review(self):
+        from unittest.mock import Mock, patch
+        from ambulance_bot import overtime_web as web
+        with tempfile.TemporaryDirectory() as temp:
+            folder=Path(temp)
+            (folder/"signed_hours.json").write_text("malformed",encoding="utf8")
+            result={"people":[dict(name="甲",personId=key) for key in ("a","b")]}
+            logger=Mock()
+            with patch.object(web,"fire_month",return_value="115-12"), patch.object(web,"settle_rest") as settle, \
+                    patch.object(web,"correction_histories",return_value={("甲","b"):{"16":[1]}}), \
+                    patch.object(web,"identity_warnings",return_value=["review"]), patch.object(web,"travel_review"), \
+                    patch.object(web,"attach_manual_notices"), patch.object(web,"attach_office",return_value={"ok":1}):
+                for month in ("115-11","115-12"):
+                    self.assertEqual(web._enrich_month_result(None,month,0,result,folder,logger),{"ok":1})
+                self.assertEqual(logger.warning.call_count,2)
+                self.assertEqual(settle.call_count,2)
+                self.assertNotIn("corrections",result["people"][0])
+                self.assertEqual(result["people"][1]["corrections"],{"16":[1]})
+                self.assertEqual(result["people"][0]["warnings"],["review"])
+
+    def test_overtime_plan_cache(self):
+        from unittest.mock import patch
+        from ambulance_bot import overtime_web as web
+        read = web.make_plan_reader()
+        with patch.object(web,"book_roster",side_effect=lambda *a,**k: [(3,"甲",{16:[30,31]})]) as parse:
+            read(b"a","115-12")[0][2][16].clear()
+            self.assertEqual(read(b"a","115-12")[0][2][16],[30,31])
+            self.assertEqual(parse.call_count,1)
+            read(b"b","115-12")
+            read(b"b","116-12")
+            read(b"a","115-12")
+            self.assertEqual(parse.call_count,4)
+            parse.side_effect=ValueError
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    read(b"invalid","115-12")
+            self.assertEqual(parse.call_count,6)
+
+    def test_overtime_history_batch(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        web.ensure_corrections(db)
+        people=[dict(name="甲",personId=str(i)) for i in range(25)]
+        for i in range(2):
+            db.execute("INSERT INTO rest_corrections VALUES(NULL,?,?,?,?,?,?,?,?,?,?,?)",
+                       ("115-12","1","甲",16,str(i),"rest",10+i,"[]",str([i]),None,None))
+        events=[]
+        db.set_trace_callback(events.append)
+        histories=web.correction_histories(db,"115-12",people)
+        self.assertEqual(len(events),1)
+        self.assertEqual([r["after"] for r in histories["甲","1"]["16"]],[[1],[0]])
+        self.assertFalse(histories["甲","2"])
+        self.assertFalse(web.correction_histories(db,"115-11",people)["甲","1"])
+        self.assertFalse(web.correction_histories(db,"115-12",[dict(name="乙",personId="1")])["乙","1"])
 
     def test_travel_with_separate_rest(self):
         from ambulance_bot.overtime_web import travel_duty_matches

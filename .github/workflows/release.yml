@@ -54,7 +54,7 @@ jobs:
                   throw "Missing release asset: $path"
               }
           }
-          python -X utf8 scripts/verify_system_updates.py --version $env:AMBULANCE_RETURN_VERSION --package UPDATE/ambulance-return-public-package.zip
+          python -X utf8 scripts/verify_system_updates.py --version $env:AMBULANCE_RETURN_VERSION --package UPDATE/ambulance-return-public-package.zip --git-ref $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { throw "Packaged system update notes do not match." }
 
       - name: Publish GitHub release

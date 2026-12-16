@@ -5,6 +5,66 @@ const rule={monthly:2,member:2,officer:2,extra:0};
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>{
+  const {sameBusyReport}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const source=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const reloadSource=source.slice(source.indexOf("async function reload("),source.indexOf("async function submit("));
+  const pending=new Set(), errors=[];
+  let draws=0, ticks=0, elapsed=0, count=0;
+  const live={state:"running",job:"job",result:{people:[{personId:"1",name:"甲"}],queried:"2026-12-16T09:00"}};
+  const read=async()=>({...live,progress:{count:++count}});
+  const ctx={sameBusyReport,version:0,timer:null,current:{},selected:0,restCache:null,
+    api:read,month:()=>"115-12",data:()=>ctx.current.result,
+    $:()=>({classList:{toggle(){}},querySelector:()=>({})}),placeTools(){},queryState(){},
+    overview(){draws++;},liveProgress(){ticks++;},error(message){errors.push(message);},
+    setTimeout(fn,ms){const task={fn,ms};pending.add(task);return task;},
+    clearTimeout(task){pending.delete(task);}};
+  require("node:vm").runInNewContext(reloadSource,ctx);
+  async function step(delay=2500){
+    assert.equal(pending.size,1);
+    const [task]=pending;
+    pending.delete(task);
+    assert.equal(task.ms,delay);
+    elapsed+=task.ms;
+    await task.fn();
+  }
+  await ctx.reload();
+  for(let i=0;i<34560;i++)await step();
+  assert.deepEqual([elapsed,ticks,draws,ctx.current.progress.count],[86400000,34561,1,34561]);
+  ctx.api=async()=>{throw new Error("offline");};
+  await step();
+  assert.deepEqual(errors,["offline"]);
+  ctx.api=read;
+  await step(5000);
+  assert.equal(draws,2);
+  live.limits={duty:5};
+  await step();
+  assert.equal(draws,3);
+  let finish;
+  ctx.api=()=>new Promise(resolve=>{finish=resolve;});
+  const stale=step();
+  ctx.api=async()=>({...live,job:"later",state:"done"});
+  await ctx.reload();
+  finish({...live,state:"running"});
+  await stale;
+  assert.equal(ctx.current.job,"later");
+  assert.equal(draws,4);
+  assert.equal(pending.size,0);
+  assert.deepEqual(errors,["offline"]);
+});
+
+test("進度輪詢只略過內容完全相同的忙碌報表",()=>{
+  const {sameBusyReport}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const row={state:"running",job:"job",result:{people:[p]},limits:{duty:5},progress:{count:1}};
+  const next=JSON.parse(JSON.stringify(row));
+  next.progress.count++;
+  assert.equal(sameBusyReport(row,next),true);
+  for(const change of [{state:"failed"},{state:"done"},{state:"queued"},{job:"new"},{limits:{duty:3}},
+    {result:null},{publicReasons:{1:"異動"}},{result:{people:[{...p,number:"3"}]}}])
+    assert.equal(sameBusyReport(row,{...next,...change}),false);
+  for(const state of ["done","cancelled","failed"])
+    assert.equal(sameBusyReport({...row,state},{...next,state}),false);
+});
 test("連公事由同步到備註和通報，不改動時數或其他假別",()=>{
   const x={top:["連公","連公","公"],details:{2:[["公假","08-16","8",""]]}};
   const r=run({...x,publicReasons:{1:"救助複訓",2:"安全講習",3:"不套用"}});
