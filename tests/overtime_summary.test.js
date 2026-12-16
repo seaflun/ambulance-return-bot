@@ -215,6 +215,17 @@ test("travel is exempt only with verified evidence, shortage stays visible",()=>
   assert.equal(run({...x,travel:{2:"mismatch"}}).state,"error");
   assert.equal(run({workdays:2},2).shortage,2);
 });
+test("翌日06–08已含07–08路程，只算兩小時且保留整段休息",()=>{
+  const {restComparison}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const item={...p,lower:["","公1",""],travel:{2:"auto"},public_leave:{2:["翌日 07-08"]},
+    details:{2:[["休息","06–08","2",""]]},notices:{2:[{state:"符合",linkedDay:3,source:"a"}]}};
+  const r=auditRow(item,rule,12,3,{2:[30,31]});
+  assert.equal(r.hours,2);
+  assert.equal(r.leave.length,0);
+  assert.deepEqual(r.differences,[]);
+  assert.equal(restComparison(item,2,{2:[30,31]}).included,true);
+  assert.equal(restComparison(item,2,{2:[8,9]}).different,true);
+});
 test("verified travel keeps the separate ordinary rest under review until the roster matches",()=>{
   const item={...p,top:["⊙","休2休1","⊙"],lower:["","公1",""],travel:{2:"auto"},
     public_leave:{2:["翌日 07-08"]},details:{2:[["休息","08–10","2",""],["休息","07–08","1",""]]}};

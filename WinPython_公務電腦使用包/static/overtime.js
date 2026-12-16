@@ -1657,12 +1657,13 @@ function render(){
 
     if(p.travel?.[d]==="mismatch"&&!p.notices?.[d]?.some(ref=>ref.linkedDay))msg.push("路程假與登打不符");
     const publicDay=plan?.[d]==="公假";
-    const {actual,expected,different,split,start}=restComparison(p,d,plan);
+    const {actual,expected,different,split,start,included}=restComparison(p,d,plan);
     if(different&&!delayed)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
     const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
-    const recorded=split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
+    const recorded=included?restText(actual)+"（含"+restText(actual.filter(h=>h>=start))+" 路程）":
+      split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
     if(upper.trim()==="連公"){

@@ -2208,7 +2208,8 @@ def travel_duty_matches(upper,details,start,hours):
             return False
         occupied.update(slots)
         durations.append(duration)
-        matched |= a==start and b==8 and duration==hours
+        # A longer rest ending at the fire-day boundary can include the entire trip.
+        matched |= offset+duration==32 and 0<hours<=duration and (start+hours)%24==8
     return matched and sorted(durations)==sorted(map(int,re.findall(r"休(\d+)",upper)))
 
 

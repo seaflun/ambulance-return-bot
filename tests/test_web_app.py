@@ -3944,6 +3944,10 @@ process.stdout.write(JSON.stringify(states));
         ordinary=["休息","08–10","2",""]
         travel=["休息","07–08","1",""]
         self.assertTrue(travel_duty_matches("休2休1",[ordinary,travel],7,1))
+        covered=[["休息","06–08","2",""]]
+        self.assertTrue(travel_duty_matches("休2",covered,7,1))
+        self.assertFalse(travel_duty_matches("休2",covered,5,3))
+        self.assertFalse(travel_duty_matches("休2",[["休息","05–07","2",""]],6,2))
         self.assertTrue(travel_duty_matches("休1休2",[travel,ordinary],7,1))
         self.assertFalse(travel_duty_matches("休2休1",[ordinary,["休息","06–07","1",""]],7,1))
         self.assertFalse(travel_duty_matches("休2休1",[["休息","06–08","2",""],travel],7,1))
@@ -3981,6 +3985,11 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(p["notices"]["1"][0]["state"],"差勤待核")
             self.assertEqual(p["notices"]["1"][0]["linkedDay"],2)
             self.assertFalse(p["public_leave"])
+            p.update(notices={},travel={},public_leave={"1":["翌日 07-08"]},top=["休2",p["top"][1]])
+            p["details"]["1"]=[["休息","06–08","2",""]]
+            attach_manual_notices(db,result)
+            self.assertEqual(p["travel"]["1"],"auto")
+            self.assertEqual(p["notices"]["2"][0]["state"],"差勤待核")
             p.update(notices={},travel={},public_leave={"1":["翌日 07-翌日 08"],"2":["08-18"]})
             attach_manual_notices(db,result)
             self.assertEqual([p["notices"][k][0]["state"] for k in ("1","2")],["符合","符合"])

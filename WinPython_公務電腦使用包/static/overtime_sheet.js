@@ -321,12 +321,14 @@ function restComparison(p,day,plan){
   const segment=travel&&periods.length===1&&/^(?:翌日 )?(\d\d)(?::00)?[-–](?:翌日 )?08(?::00)?$/.exec(periods[0]);
   const start=segment&&(+segment[1]<8?24:0)+Number(segment[1]);
   const split=!!(segment&&actual?.includes(start)&&actual.some(h=>h<start));
+  const included=split&&actual.includes(start-1)&&Array.isArray(expected)&&
+    actual.join(",")===expected.join(",")&&actual.at(-1)===31;
   const exempt=(travel&&!split)||hourlyDay(p,day)||expected==="公假";
   const comparable=!exempt&&Array.isArray(expected)&&expected.length>0;
   const adjustment=changeTarget(p,day,plan);
   const ordinary=slots=>split?slots.filter(h=>h<start):slots;
   const different=!!(comparable&&actual&&ordinary(adjustment?.target||expected).join(",")!==ordinary(actual).join(","));
-  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual,split,start};
+  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual,split,start,included};
 }
 
 // The duty system can revise basic hours after a disaster closure.
@@ -581,4 +583,4 @@ function restGroups(choices, by, person="", day="", source="", changeIds=new Set
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
