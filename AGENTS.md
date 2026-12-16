@@ -9,6 +9,10 @@
 - Priority order is: direct user instructions; this `AGENTS.md`, safety, deployment, and data-governance rules; project-specific skills; Matt Pocock engineering skills; then general development habits. Commit, release, deployment, deletion, and production changes still require the applicable project rules and user authorization.
 - Historical `docs/superpowers/` documents are retained as records only. Do not restore or depend on the removed `project_skills/superpowers/` skill bundle.
 
+## 超勤管理發布授權
+
+使用者已常設授權超勤管理修正。完成修正並通過測試與審查後，主動提交、推送、發布 GitHub Release、部署 NAS、重啟服務、更新公務電腦 Worker 並驗證結果，無須使用者逐次重申。僅包含超勤管理修正及其必要測試、版本與更新日誌，排除無關修改。遵守既有備份、閒置檢查與驗證流程。若使用者另有限制、只要求查詢或未產生修正，不自動發布。
+
 ## Project
 
 Current local path:
