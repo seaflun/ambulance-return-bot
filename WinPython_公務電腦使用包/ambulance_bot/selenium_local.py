@@ -2709,6 +2709,30 @@ def _add_vehicle_mileage_record(
     progress: Callable[[str], None] | None = None,
     previous_request: AmbulanceReturnRequest | None = None,
 ) -> str:
+    # Keep every read, including the pre-write comparison and readback, on fresh PPE pages.
+    cdp = driver.execute_cdp_cmd if isinstance(driver, webdriver.Chrome) else None
+    if cdp:
+        cdp("Network.enable", {})
+        cdp("Network.setCacheDisabled", {"cacheDisabled": True})
+    try:
+        return _process_vehicle_mileage_record(
+            driver, request, artifacts_dir, cancel_check, progress, previous_request,
+        )
+    finally:
+        if cdp:
+            try:
+                cdp("Network.setCacheDisabled", {"cacheDisabled": False})
+                cdp("Network.disable", {})
+            except WebDriverException:
+                # Browser teardown must not replace a verified save or the original failure.
+                pass
+
+
+def _process_vehicle_mileage_record(
+    driver: webdriver.Chrome, request: AmbulanceReturnRequest, artifacts_dir: Path | None,
+    cancel_check: Callable[[], None] | None, progress: Callable[[str], None] | None,
+    previous_request: AmbulanceReturnRequest | None,
+) -> str:
     _report_progress(progress, "依案件時間查詢前後里程")
     history = _vehicle_mileage_history(driver, request, artifacts_dir, cancel_check)
     if request.service_type == "disaster" and previous_request is None:
@@ -2729,6 +2753,10 @@ def _add_vehicle_mileage_record(
             cancel_check()
         case_month = request.service_case_date().strftime("%Y/%m")
         refreshed = _load_vehicle_mileage_month(driver, request, case_month, artifacts_dir)
+        prior_ids = {str(row["Id"]) for row in history if row["month"] == case_month}
+        if ("本案與前一筆結束里程相差不可超過 300 公里" in str(exc)
+                and prior_ids.difference(str(row["Id"]) for row in refreshed)):
+            raise WebDriverException(f"重查 {case_month} 缺少原有里程紀錄，停止寫入。{exc.msg}") from exc
         history = [row for row in history if row["month"] != case_month] + refreshed
         if request.service_type == "disaster" and previous_request is None:
             existing_detail = _disaster_existing_mileage_detail(driver, request, history, artifacts_dir, cancel_check)
@@ -2930,7 +2958,13 @@ def _vehicle_mileage_backfill_plan(request: AmbulanceReturnRequest, rows: list[d
             f"結束里程 {first}；本案結束里程 {last}。"
         )
     if int(last) - int(first) > 300:
-        raise WebDriverException("本案與前一筆結束里程相差不可超過 300 公里。")
+        reference = (f"前一筆 {previous_end:%Y/%m/%d %H:%M}、紀錄 {previous['Id']}、結束里程"
+                     if previous else f"既有紀錄 {existing['Id']}、開始里程" if existing else "推算開始里程")
+        raise WebDriverException(
+            f"本案與前一筆結束里程相差不可超過 300 公里。{request.vehicle} 本案 "
+            f"{requested_start:%Y/%m/%d %H:%M} 至 {end:%Y/%m/%d %H:%M}；"
+            f"{reference} {first}；本案結束里程 {last}，相差 {int(last) - int(first)} 公里。"
+        )
     following = after[0] if after else None
     if following and int(last) > int(following["EndMileage"]):
         following_start = _mileage_record_datetime(following, "Start")

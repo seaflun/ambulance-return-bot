@@ -1,6 +1,6 @@
 from datetime import datetime
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from ambulance_bot import selenium_local as runtime
 from ambulance_bot.models import AmbulanceReturnRequest
@@ -24,6 +24,63 @@ class MileageConflictDetailsTests(unittest.TestCase):
         write.assert_not_called()
         save.assert_not_called()
         return str(raised.exception)
+
+    def test_gap_reports_actual_latest_predecessor_and_blocks_write(self):
+        latest = dict(Id=42, StartDay="20261024", StartTime="0900", EndDay="20261024",
+                      EndTime="1000", StartMileage=8040, EndMileage=8100, month="2026/10")
+        older = dict(latest, Id=39, StartTime="0700", EndTime="0800", EndMileage=8040)
+        detail = self.blocked_detail(self.request(service_type="ems", mileage="8501"), [latest, older])
+        for expected in ("300 公里", "紀錄 42", "2026/10/24 10:00", "8100", "8501", "401 公里"):
+            self.assertIn(expected, detail)
+
+    def test_gap_recheck_must_not_discard_history_and_invent_start(self):
+        row = dict(Id=42, StartDay="20261024", StartTime="0900", EndDay="20261024",
+                   EndTime="1000", StartMileage=8040, EndMileage=8100, month="2026/10")
+        with patch.object(runtime, "_vehicle_mileage_history", return_value=[row]), \
+             patch.object(runtime, "_load_vehicle_mileage_month", return_value=[]), \
+             patch.object(runtime, "_save_vehicle_mileage_enabled", return_value=False), \
+             patch.object(runtime, "_write_vehicle_mileage_backfill") as write:
+            with self.assertRaisesRegex(runtime.WebDriverException, "重查.*紀錄 42"):
+                runtime._add_vehicle_mileage_record(object(), self.request(service_type="ems", mileage="8501"))
+            write.assert_not_called()
+
+    def test_remote_driver_without_chrome_commands_still_checks_history(self):
+        class Remote:
+            def execute_cdp_cmd(self, *args):
+                raise AssertionError("remote session does not support CDP")
+
+        with patch.object(runtime, "_vehicle_mileage_history", side_effect=runtime.WebDriverException("查詢失敗")):
+            with self.assertRaisesRegex(runtime.WebDriverException, "查詢失敗"):
+                runtime._add_vehicle_mileage_record(Remote(), self.request())
+
+    def test_uncached_history_selects_recent_record_before_writing(self):
+        class Browser:
+            enabled = False
+            disabled = False
+
+            def execute_cdp_cmd(self, method, params):
+                if method == "Network.enable":
+                    self.enabled = True
+                if method == "Network.setCacheDisabled" and self.enabled:
+                    self.disabled = params["cacheDisabled"]
+
+        browser = Mock(spec=runtime.webdriver.Chrome)
+        state = Browser()
+        browser.execute_cdp_cmd.side_effect = state.execute_cdp_cmd
+        old = dict(Id=41, StartDay="20261023", StartTime="0900", EndDay="20261023",
+                   EndTime="1000", StartMileage=8040, EndMileage=8100, month="2026/10")
+        recent = dict(old, Id=42, StartDay="20261024", EndDay="20261024", EndMileage=8460)
+
+        def load(*args):
+            return [recent, old] if state.disabled else [old]
+
+        with patch.object(runtime, "_vehicle_mileage_history", side_effect=load), \
+             patch.object(runtime, "_load_vehicle_mileage_month", side_effect=load), \
+             patch.object(runtime, "_save_vehicle_mileage_enabled", return_value=False), \
+             patch.object(runtime, "_write_vehicle_mileage_backfill") as write:
+            runtime._add_vehicle_mileage_record(browser, self.request(service_type="ems", mileage="8501"))
+            self.assertEqual(42, write.call_args.args[2]["previous"]["Id"])
+        self.assertFalse(state.disabled)
 
     def test_lower_than_predecessor_reports_case_and_official_record_for_the_car(self):
         before = dict(Id=180820, StartDay="20261024", StartTime="0933", EndDay="20261024",

@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.17.1958">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.17.1958') }}</p>
+          <h3>救護里程核對與 Discord 故障分類</h3>
+        </div>
+        <span class="update-card__versions">2026.12.17.1958</span>
+      </header>
+      <ul>
+        <li>查詢車輛里程、寫入前核對及儲存後回查時，暫停使用瀏覽器快取。</li>
+        <li>保留 300 公里限制，超限時列出比對的紀錄與里程差。重查若缺少原有紀錄，停止寫入。</li>
+        <li>Discord 通報依失敗階段和原因分類，避免把里程核對異常誤報為登入失敗。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.17.1554">
       <header class="update-card__header">
         <div>
