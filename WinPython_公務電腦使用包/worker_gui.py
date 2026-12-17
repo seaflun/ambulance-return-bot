@@ -374,6 +374,25 @@ def _manual_task_for_execution(
     return worker.claim_task(server_url, task_id, worker_id)
 
 
+def _run_selected_site(
+    site_key, server_url, worker_id, task, artifacts_dir, common_kwargs, use_session_lock, force_new_driver,
+):
+    if site_key == "consumables":
+        return worker.run_consumables_worker_task(server_url, worker_id, task, artifacts_dir, **common_kwargs)
+    if site_key == "volunteer_assist":
+        return worker.run_volunteer_assist_worker_task(server_url, worker_id, task, artifacts_dir, **common_kwargs)
+    runner = {
+        "duty_work_log": worker.run_task,
+        "vehicle_mileage": worker.run_vehicle_task,
+        "fuel_record": worker.run_fuel_worker_task,
+        "disinfection": worker.run_disinfection_worker_task,
+    }[site_key]
+    return runner(
+        server_url, worker_id, task, artifacts_dir,
+        use_session_lock=use_session_lock, force_new_driver=force_new_driver, **common_kwargs,
+    )
+
+
 class WorkerGui(ctk.CTk):
     def __init__(self) -> None:
         super().__init__()
@@ -1475,63 +1494,10 @@ class WorkerGui(ctk.CTk):
                         target_task["_worker_queue"] = dict(worker_queue)
                 first_target_call = False
                 target_force_new_driver = force_new_driver or retrying
-                if site_key == "duty_work_log":
-                    return worker.run_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        use_session_lock=use_session_lock,
-                        force_new_driver=target_force_new_driver,
-                        **common_kwargs,
-                    )
-                if site_key == "vehicle_mileage":
-                    return worker.run_vehicle_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        use_session_lock=use_session_lock,
-                        force_new_driver=target_force_new_driver,
-                        **common_kwargs,
-                    )
-                if site_key == "fuel_record":
-                    return worker.run_fuel_worker_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        use_session_lock=use_session_lock,
-                        force_new_driver=target_force_new_driver,
-                        **common_kwargs,
-                    )
-                if site_key == "consumables":
-                    return worker.run_consumables_worker_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        **common_kwargs,
-                    )
-                if site_key == "volunteer_assist":
-                    return worker.run_volunteer_assist_worker_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        **common_kwargs,
-                    )
-                if site_key == "disinfection":
-                    return worker.run_disinfection_worker_task(
-                        server_url,
-                        worker_id,
-                        target_task,
-                        artifacts_dir,
-                        use_session_lock=use_session_lock,
-                        force_new_driver=target_force_new_driver,
-                        **common_kwargs,
-                    )
-                raise KeyError(site_key)
+                return _run_selected_site(
+                    site_key, server_url, worker_id, target_task, artifacts_dir, common_kwargs,
+                    use_session_lock, target_force_new_driver,
+                )
 
             result = worker._run_worker_site_with_browser_recovery(
                 server_url,

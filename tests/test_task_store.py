@@ -1699,6 +1699,40 @@ class JsonTaskStoreTests(unittest.TestCase):
             self.assertFalse(bad_path.exists())
             self.assertEqual(len(list((Path(tmp) / "quarantine").glob("000-malicious-*.json.corrupt"))), 1)
 
+    def test_recent_case_lookup_observes_replacements_expiration_and_cleanup(self):
+        from unittest.mock import patch
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = JsonTaskStore(Path(tmp))
+            other = JsonTaskStore(Path(tmp))
+            for key in ("a", "b", "c"):
+                store.save_payload(key, {"task": {"task_id": key, "case_id": key}})
+            def find(case):
+                return list(store.iter_recent(case_id=case))
+
+            self.assertFalse(find("x"))
+            with patch.object(store, "_read_payload_or_quarantine", wraps=store._read_payload_or_quarantine) as load:
+                self.assertFalse(find("x"))
+                self.assertEqual(load.call_count, 0)
+                self.assertEqual(len(find("b")), 1)
+                self.assertEqual(load.call_count, 1)
+            path = store.path_for("b")
+            stamp = path.stat().st_mtime_ns
+            other.save_payload("b", {"task": {"task_id": "b", "case_id": "x"}})
+            os.utime(path, ns=(stamp, stamp))
+            self.assertEqual(len(find("x")), 1)
+            self.assertFalse(find("b"))
+            path.write_text(json.dumps({"task": {"task_id":"b","case_id":"x"},
+                                        "updated_at":(datetime.now()-timedelta(days=15)).isoformat()}), encoding="utf8")
+            self.assertFalse(find("x"))
+            self.assertFalse(path.exists())
+            self.assertEqual(len(store.list_recent()), 2)
+            store.cleanup()
+            self.assertFalse(path.exists())
+            other.save_payload("new", {"task":{"task_id":"new", "case_id":"x"}})
+            self.assertEqual([p["task"]["task_id"] for p in find("x")], ["new"])
+
     def test_list_recent_quarantines_corrupt_json_and_returns_valid_tasks(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = JsonTaskStore(Path(tmp))

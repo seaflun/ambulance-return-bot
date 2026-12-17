@@ -1,3 +1,119 @@
+# WorkerRuntimeChecks v1
+# The remote launcher loads only these checks. The standalone repair asset needs no extra files.
+function Test-WorkerProbeReady {
+    param(
+        [object]$Process,
+        [string]$RuntimeKind,
+        [string]$TransactionPath
+    )
+
+    $readyPath = "{0}.probe-{1}.ready" -f $TransactionPath, $Process.ProcessId
+    if (-not (Test-Path -LiteralPath $readyPath -PathType Leaf)) {
+        return $false
+    }
+    try {
+        $payload = Get-Content -LiteralPath $readyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        return (
+            [int]$payload.pid -eq [int]$Process.ProcessId -and
+            [string]$payload.runtime_kind -eq $RuntimeKind -and
+            [string]$payload.version -eq (Get-InstalledPackageVersion) -and
+            [System.IO.Path]::GetFullPath([string]$payload.transaction_path).Equals(
+                [System.IO.Path]::GetFullPath($TransactionPath),
+                [System.StringComparison]::OrdinalIgnoreCase
+            )
+        )
+    } catch {
+        return $false
+    }
+}
+
+function Wait-WorkerRuntime {
+    param(
+        [bool]$RequireGui,
+        [bool]$RequireHeadless,
+        [int]$TimeoutSeconds = 30,
+        [ValidateRange(0,15)][int]$ProbeGraceSeconds = 15,
+        [int[]]$ExcludedProcessIds = @(),
+        [string]$ProbeTransactionPath = "",
+        [scriptblock]$OnProbePoll = $null
+    )
+
+    if (-not $RequireGui -and -not $RequireHeadless) {
+        if ($OnProbePoll) { return Get-WorkerRuntimeState }
+        return
+    }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $deadline = $TimeoutSeconds
+    $extended = $false
+    $firstProcessMs = -1
+    $firstReadyMs = -1
+    $script:workerProbeSummary = ""
+    $readySince = $null
+    $readyProcessKey = ""
+    do {
+        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
+            Write-UpdateOwnerHeartbeat -TransactionPath $ProbeTransactionPath
+            if ($OnProbePoll) { & $OnProbePoll $ProbeTransactionPath }
+        }
+        $state = Get-WorkerRuntimeState
+        $guiCandidates = @($state.GuiProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
+        $headlessCandidates = @($state.HeadlessProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
+        $guiReady = (-not $RequireGui) -or $guiCandidates.Count -gt 0
+        $headlessReady = (-not $RequireHeadless) -or $headlessCandidates.Count -gt 0
+        $hasRuntime = $guiReady -and $headlessReady
+        if ($hasRuntime -and $firstProcessMs -lt 0) {
+            $firstProcessMs = $watch.ElapsedMilliseconds
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
+            if ($RequireGui) {
+                $guiReady = @($guiCandidates | Where-Object {
+                    Test-WorkerProbeReady -Process $_ -RuntimeKind "gui" -TransactionPath $ProbeTransactionPath
+                }).Count -gt 0
+            }
+            if ($RequireHeadless) {
+                $headlessReady = @($headlessCandidates | Where-Object {
+                    Test-WorkerProbeReady -Process $_ -RuntimeKind "headless" -TransactionPath $ProbeTransactionPath
+                }).Count -gt 0
+            }
+        }
+        $processKey = @(
+            if ($RequireGui) { $guiCandidates | ForEach-Object { "g$($_.ProcessId)" } }
+            if ($RequireHeadless) { $headlessCandidates | ForEach-Object { "h$($_.ProcessId)" } }
+        ) | Sort-Object
+        $processKey = $processKey -join ","
+        $phase = if (-not $hasRuntime) { "process" } else { "probe" }
+        if ($guiReady -and $headlessReady) {
+            $phase = "stabilizing"
+            if ($firstReadyMs -lt 0) { $firstReadyMs = $watch.ElapsedMilliseconds }
+            if ($null -eq $readySince -or $processKey -ne $readyProcessKey) {
+                $readySince = $watch.Elapsed
+                $readyProcessKey = $processKey
+            } elseif (($watch.Elapsed - $readySince).TotalSeconds -ge 2) {
+                $script:workerProbeSummary = "phase=stable processMs=$firstProcessMs readyMs=$firstReadyMs elapsedMs=$($watch.ElapsedMilliseconds) grace=$extended"
+                Write-Host "Worker runtime health check passed after a stable startup window. $script:workerProbeSummary"
+                if ($OnProbePoll) { return $state }
+                return
+            }
+        } else {
+            $readySince = $null
+            $readyProcessKey = ""
+        }
+        Start-Sleep -Milliseconds 500
+        # Allow one bounded extension for a launched candidate. Never start a second worker.
+        if ($watch.Elapsed.TotalSeconds -ge $deadline -and -not $extended -and $hasRuntime -and
+            $ProbeGraceSeconds -gt 0 -and -not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
+            $extended = $true
+            $deadline += $ProbeGraceSeconds
+        }
+    } while ($watch.Elapsed.TotalSeconds -lt $deadline)
+    $script:workerProbeSummary = "phase=$phase processMs=$firstProcessMs readyMs=$firstReadyMs elapsedMs=$($watch.ElapsedMilliseconds) grace=$extended"
+    throw "Worker runtime health check timed out. Gui=$RequireGui Headless=$RequireHeadless $script:workerProbeSummary"
+}
+
+if ($MyInvocation.InvocationName -eq '.' -and $args[0] -eq '-RuntimeChecksOnly') {
+    return
+}
+
 $ErrorActionPreference = "Stop"
 Import-Module Microsoft.PowerShell.Utility -ErrorAction Stop
 
@@ -1047,91 +1163,6 @@ function Restore-UpdateControlEnvironment {
             [System.EnvironmentVariableTarget]::Process
         )
     }
-}
-
-function Test-WorkerProbeReady {
-    param(
-        [object]$Process,
-        [string]$RuntimeKind,
-        [string]$TransactionPath
-    )
-
-    $readyPath = "{0}.probe-{1}.ready" -f $TransactionPath, $Process.ProcessId
-    if (-not (Test-Path -LiteralPath $readyPath -PathType Leaf)) {
-        return $false
-    }
-    try {
-        $payload = Get-Content -LiteralPath $readyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        return (
-            [int]$payload.pid -eq [int]$Process.ProcessId -and
-            [string]$payload.runtime_kind -eq $RuntimeKind -and
-            [string]$payload.version -eq (Get-InstalledPackageVersion) -and
-            [System.IO.Path]::GetFullPath([string]$payload.transaction_path).Equals(
-                [System.IO.Path]::GetFullPath($TransactionPath),
-                [System.StringComparison]::OrdinalIgnoreCase
-            )
-        )
-    } catch {
-        return $false
-    }
-}
-
-function Wait-WorkerRuntime {
-    param(
-        [bool]$RequireGui,
-        [bool]$RequireHeadless,
-        [int]$TimeoutSeconds = 30,
-        [int[]]$ExcludedProcessIds = @(),
-        [string]$ProbeTransactionPath = ""
-    )
-
-    if (-not $RequireGui -and -not $RequireHeadless) {
-        return
-    }
-    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
-    $readySince = $null
-    $readyProcessKey = ""
-    do {
-        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
-            Write-UpdateOwnerHeartbeat -TransactionPath $ProbeTransactionPath
-        }
-        $state = Get-WorkerRuntimeState
-        $guiCandidates = @($state.GuiProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
-        $headlessCandidates = @($state.HeadlessProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
-        $guiReady = (-not $RequireGui) -or $guiCandidates.Count -gt 0
-        $headlessReady = (-not $RequireHeadless) -or $headlessCandidates.Count -gt 0
-        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
-            if ($RequireGui) {
-                $guiReady = @($guiCandidates | Where-Object {
-                    Test-WorkerProbeReady -Process $_ -RuntimeKind "gui" -TransactionPath $ProbeTransactionPath
-                }).Count -gt 0
-            }
-            if ($RequireHeadless) {
-                $headlessReady = @($headlessCandidates | Where-Object {
-                    Test-WorkerProbeReady -Process $_ -RuntimeKind "headless" -TransactionPath $ProbeTransactionPath
-                }).Count -gt 0
-            }
-        }
-        $processKey = @(
-            if ($RequireGui) { $guiCandidates | ForEach-Object { "g$($_.ProcessId)" } }
-            if ($RequireHeadless) { $headlessCandidates | ForEach-Object { "h$($_.ProcessId)" } }
-        ) | Sort-Object
-        $processKey = $processKey -join ","
-        if ($guiReady -and $headlessReady) {
-            if ($null -eq $readySince -or $processKey -ne $readyProcessKey) {
-                $readySince = [DateTime]::UtcNow
-                $readyProcessKey = $processKey
-            } elseif (([DateTime]::UtcNow - $readySince).TotalSeconds -ge 2) {
-                Write-Host "Worker runtime health check passed after a stable startup window."
-                return $state
-            }
-        } else {
-            $readySince = $null
-            $readyProcessKey = ""
-        }
-        Start-Sleep -Milliseconds 500
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Worker runtime health check timed out. Gui=$RequireGui Headless=$RequireHeadless"
 }
 
 function Restart-WorkerRuntimes {

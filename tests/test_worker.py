@@ -2040,13 +2040,20 @@ class WorkerTests(unittest.TestCase):
                 self.assertIn("function Get-WorkerRuntimeState", source)
                 self.assertIn("function Start-WorkerHeadless", source)
                 self.assertIn("function Restart-WorkerRuntimes", source)
-                self.assertIn("function Wait-WorkerRuntime", source)
+                checks = (package_dir / "update_package.ps1").read_text(encoding="utf-8-sig")
+                self.assertEqual(checks.count("function Wait-WorkerRuntime"), 1)
+                self.assertEqual(checks.count("function Test-WorkerProbeReady"), 1)
+                if name.startswith("REMOTE"):
+                    self.assertNotIn("function Wait-WorkerRuntime", source)
+                    self.assertNotIn("function Test-WorkerProbeReady", source)
+                    self.assertIn(". $updaterPath -RuntimeChecksOnly", source)
+                    self.assertIn("return Wait-WorkerRuntime", source)
                 self.assertIn("$workerGuiWasRunning", source)
                 self.assertIn("$workerHeadlessWasRunning", source)
                 self.assertIn("run_worker_headless.bat", source)
-                self.assertIn("Worker runtime health check timed out", source)
-                self.assertIn("$readySince", source)
-                self.assertIn("TotalSeconds -ge 2", source)
+                self.assertIn("Worker runtime health check timed out", checks)
+                self.assertIn("$readySince", checks)
+                self.assertIn("TotalSeconds -ge 2", checks)
 
     def test_headless_launcher_uses_absolute_script_and_legacy_parent_tree_is_detectable(self):
         package_dir = Path(worker_module.__file__).parent

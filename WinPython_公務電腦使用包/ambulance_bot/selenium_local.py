@@ -1557,7 +1557,7 @@ def _open_duty_work_log_case_picker(
     )
 
 
-def _prepare_duty_work_log_form(
+def _add_duty_work_log_entry(
     driver: webdriver.Chrome,
     request: AmbulanceReturnRequest,
     output_dir: Path,
@@ -1565,73 +1565,6 @@ def _prepare_duty_work_log_form(
     cancel_check: Callable[[], None] | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> SeleniumRunResult:
-    _report_progress(progress, "登入勤務系統")
-    if not _ensure_duty_login(driver, request):
-        _save_artifacts(driver, output_dir, request.task_id, "duty_login")
-        return SeleniumRunResult(
-            ok=True,
-            status="needs_duty_login",
-            detail="已在公務電腦 worker Chrome 開啟消防勤務登入頁，但目前尚未登入；請在 worker GUI 手動登入一次。",
-            summary_path=summary_path,
-        )
-
-    _report_progress(progress, "查詢既有工作紀錄")
-    query_started_at = time.monotonic()
-    try:
-        for attempt in range(2):
-            try:
-                existing = _query_duty_work_logs(driver, request, cancel_check=cancel_check)
-                break
-            except TimeoutException as exc:
-                if attempt:
-                    raise
-                reason = compact_failure_text(exc.msg or "等待勤務查詢頁或結果逾時")
-                _report_progress(progress, f"既有工作紀錄查詢逾時，重新查詢一次（尚未新增）：{reason}")
-    except TaskCancellationError:
-        raise
-    except (WebDriverException, RuntimeError, ValueError) as exc:
-        reason = (exc.msg or "工作紀錄查詢逾時（已重查一次）") if isinstance(exc, TimeoutException) else str(exc)
-        if isinstance(exc, WebDriverException):
-            reason = _detail_with_failure_evidence(
-                reason, driver, output_dir, request, "duty_work_log", exc,
-                _ap_url(DUTY_WORK_LOG_AP), query_started_at,
-            )
-            if isinstance(exc, TimeoutException) and exc.msg and exc.msg not in reason:
-                reason = f"{compact_failure_text(exc.msg)}；{reason}"
-        return SeleniumRunResult(
-            ok=False,
-            status="duty_work_log_failed",
-            detail=f"查詢既有工作紀錄失敗；勤務紀錄新增前無法確認是否已有相同案件與車輛：{reason}；暫停新增，避免重複。",
-            summary_path=summary_path,
-        )
-    if existing:
-        _report_progress(progress, "核對既有工作紀錄")
-        record_ids = "、".join(str(record.get("record_id") or "未知") for record in existing)
-        try:
-            _verify_entry_readback(
-                "勤務紀錄", lambda: _verify_saved_duty_work_log(driver, request, cancel_check=cancel_check), progress,
-            )
-        except TaskCancellationError:
-            raise
-        except (WebDriverException, RuntimeError, ValueError) as exc:
-            reason = str(exc)
-            if isinstance(exc, WebDriverException):
-                reason = _detail_with_failure_evidence(
-                    reason, driver, output_dir, request, "duty_work_log", exc,
-                    _ap_url(DUTY_WORK_LOG_AP), query_started_at,
-                )
-            return SeleniumRunResult(
-                ok=False,
-                status="duty_work_log_failed",
-                detail=f"勤務紀錄已存在（正式編號：{record_ids}），核對既有工作紀錄失敗：{reason}；尚未新增或儲存，不會重複登打。",
-                summary_path=summary_path,
-            )
-        return SeleniumRunResult(
-            ok=True, status="duty_work_log_saved",
-            detail=f"勤務紀錄已存在（正式編號：{record_ids}），已重新查詢確認登打，未新增或儲存。",
-            summary_path=summary_path,
-        )
-
     _report_progress(progress, "新增工作紀錄")
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
     _click_by_text_or_id(driver, ["_btnInsert"], ["\u65b0\u589e"])
@@ -1728,6 +1661,84 @@ def _prepare_duty_work_log_form(
         detail = "消防勤務工作紀錄已預填勤務項目、事由、處理情形，未按儲存。"
         status = "duty_work_log_prefilled"
     return SeleniumRunResult(ok=not status.endswith("_failed"), status=status, detail=detail, summary_path=summary_path)
+
+
+def _prepare_duty_work_log_form(
+    driver: webdriver.Chrome,
+    request: AmbulanceReturnRequest,
+    output_dir: Path,
+    summary_path: Path,
+    cancel_check: Callable[[], None] | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> SeleniumRunResult:
+    _report_progress(progress, "登入勤務系統")
+    if not _ensure_duty_login(driver, request):
+        _save_artifacts(driver, output_dir, request.task_id, "duty_login")
+        return SeleniumRunResult(
+            ok=True,
+            status="needs_duty_login",
+            detail="已在公務電腦 worker Chrome 開啟消防勤務登入頁，但目前尚未登入；請在 worker GUI 手動登入一次。",
+            summary_path=summary_path,
+        )
+
+    _report_progress(progress, "查詢既有工作紀錄")
+    query_started_at = time.monotonic()
+    try:
+        for attempt in range(2):
+            try:
+                existing = _query_duty_work_logs(driver, request, cancel_check=cancel_check)
+                break
+            except TimeoutException as exc:
+                if attempt:
+                    raise
+                reason = compact_failure_text(exc.msg or "等待勤務查詢頁或結果逾時")
+                _report_progress(progress, f"既有工作紀錄查詢逾時，重新查詢一次（尚未新增）：{reason}")
+    except TaskCancellationError:
+        raise
+    except (WebDriverException, RuntimeError, ValueError) as exc:
+        reason = (exc.msg or "工作紀錄查詢逾時（已重查一次）") if isinstance(exc, TimeoutException) else str(exc)
+        if isinstance(exc, WebDriverException):
+            reason = _detail_with_failure_evidence(
+                reason, driver, output_dir, request, "duty_work_log", exc,
+                _ap_url(DUTY_WORK_LOG_AP), query_started_at,
+            )
+            if isinstance(exc, TimeoutException) and exc.msg and exc.msg not in reason:
+                reason = f"{compact_failure_text(exc.msg)}；{reason}"
+        return SeleniumRunResult(
+            ok=False,
+            status="duty_work_log_failed",
+            detail=f"查詢既有工作紀錄失敗；勤務紀錄新增前無法確認是否已有相同案件與車輛：{reason}；暫停新增，避免重複。",
+            summary_path=summary_path,
+        )
+    if existing:
+        _report_progress(progress, "核對既有工作紀錄")
+        record_ids = "、".join(str(record.get("record_id") or "未知") for record in existing)
+        try:
+            _verify_entry_readback(
+                "勤務紀錄", lambda: _verify_saved_duty_work_log(driver, request, cancel_check=cancel_check), progress,
+            )
+        except TaskCancellationError:
+            raise
+        except (WebDriverException, RuntimeError, ValueError) as exc:
+            reason = str(exc)
+            if isinstance(exc, WebDriverException):
+                reason = _detail_with_failure_evidence(
+                    reason, driver, output_dir, request, "duty_work_log", exc,
+                    _ap_url(DUTY_WORK_LOG_AP), query_started_at,
+                )
+            return SeleniumRunResult(
+                ok=False,
+                status="duty_work_log_failed",
+                detail=f"勤務紀錄已存在（正式編號：{record_ids}），核對既有工作紀錄失敗：{reason}；尚未新增或儲存，不會重複登打。",
+                summary_path=summary_path,
+            )
+        return SeleniumRunResult(
+            ok=True, status="duty_work_log_saved",
+            detail=f"勤務紀錄已存在（正式編號：{record_ids}），已重新查詢確認登打，未新增或儲存。",
+            summary_path=summary_path,
+        )
+
+    return _add_duty_work_log_entry(driver, request, output_dir, summary_path, cancel_check, progress)
 
 
 class _DutyWorkLogSessionRecoveryError(WebDriverException):

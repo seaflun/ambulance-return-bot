@@ -28,12 +28,13 @@ class PortalAuditRecordTests(unittest.TestCase):
     def test_partial_two_vehicle_record_fails_without_writes(self):
         record = self.record("新坡92司機:測試甲")
         driver = Mock()
-        with patch.object(runtime, "_ensure_duty_login", return_value=True), \
+        with TemporaryDirectory() as folder, \
+             patch.object(runtime, "_ensure_duty_login", return_value=True), \
              patch.object(runtime, "_query_duty_work_logs", return_value=[record]), \
              patch.object(runtime, "_click_by_text_or_id") as click, \
              patch.object(runtime, "_click_duty_work_log_save") as save:
             result = runtime._prepare_duty_work_log_form(
-                driver, self.request(), Path("."), Path("summary.txt"),
+                driver, self.request(), Path(folder), Path(folder) / "summary.txt",
             )
         self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("新坡93", result.detail)

@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.17.1314">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.17.1314') }}</p>
+          <h3>加快超勤報表與救護案件查詢，補強更新啟動檢查</h3>
+        </div>
+        <span class="update-card__versions">2026.12.17.1314</span>
+      </header>
+      <ul>
+        <li>超勤資料未變動時重用同一筆查詢的計算結果。簽到、校正、跨月或行事曆異動後會重算，進度顯示也減少重複處理。</li>
+        <li>救護案件依案號縮小查找範圍，保留車輛比對、過期與外部檔案異動檢查。分開處理派工、勤務登打與回報。</li>
+        <li>安裝此版後，本機及遠端更新共用啟動檢查。新程序已出現但尚在準備時最多延長 15 秒，仍須通過穩定性與版本確認。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.17.0934">
       <header class="update-card__header">
         <div>

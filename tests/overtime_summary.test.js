@@ -2,6 +2,24 @@
 const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
+
+test("連續進度更新只建立一次台灣時間格式器，跨日與失敗提示維持原樣",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={}, get=id=>nodes[id]??={append(){},replaceChildren(){this.textContent="";}};
+  let formats=0;
+  function DateTimeFormat(...args){formats++;return new Intl.DateTimeFormat(...args);}
+  const ctx={$:get,el:()=>({setAttribute(){}}),Intl:{DateTimeFormat}};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("const liveSteps="),src.indexOf("function openMonth(")),ctx);
+  for(const offset of [-1,0,1,43200]){
+    const changed=Date.UTC(2026,11,31,16)/1000+offset;
+    ctx.liveProgress({state:"running",progress:{code:"portal",started:changed,now:changed+62,changed}});
+    const clock=new Date(changed*1000).toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
+    assert.ok(nodes.liveTime.textContent.endsWith(clock));
+  }
+  ctx.liveProgress({state:"failed",progress:{code:"legacy"}});
+  assert.equal(nodes.queryLive.hidden,true);
+  assert.equal(formats,1);
+});
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);

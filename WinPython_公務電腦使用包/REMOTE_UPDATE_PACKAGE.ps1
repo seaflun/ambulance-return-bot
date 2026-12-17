@@ -227,32 +227,10 @@ function Start-WorkerHeadless {
     Start-Process -FilePath "cmd.exe" -ArgumentList "/c", ('"' + $launcher + '"') -WorkingDirectory $packageDir -WindowStyle Hidden | Out-Null
 }
 
-function Test-WorkerProbeReady {
-    param(
-        [object]$Process,
-        [string]$RuntimeKind,
-        [string]$TransactionPath
-    )
-
-    $readyPath = "{0}.probe-{1}.ready" -f $TransactionPath, $Process.ProcessId
-    if (-not (Test-Path -LiteralPath $readyPath -PathType Leaf)) {
-        return $false
-    }
-    try {
-        $payload = Get-Content -LiteralPath $readyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        return (
-            [int]$payload.pid -eq [int]$Process.ProcessId -and
-            [string]$payload.runtime_kind -eq $RuntimeKind -and
-            [string]$payload.version -eq (Get-PackageVersion) -and
-            [System.IO.Path]::GetFullPath([string]$payload.transaction_path).Equals(
-                [System.IO.Path]::GetFullPath($TransactionPath),
-                [System.StringComparison]::OrdinalIgnoreCase
-            )
-        )
-    } catch {
-        return $false
-    }
+function Get-InstalledPackageVersion {
+    return Get-PackageVersion
 }
+
 
 function Write-UpdateOwnerHeartbeat {
     param([string]$TransactionPath)
@@ -273,65 +251,6 @@ function Write-UpdateOwnerHeartbeat {
     }
 }
 
-function Wait-WorkerRuntime {
-    param(
-        [bool]$RequireGui,
-        [bool]$RequireHeadless,
-        [int]$TimeoutSeconds = 30,
-        [int[]]$ExcludedProcessIds = @(),
-        [string]$ProbeTransactionPath = ""
-    )
-
-    if (-not $RequireGui -and -not $RequireHeadless) {
-        return Get-WorkerRuntimeState
-    }
-    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
-    $readySince = $null
-    $readyProcessKey = ""
-    do {
-        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
-            Write-UpdateOwnerHeartbeat -TransactionPath $ProbeTransactionPath
-            Set-RemoteUpdatePhase -Phase "validating" -TransactionPath $ProbeTransactionPath
-        }
-        $state = Get-WorkerRuntimeState
-        $guiCandidates = @($state.GuiProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
-        $headlessCandidates = @($state.HeadlessProcesses | Where-Object { $ExcludedProcessIds -notcontains [int]$_.ProcessId })
-        $guiReady = (-not $RequireGui) -or $guiCandidates.Count -gt 0
-        $headlessReady = (-not $RequireHeadless) -or $headlessCandidates.Count -gt 0
-        if (-not [string]::IsNullOrWhiteSpace($ProbeTransactionPath)) {
-            if ($RequireGui) {
-                $guiReady = @($guiCandidates | Where-Object {
-                    Test-WorkerProbeReady -Process $_ -RuntimeKind "gui" -TransactionPath $ProbeTransactionPath
-                }).Count -gt 0
-            }
-            if ($RequireHeadless) {
-                $headlessReady = @($headlessCandidates | Where-Object {
-                    Test-WorkerProbeReady -Process $_ -RuntimeKind "headless" -TransactionPath $ProbeTransactionPath
-                }).Count -gt 0
-            }
-        }
-        $processKey = @(
-            if ($RequireGui) { $guiCandidates | ForEach-Object { "g$($_.ProcessId)" } }
-            if ($RequireHeadless) { $headlessCandidates | ForEach-Object { "h$($_.ProcessId)" } }
-        ) | Sort-Object
-        $processKey = $processKey -join ","
-        if ($guiReady -and $headlessReady) {
-            if ($null -eq $readySince -or $processKey -ne $readyProcessKey) {
-                $readySince = [DateTime]::UtcNow
-                $readyProcessKey = $processKey
-            } elseif (([DateTime]::UtcNow - $readySince).TotalSeconds -ge 2) {
-                Write-Host "Worker runtime health check passed after a stable startup window."
-                return $state
-            }
-        } else {
-            $readySince = $null
-            $readyProcessKey = ""
-        }
-        Start-Sleep -Milliseconds 500
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Worker runtime health check timed out. Gui=$RequireGui Headless=$RequireHeadless"
-}
-
 function Restart-WorkerRuntimes {
     param(
         [bool]$StartGui,
@@ -350,7 +269,8 @@ function Restart-WorkerRuntimes {
         -RequireGui $StartGui `
         -RequireHeadless $StartHeadless `
         -ExcludedProcessIds $ExcludedProcessIds `
-        -ProbeTransactionPath $ProbeTransactionPath
+        -ProbeTransactionPath $ProbeTransactionPath `
+        -OnProbePoll { param($path) Set-RemoteUpdatePhase -Phase "validating" -TransactionPath $path }
 }
 
 function Restart-WorkerRuntimesFresh {
@@ -691,6 +611,10 @@ try {
     if (-not (Test-Path -LiteralPath $updaterPath -PathType Leaf)) {
         throw "Updater not found: $updaterPath"
     }
+    if ((Get-Content -LiteralPath $updaterPath -Encoding UTF8 -TotalCount 1) -cne '# WorkerRuntimeChecks v1') {
+        throw "Updater does not support shared runtime checks."
+    }
+    . $updaterPath -RuntimeChecksOnly
     if ([string]::IsNullOrWhiteSpace($RecoverTransactionPath) -and
         -not $workerGuiWasRunning -and
         -not $workerHeadlessWasRunning) {
@@ -774,7 +698,7 @@ try {
             }
 
             $status = "completed"
-            $detail = "Remote update completed: $beforeVersion -> $installedVersion."
+            $detail = "Remote update completed: $beforeVersion -> $installedVersion. $script:workerProbeSummary"
             $exitCode = 0
             Set-RemoteUpdatePhase -Phase "committing" -TransactionPath $transactionPath
             Write-RemoteUpdateResult

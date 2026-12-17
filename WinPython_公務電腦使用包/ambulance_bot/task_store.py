@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
@@ -394,6 +395,9 @@ class JsonTaskStore:
         self.claim_lease_seconds = max(60, int(claim_lease_seconds))
         self._prepare_worker_folders = prepare_worker_folders
         self._lock = threading.RLock()
+        # Keep only case keys, never mutable records. Writes replace the file atomically.
+        self._case_index: dict[Path, tuple[tuple[int, ...], str]] = {}
+        self._next_sweep = time.monotonic() + 60
 
     def create(self, request: AmbulanceReturnRequest, *, auto_start_mode: str = "") -> dict[str, Any]:
         payload = {
@@ -766,16 +770,46 @@ class JsonTaskStore:
                         break
             return recent
 
-    def iter_recent(self, limit: int = 10) -> Iterator[dict[str, Any]]:
-        """Read newest first, releasing the store lock before handing each payload to a caller."""
-        with self._lock:
+    def _recent_paths(self):
+        if time.monotonic() >= self._next_sweep:
             self.cleanup()
-            paths = sorted(self.tasks_dir.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
+            self._next_sweep = time.monotonic() + 60
+            self._case_index.clear()
+        entries = []
+        for path in self.tasks_dir.glob("*.json"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            version = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
+            entries.append((version, path))
+        return sorted(entries, key=lambda item: item[0][0], reverse=True)
+
+    def iter_recent(self, limit: int = 10, *, case_id: str | None = None) -> Iterator[dict[str, Any]]:
+        """Read matching records fresh. Retention is enforced even between disk sweeps."""
+        with self._lock:
+            entries = self._recent_paths()
+            cutoff = datetime.now() - timedelta(hours=TASK_HISTORY_HOURS)
         count = 0
-        for path in paths:
+        for version, path in entries:
             with self._lock:
+                if case_id is not None:
+                    indexed = self._case_index.get(path)
+                    if indexed and indexed[0] == version and indexed[1] != case_id:
+                        continue
                 payload = self._read_payload_or_quarantine(path)
-            if payload is not None:
+                if payload is None:
+                    continue
+                try:
+                    if self._is_expired(payload, cutoff):
+                        # Retire expired files immediately using the existing retention rules.
+                        self.cleanup()
+                        continue
+                except (ValueError, TypeError):
+                    pass  # Retain legacy timestamps just as cleanup() does.
+                key = str(payload["task"].get("case_id") or "").strip()
+                self._case_index[path] = (version, key)
+            if case_id is None or key == case_id:
                 yield payload
                 count += 1
                 if count >= limit:
@@ -1208,6 +1242,27 @@ class JsonTaskStore:
             self.save_payload(task_id, payload)
             return payload
 
+    def _apply_vehicle_diagnostics(self, site, vehicle_key, result):
+        diagnostic_source = result
+        if vehicle_key and ("failed" in str(site["status"]) or "error" in str(site["status"])):
+            failure_record = next(
+                (
+                    record
+                    for record in dict(site.get("vehicle_results") or {}).values()
+                    if isinstance(record, dict)
+                    and ("failed" in str(record.get("status") or "") or "error" in str(record.get("status") or ""))
+                ),
+                {},
+            )
+            for field in DIAGNOSTIC_FIELDS:
+                site[field] = str(failure_record.get(field) or "")
+        elif vehicle_key and str(site["status"]).endswith("_saved"):
+            for field in DIAGNOSTIC_FIELDS:
+                site[field] = ""
+        else:
+            for field in DIAGNOSTIC_FIELDS:
+                site[field] = str(getattr(diagnostic_source, field, "") or "")
+
     def update_site_result(
         self,
         task_id: str,
@@ -1294,25 +1349,7 @@ class JsonTaskStore:
             site["updated_at"] = now_text()
             if site["status"] in SUCCESS_SITE_STATUSES or str(site["status"]).endswith("_saved"):
                 site.pop("update_context", None)
-            diagnostic_source = result
-            if vehicle_key and ("failed" in str(site["status"]) or "error" in str(site["status"])):
-                failure_record = next(
-                    (
-                        record
-                        for record in dict(site.get("vehicle_results") or {}).values()
-                        if isinstance(record, dict)
-                        and ("failed" in str(record.get("status") or "") or "error" in str(record.get("status") or ""))
-                    ),
-                    {},
-                )
-                for field in DIAGNOSTIC_FIELDS:
-                    site[field] = str(failure_record.get(field) or "")
-            elif vehicle_key and str(site["status"]).endswith("_saved"):
-                for field in DIAGNOSTIC_FIELDS:
-                    site[field] = ""
-            else:
-                for field in DIAGNOSTIC_FIELDS:
-                    site[field] = str(getattr(diagnostic_source, field, "") or "")
+            self._apply_vehicle_diagnostics(site, vehicle_key, result)
             attempt = {
                 "attempt_id": str(uuid4()),
                 "time": now_text(),
@@ -1921,6 +1958,7 @@ class JsonTaskStore:
             tmp_path = path.with_suffix(".json.tmp")
             tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp_path.replace(path)
+            self._case_index.pop(path, None)
 
     def save_payload_if_unchanged(
         self,

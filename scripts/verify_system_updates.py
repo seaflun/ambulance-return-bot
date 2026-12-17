@@ -93,6 +93,24 @@ def check_python_member(name, raw):
             seen[node.name] = node.lineno
 
 
+def verify_release_inventory(names):
+    """Keep test output and paths ambiguous on Windows out of every package."""
+    seen = set()
+    excluded = {"__pycache__", ".pytest_cache", "tmp", "logs", "outputs", ".scratch"}
+    for name in names:
+        parts = name.casefold().split("/")
+        if (not name.startswith("WinPython_公務電腦使用包/") or "\\" in name or ":" in name
+                or any(not part or part.endswith((" ", ".")) for part in parts)):
+            raise ValueError(f"Invalid package path: {name}")
+        if name.casefold() in seen:
+            raise ValueError(f"Duplicate ZIP entry: {name}")
+        seen.add(name.casefold())
+        filename = parts[-1]
+        if (excluded.intersection(parts[:-1]) or filename.endswith((".pyc", ".pyo", ".bak", ".tmp", ".log"))
+                or (filename.startswith(("readback-", "portal-audit-")) and filename.endswith(".html"))):
+            raise ValueError(f"Unexpected test or temporary file: {name}")
+
+
 def verify_git_package(root, archive, ref):
     """Compare ZIP members to a fixed Git object without checking out its files."""
     prefix = "WinPython_公務電腦使用包/"
@@ -109,8 +127,7 @@ def verify_git_package(root, archive, ref):
             raise ValueError("Unexpected Git file type")
         blobs[name] = digest
     names = archive.namelist()
-    if len(names) != len(set(names)):
-        raise ValueError("Duplicate ZIP entry")
+    verify_release_inventory(names)
     manifest = prefix + "UPDATE_MANIFEST.json"
     if manifest not in names:
         raise ValueError("Missing update manifest")
@@ -184,6 +201,8 @@ def main():
             with zipfile.ZipFile(args.package) as archive:
                 if args.git_ref:
                     verify_git_package(runtime.parent, archive, args.git_ref)
+                else:
+                    verify_release_inventory(archive.namelist())
                 prefix = "WinPython_公務電腦使用包/"
                 if archive.read(prefix + "VERSION.txt").decode("utf-8-sig").strip() != version:
                     raise ValueError("Packaged version does not match release version.")

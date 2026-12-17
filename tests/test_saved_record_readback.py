@@ -62,6 +62,12 @@ class DutyQueryScriptDriver:
 
 
 class SavedRecordReadbackTests(unittest.TestCase):
+    def _artifact_paths(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        output = Path(folder.name)
+        return output, output / "summary.txt"
+
     @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
     def test_duty_query_accepts_official_no_records_response(self):
         real_wait = runtime.WebDriverWait
@@ -247,7 +253,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
                           [self.stored_duty_record()]]) as query, \
              patch.object(runtime, "_verify_saved_duty_work_log") as verify, \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(driver, self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(driver, self.request(), *self._artifact_paths())
         self.assertEqual("duty_work_log_saved", result.status)
         self.assertEqual(2, query.call_count)
         verify.assert_called_once()
@@ -258,7 +264,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=runtime.TimeoutException("等待 _btnQuery 更新逾時")) as query, \
              patch.object(runtime, "_detail_with_failure_evidence", return_value="網頁載入或等待元件逾時"), \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
         self.assertEqual("duty_work_log_failed", result.status)
         self.assertEqual(2, query.call_count)
         self.assertIn("等待 _btnQuery 更新逾時", result.detail)
@@ -268,7 +274,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
         with patch.object(runtime, "_ensure_duty_login", return_value=True), \
              patch.object(runtime, "_query_duty_work_logs", side_effect=RuntimeError("無法確認車輛")) as query, \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
         self.assertEqual("duty_work_log_failed", result.status)
         query.assert_called_once()
         click.assert_not_called()
@@ -280,7 +286,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=error) as query, \
              patch.object(runtime, "_detail_with_failure_evidence", return_value="[browser_failure:chrome_unresponsive]") as evidence, \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(driver, self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(driver, self.request(), *self._artifact_paths())
         self.assertFalse(result.ok)
         self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("查詢既有工作紀錄", result.detail)
@@ -295,7 +301,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=error) as query, \
              patch.object(runtime, "_detail_with_failure_evidence", return_value="[browser_failure:web_page_timeout]") as evidence, \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
         self.assertFalse(result.ok)
         self.assertEqual("duty_work_log_failed", result.status)
         self.assertIn("查詢既有工作紀錄", result.detail)
@@ -327,7 +333,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=runtime.TimeoutException()), \
              patch.object(runtime, "_detail_with_failure_evidence", return_value="[browser_failure:chromedriver_ended]"), \
              patch.object(runtime, "_click_by_text_or_id") as click:
-            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
         self.assertFalse(result.ok)
         self.assertEqual("duty_work_log_failed", result.status)
         click.assert_not_called()
@@ -337,13 +343,13 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", side_effect=[runtime.TimeoutException(),
                           runtime.TaskCancellationError("cancelled")]):
             with self.assertRaises(runtime.TaskCancellationError):
-                runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+                runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
 
     def test_duty_prequery_cancellation_is_not_swallowed_as_waiting(self):
         with patch.object(runtime, "_ensure_duty_login", return_value=True), \
              patch.object(runtime, "_query_duty_work_logs", side_effect=runtime.TaskCancellationError("cancelled")):
             with self.assertRaises(runtime.TaskCancellationError):
-                runtime._prepare_duty_work_log_form(Mock(), self.request(), Path("."), Path("summary.txt"))
+                runtime._prepare_duty_work_log_form(Mock(), self.request(), *self._artifact_paths())
 
     @unittest.skipUnless(shutil.which("node"), "Node.js required for browser-script tests")
     def test_duty_snapshot_reads_form_and_normalizes_blank_reason(self):
@@ -644,7 +650,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_query_duty_work_logs", return_value=[record]), \
              patch.object(runtime, "_click_by_text_or_id") as insert, \
              patch.object(runtime, "_click_duty_work_log_save") as save:
-            result = runtime._prepare_duty_work_log_form(Mock(), request, Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(Mock(), request, *self._artifact_paths())
         self.assertEqual("duty_work_log_saved", result.status)
         self.assertIn("已存在", result.detail)
         self.assertIn("456", result.detail)
@@ -670,7 +676,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
                      patch.object(runtime, "_query_duty_work_logs", return_value=[dict(record, **changes)]), \
                      patch.object(runtime, "_click_by_text_or_id") as insert, \
                      patch.object(runtime, "_click_duty_work_log_save") as save:
-                    result = runtime._prepare_duty_work_log_form(Mock(), request, Path("."), Path("summary.txt"))
+                    result = runtime._prepare_duty_work_log_form(Mock(), request, *self._artifact_paths())
                     partial = field == "缺少任務車輛" and service_type == "disaster"
                     self.assertEqual("duty_work_log_failed" if partial else "duty_work_log_saved", result.status)
                     if partial:
@@ -689,7 +695,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
              patch.object(runtime, "_click_by_text_or_id") as insert, \
              patch.object(runtime, "_click_duty_work_log_save") as save:
             with self.assertRaises(runtime.TaskCancellationError):
-                runtime._prepare_duty_work_log_form(Mock(), request, Path("."), Path("summary.txt"))
+                runtime._prepare_duty_work_log_form(Mock(), request, *self._artifact_paths())
         insert.assert_not_called()
         save.assert_not_called()
 
@@ -728,7 +734,7 @@ class SavedRecordReadbackTests(unittest.TestCase):
             verify = stack.enter_context(patch.object(runtime, "_verify_saved_duty_work_log",
                                                      side_effect=readback_error, create=True))
             save = runtime._click_duty_work_log_save
-            result = runtime._prepare_duty_work_log_form(driver, self.request(), Path("."), Path("summary.txt"))
+            result = runtime._prepare_duty_work_log_form(driver, self.request(), *self._artifact_paths())
             return result, save.call_count, verify.call_count
 
     def test_duty_success_message_without_saved_row_fails(self):

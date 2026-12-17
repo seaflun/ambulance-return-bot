@@ -6,6 +6,19 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    def test_release_inventory_rejects_test_residue_and_ambiguous_paths(self):
+        from scripts.verify_system_updates import verify_release_inventory
+        prefix = "WinPython_公務電腦使用包/"
+        valid = ["app.py", "templates/overtime.html", "config.json.example", "ambulance_bot/task_store.py"]
+        verify_release_inventory([prefix + name for name in valid])
+        for name in ["__pycache__/app.pyc", "worker.bak", "a.PYC", "logs/job.txt", "tmp/probe.html",
+                     "portal-audit-duty_work_log_error-test.html", "readback-duty_work_log_error-test.html",
+                     "../version.txt", "worker.py.", "a\\b.py", "C:/run.bat", "/app.py", "APP.PY", "app.py"]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                verify_release_inventory([prefix + "app.py", prefix + name])
+        with self.assertRaises(ValueError):
+            verify_release_inventory(["another-root/version.txt"])
+
     def test_rejects_shadowed_methods_and_invalid_syntax(self):
         from scripts.verify_system_updates import check_python_member
         with self.assertRaisesRegex(ValueError, "duplicate run"):

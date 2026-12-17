@@ -1,0 +1,32 @@
+name: Package and performance checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare the existing dependencies for offline tests
+        shell: pwsh
+        run: |
+          $requirements = Get-Content -Encoding utf8 "WinPython_公務電腦使用包/requirements.txt" |
+            Where-Object { $_ -match '^(Flask|openpyxl|defusedxml|selenium|Pillow)[><=]' }
+          if ($requirements.Count -ne 5) { throw "Check offline test requirements." }
+          python -m pip install @requirements
+      - name: Verify release contents and bound repeated report and task reads
+        run: >-
+          python -B -X utf8 -m unittest -v
+          tests.test_overtime_queries
+          tests.test_task_store.JsonTaskStoreTests.test_recent_case_lookup_observes_replacements_expiration_and_cleanup
+          tests.test_release_script tests.test_system_updates_release
+      - name: Check overtime totals and progress rendering
+        run: node --test tests/overtime_summary.test.js
+      - name: Verify current release notes
+        run: python -B -X utf8 scripts/verify_system_updates.py

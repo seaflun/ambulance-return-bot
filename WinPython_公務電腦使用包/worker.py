@@ -2213,37 +2213,52 @@ def run_selected_sites_task(
         _unregister_task_cancellation_event(task_id, cancellation_event)
 
 
-def _run_all_sites_task_impl(
-    server_url: str,
-    worker_id: str,
-    task: dict[str, object],
-    artifacts_dir: Path,
-    *,
-    cancellation_event: threading.Event,
-    only_site_keys: set[str] | None = None,
-    execution_label: str = "",
-) -> object | None:
-    request = AmbulanceReturnRequest.from_dict(task)
-    profile_suffix = request.task_id.replace("-", "_")
-    site_count_label = execution_label or task_site_count_label(request)
-    post_status(server_url, request.task_id, "desktop_fast_running", f"公務電腦 worker {site_count_label}登打已啟動。")
-    try:
-        payload = fetch_task_payload(server_url, request.task_id)
-    except Exception as exc:
-        detail = f"讀取任務狀態失敗，{site_count_label}流程已停止：{exc}"
-        result = make_site_result("duty_work_log", SITE_NAMES.get("duty_work_log", "duty_work_log"), "duty_work_log_failed", detail, exc)
-        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", detail)
-        return result
-    if not isinstance(payload, dict):
-        detail = f"讀取任務狀態失敗，NAS 未回傳任務內容，{site_count_label}流程已停止。"
-        result = make_site_result("duty_work_log", SITE_NAMES.get("duty_work_log", "duty_work_log"), "duty_work_log_failed", detail)
-        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", detail)
-        return result
-    _assert_task_payload_claim_current(request.task_id, payload)
-    _raise_if_task_cancelled(request.task_id, cancellation_event)
-    if not _nas_record_folders_confirmed(payload.get("worker_queue")):
-        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", NAS_RECORD_FOLDERS_UNCONFIRMED)
-        return make_site_result("record_folders", "NAS 資料夾", "record_folders_failed", NAS_RECORD_FOLDERS_UNCONFIRMED)
+def _execute_site_groups(server_url, request, site_groups, cancellation_event):
+    last_result = None
+    failed_results = []
+    group_results: list[tuple[object | None, list[object]] | None] = [None] * len(site_groups)
+    parallel_limit = parallel_site_groups()
+    print(f"[worker] task={request.task_id} parallel_site_groups={parallel_limit}", flush=True)
+    with ThreadPoolExecutor(max_workers=parallel_limit) as executor:
+        futures = {
+            executor.submit(
+                _run_worker_site_group,
+                server_url,
+                request.task_id,
+                site_group,
+                cancellation_event=cancellation_event,
+            ): index
+            for index, site_group in enumerate(site_groups)
+        }
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                group_results[index] = future.result()
+            except StaleWorkerClaimError:
+                cancellation_event.set()
+                for pending_future in futures:
+                    pending_future.cancel()
+                raise
+            except Exception as exc:
+                site_key = site_groups[index][0][0]
+                detail = f"公務電腦 worker 平行流程例外：{exc}"
+                group_results[index] = (
+                    None,
+                    [make_site_result(site_key, SITE_NAMES.get(site_key, site_key), f"{site_key}_failed", detail, exc)],
+                )
+    for group_result in group_results:
+        if group_result is None:
+            continue
+        group_last_result, group_failed_results = group_result
+        if group_last_result is not None:
+            last_result = group_last_result
+        failed_results.extend(group_failed_results)
+    return last_result, failed_results
+
+
+def _plan_site_groups(
+    server_url, worker_id, task, artifacts_dir, request, profile_suffix, cancellation_event, only_site_keys,
+):
     site_groups = [
         [
             (
@@ -2366,45 +2381,44 @@ def _run_all_sites_task_impl(
         for site_group in site_groups
     ]
     site_groups = [site_group for site_group in site_groups if site_group]
-    last_result = None
-    failed_results = []
-    group_results: list[tuple[object | None, list[object]] | None] = [None] * len(site_groups)
-    parallel_limit = parallel_site_groups()
-    print(f"[worker] task={request.task_id} parallel_site_groups={parallel_limit}", flush=True)
-    with ThreadPoolExecutor(max_workers=parallel_limit) as executor:
-        futures = {
-            executor.submit(
-                _run_worker_site_group,
-                server_url,
-                request.task_id,
-                site_group,
-                cancellation_event=cancellation_event,
-            ): index
-            for index, site_group in enumerate(site_groups)
-        }
-        for future in as_completed(futures):
-            index = futures[future]
-            try:
-                group_results[index] = future.result()
-            except StaleWorkerClaimError:
-                cancellation_event.set()
-                for pending_future in futures:
-                    pending_future.cancel()
-                raise
-            except Exception as exc:
-                site_key = site_groups[index][0][0]
-                detail = f"公務電腦 worker 平行流程例外：{exc}"
-                group_results[index] = (
-                    None,
-                    [make_site_result(site_key, SITE_NAMES.get(site_key, site_key), f"{site_key}_failed", detail, exc)],
-                )
-    for group_result in group_results:
-        if group_result is None:
-            continue
-        group_last_result, group_failed_results = group_result
-        if group_last_result is not None:
-            last_result = group_last_result
-        failed_results.extend(group_failed_results)
+    return site_groups
+
+
+def _run_all_sites_task_impl(
+    server_url: str,
+    worker_id: str,
+    task: dict[str, object],
+    artifacts_dir: Path,
+    *,
+    cancellation_event: threading.Event,
+    only_site_keys: set[str] | None = None,
+    execution_label: str = "",
+) -> object | None:
+    request = AmbulanceReturnRequest.from_dict(task)
+    profile_suffix = request.task_id.replace("-", "_")
+    site_count_label = execution_label or task_site_count_label(request)
+    post_status(server_url, request.task_id, "desktop_fast_running", f"公務電腦 worker {site_count_label}登打已啟動。")
+    try:
+        payload = fetch_task_payload(server_url, request.task_id)
+    except Exception as exc:
+        detail = f"讀取任務狀態失敗，{site_count_label}流程已停止：{exc}"
+        result = make_site_result("duty_work_log", SITE_NAMES.get("duty_work_log", "duty_work_log"), "duty_work_log_failed", detail, exc)
+        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", detail)
+        return result
+    if not isinstance(payload, dict):
+        detail = f"讀取任務狀態失敗，NAS 未回傳任務內容，{site_count_label}流程已停止。"
+        result = make_site_result("duty_work_log", SITE_NAMES.get("duty_work_log", "duty_work_log"), "duty_work_log_failed", detail)
+        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", detail)
+        return result
+    _assert_task_payload_claim_current(request.task_id, payload)
+    _raise_if_task_cancelled(request.task_id, cancellation_event)
+    if not _nas_record_folders_confirmed(payload.get("worker_queue")):
+        post_status(server_url, request.task_id, "desktop_fast_completed_with_errors", NAS_RECORD_FOLDERS_UNCONFIRMED)
+        return make_site_result("record_folders", "NAS 資料夾", "record_folders_failed", NAS_RECORD_FOLDERS_UNCONFIRMED)
+    site_groups = _plan_site_groups(
+        server_url, worker_id, task, artifacts_dir, request, profile_suffix, cancellation_event, only_site_keys,
+    )
+    last_result, failed_results = _execute_site_groups(server_url, request, site_groups, cancellation_event)
     if failed_results:
         post_status(
             server_url,

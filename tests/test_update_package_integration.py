@@ -231,6 +231,92 @@ exit 0
             time.sleep(0.05)
         self.assertTrue(marker.is_file(), "Fixture worker did not exit before temporary directory cleanup.")
 
+    def test_shared_runtime_checks_load_without_installing_and_verify_receipt(self):
+        launcher = Path("WinPython_公務電腦使用包/update_package.ps1").resolve()
+        self.assertTrue(launcher.read_text(encoding="utf-8-sig").startswith("# WorkerRuntimeChecks v1\n"))
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$packageDir = 'unchanged'
+. $env:CHECK_SOURCE -RuntimeChecksOnly
+if ($packageDir -ne 'unchanged' -or (Test-Path variable:downloadCacheKey)) {throw 'unexpected installer side effect'}
+function Get-InstalledPackageVersion {return '2026.12.17.0934'}
+$tx = Join-Path $env:CHECK_TEMP 'request.json'
+$proc = [pscustomobject]@{ProcessId=101}
+$valid = @{pid=101;runtime_kind='gui';version='2026.12.17.0934';transaction_path=$tx}
+foreach ($key in 'pid','runtime_kind','version','transaction_path','ok'){
+    $receipt = $valid.Clone()
+    if ($key -ne 'ok') {$receipt[$key] = 'wrong'}
+    $receipt | ConvertTo-Json | Set-Content -LiteralPath "$tx.probe-101.ready" -Encoding UTF8
+    $ready = Test-WorkerProbeReady -Process $proc -RuntimeKind 'gui' -TransactionPath $tx
+    if ($ready -ne ($key -eq 'ok')) {throw "bad validation $key"}
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned",
+                 "-Command", script],
+                env={**os.environ, "CHECK_SOURCE": str(launcher), "CHECK_TEMP": tmp}, timeout=25,
+                capture_output=True, text=True, errors="replace",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_gui_probe_waits_for_delayed_ready_but_rejects_absent_and_invalid_processes(self):
+        script = r"""$ErrorActionPreference = 'Stop'
+$source = Get-Content -LiteralPath $env:CHECK_SOURCE -Raw -Encoding UTF8
+$start = $source.IndexOf('function Wait-WorkerRuntime {')
+if ($start -lt 0) {throw 'missing guard'}
+$end = $source.IndexOf("`n}", $start)
+. ([scriptblock]::Create($source.Substring($start,$end+2-$start)))
+function Write-UpdateOwnerHeartbeat { $script:beats++ }
+function Set-RemoteUpdatePhase {}
+function Get-WorkerRuntimeState {
+    $script:polls++
+    $process = if ($script:scenario -eq 'missing') { 7 } else { 8 }
+    [pscustomobject]@{GuiProcesses=@([pscustomobject]@{ProcessId=$process}); HeadlessProcesses=@()}
+}
+function Test-WorkerProbeReady {
+    $script:scenario -eq 'fast' -or ($script:scenario -eq 'late' -and $script:polls -ge 3)
+}
+foreach($scenario in 'late','missing','invalid','fast'){
+    $script:beats = 0
+    $script:polls = 0
+    $script:workerProbeSummary = ''
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $settings = @{RequireGui=$true;RequireHeadless=$false;ExcludedProcessIds=@(7);ProbeTransactionPath='fixture';TimeoutSeconds=1}
+    if($scenario -eq 'fast'){$settings.TimeoutSeconds=6}
+    if((Get-Command Wait-WorkerRuntime).Parameters.ContainsKey('ProbeGraceSeconds')){
+        $settings.ProbeGraceSeconds=if($scenario -eq 'late'){5}else{1}
+    }
+    try{
+        [void](Wait-WorkerRuntime @settings)
+        $result = 'ready'
+        $message = $script:workerProbeSummary
+    }catch{
+        if($_.Exception.Message -notmatch 'Worker runtime health check timed out'){throw}
+        $result='timeout'
+        $message=$_.Exception.Message
+    }
+    "$scenario $result $($timer.ElapsedMilliseconds) $beats $message"
+}"""
+        launcher = Path("WinPython_公務電腦使用包/update_package.ps1").resolve()
+        check = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            env={**os.environ, "CHECK_SOURCE": str(launcher)}, capture_output=True,
+            text=True, errors="replace", timeout=35,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        rows = {line.split()[0]:line.split(maxsplit=4) for line in check.stdout.splitlines() if line}
+        self.assertEqual(rows["late"][1], "ready", check.stdout)
+        self.assertGreater(int(rows["late"][3]), 2)
+        self.assertIn("grace=True", rows["late"][4])
+        self.assertIn("phase=process", rows["missing"][4])
+        self.assertIn("grace=False", rows["missing"][4])
+        self.assertIn("phase=probe", rows["invalid"][4])
+        self.assertEqual(rows["invalid"][1], "timeout")
+        self.assertEqual(rows["fast"][1], "ready")
+        self.assertGreaterEqual(int(rows["fast"][2]), 2000)
+        self.assertIn("grace=False", rows["fast"][4])
+
     def test_deferred_rollback_preflights_every_backup_before_mutation(self):
         with tempfile.TemporaryDirectory() as tmp:
             installed, state, env, server, thread = self._prepare_fixture(Path(tmp))

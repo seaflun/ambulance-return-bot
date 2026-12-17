@@ -4307,6 +4307,47 @@ def public_pc_report_result(report: dict) -> str:
     return "pending"
 
 
+def _attach_failure_snapshot(event, event_status, data, existing, site_statuses):
+    # Keep the failure's own diagnostics; later success snapshots must not rewrite history.
+    failures = {}
+    reported_site = event_site_key({"action": event["action"], "status": event_status})
+    evidence_by_site = data.get("failure_evidence")
+    evidence_by_site = evidence_by_site if isinstance(evidence_by_site, dict) else {}
+    for site_key, source in site_statuses.items():
+        if status_class(source.get("status")) != "failed":
+            continue
+        if reported_site in VALID_SITE_KEYS and reported_site != site_key:
+            continue
+        failure = {key: source[key] for key in ("key", "status", "detail", "updated_at", *DIAGNOSTIC_FIELDS)
+                   if key in source}
+        evidence = evidence_by_site.get(site_key, {})
+        if isinstance(evidence, dict):
+            previous_site = (existing.get("site_statuses") or {}).get(site_key) or {}
+            previous_captures = {(item.get("sha256"), item.get("captured_at"))
+                                 for item in previous_site.get("failure_screenshots") or []
+                                 if isinstance(item, dict)}
+            screenshots = evidence.get("screenshots")
+            screenshots = screenshots if isinstance(screenshots, list) else []
+            captures = set()
+            for item in screenshots:
+                if not isinstance(item, dict):
+                    continue
+                encoded = str(item.get("content_base64") or "")
+                if len(encoded) > ((PUBLIC_PC_FAILURE_SCREENSHOT_MAX_BYTES + 2) // 3) * 4:
+                    continue
+                try:
+                    captures.add(hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest())
+                except (ValueError, binascii.Error):
+                    continue
+            failure["failure_screenshots"] = [dict(item) for item in source.get("failure_screenshots") or []
+                                              if isinstance(item, dict) and item.get("sha256") in captures
+                                              and (item.get("sha256"), item.get("captured_at")) not in previous_captures]
+            if evidence:
+                failure["failure_screenshot_error"] = source.get("failure_screenshot_error", "")
+        failures[site_key] = failure
+    event["failure_sites"] = failures
+
+
 def upsert_public_pc_report(data: dict) -> dict:
     with _public_pc_report_lock:
         path = public_pc_report_file()
@@ -4398,44 +4439,7 @@ def upsert_public_pc_report(data: dict) -> dict:
             now_value,
         )
         if event_id not in known_event_ids and status_class(event_status) == "failed":
-            # Keep the failure's own diagnostics; later success snapshots must not rewrite history.
-            failures = {}
-            reported_site = event_site_key({"action": event["action"], "status": event_status})
-            evidence_by_site = data.get("failure_evidence")
-            evidence_by_site = evidence_by_site if isinstance(evidence_by_site, dict) else {}
-            for site_key, source in site_statuses.items():
-                if status_class(source.get("status")) != "failed":
-                    continue
-                if reported_site in VALID_SITE_KEYS and reported_site != site_key:
-                    continue
-                failure = {key: source[key] for key in ("key", "status", "detail", "updated_at", *DIAGNOSTIC_FIELDS)
-                           if key in source}
-                evidence = evidence_by_site.get(site_key, {})
-                if isinstance(evidence, dict):
-                    previous_site = (existing.get("site_statuses") or {}).get(site_key) or {}
-                    previous_captures = {(item.get("sha256"), item.get("captured_at"))
-                                         for item in previous_site.get("failure_screenshots") or []
-                                         if isinstance(item, dict)}
-                    screenshots = evidence.get("screenshots")
-                    screenshots = screenshots if isinstance(screenshots, list) else []
-                    captures = set()
-                    for item in screenshots:
-                        if not isinstance(item, dict):
-                            continue
-                        encoded = str(item.get("content_base64") or "")
-                        if len(encoded) > ((PUBLIC_PC_FAILURE_SCREENSHOT_MAX_BYTES + 2) // 3) * 4:
-                            continue
-                        try:
-                            captures.add(hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest())
-                        except (ValueError, binascii.Error):
-                            continue
-                    failure["failure_screenshots"] = [dict(item) for item in source.get("failure_screenshots") or []
-                                                      if isinstance(item, dict) and item.get("sha256") in captures
-                                                      and (item.get("sha256"), item.get("captured_at")) not in previous_captures]
-                    if evidence:
-                        failure["failure_screenshot_error"] = source.get("failure_screenshot_error", "")
-                failures[site_key] = failure
-            event["failure_sites"] = failures
+            _attach_failure_snapshot(event, event_status, data, existing, site_statuses)
         overall_status = str(data.get("overall_status") or existing.get("overall_status") or "")
         if (
             str(data.get("action") or "").strip() == PUBLIC_PC_LEGACY_RECONCILE_ACTION
@@ -8381,7 +8385,7 @@ def existing_task_for_case(
     }
     if not normalized:
         return None
-    for payload in store.iter_recent(limit=100000):
+    for payload in store.iter_recent(limit=100000, case_id=normalized):
         task = dict(payload.get("task") or {})
         if (
             str(task.get("service_type") or "ems").strip().lower() == normalized_service_type

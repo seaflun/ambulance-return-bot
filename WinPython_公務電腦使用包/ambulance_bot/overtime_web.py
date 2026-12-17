@@ -298,15 +298,51 @@ def _month_progress(db,month,row,now):
     return progress
 
 
-def _enrich_month_result(db,month,now,result,folder,logger):
+def _report_snapshot(db, month, row, now, folder, seconds, limits, annual):
+    """Fingerprint the inputs inside the authorized read transaction, excluding live progress."""
+    first = datetime(int(month[:3]) + 1911, int(month[-2:]), 1)
+    adjacent = tuple(f"{d.year - 1911:03}-{d.month:02}"
+                     for d in (first - timedelta(days=1), first + timedelta(days=31)))
+    digest = hashlib.sha256()
+
+    def include(value):
+        data = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=list)
+        digest.update(data.encode("utf-8", "surrogatepass"))
+        digest.update(b"\0")
+
+    include((month, fire_month(now), row["state"], row["job"], row["info"], row["stamp"],
+             seconds, limits, annual))
+    digest.update(row["result"].encode("utf-8", "surrogatepass"))
+    digest.update(b"\0")
+    for query, args in (
+        ("SELECT month,result FROM months WHERE month IN (?,?)", adjacent),
+        ("SELECT * FROM rest_corrections WHERE month=?", (month,)),
+        ("SELECT * FROM travel_review WHERE month=?", (month,)),
+        ("SELECT * FROM rest_reasons WHERE month=?", (month,)),
+        ("SELECT * FROM public_reasons WHERE month IN (?,?,?)", (month, *adjacent)),
+        ("SELECT * FROM notice_links WHERE month IN (?,?,?)", (month, *adjacent)),
+    ):
+        include([tuple(item) for item in db.execute(query, args)])
+    sources = {}
+    for name in ("signed_hours.json", "office_calendar.json"):
+        try:
+            sources[name] = (folder / name).read_text("utf8")
+        except FileNotFoundError:
+            sources[name] = None
+        include(sources[name])
+    return digest.digest(), sources
+
+
+def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
     """Enrich the response copy only, without persisting display-only changes."""
     if month < fire_month(now):
         for person in result["people"]:
             settle_rest(person)
     evidence = folder / "signed_hours.json"
-    if evidence.is_file():
+    signed = sources["signed_hours.json"] if sources is not None else None
+    if signed is not None or (sources is None and evidence.is_file()):
         try:
-            records = json.loads(evidence.read_text("utf8"))
+            records = json.loads(signed if signed is not None else evidence.read_text("utf8"))
             for person in result["people"]:
                 signed_hours(person,month,records)
         except (OSError,ValueError,TypeError,KeyError):
@@ -319,7 +355,7 @@ def _enrich_month_result(db,month,now,result,folder,logger):
             person["corrections"] = history
     travel_review(db,month,result)
     attach_manual_notices(db,result)
-    return attach_office(db,result,month,folder/"office_calendar.json")
+    return attach_office(db,result,month,folder/"office_calendar.json", now=now, sources=sources)
 
 
 _SCHEMA_CHECK = """
@@ -394,6 +430,48 @@ def _poll_payload(month, known, values, progress):
                         state=values["state"], progress=progress)
         values["reportTag"] = tag
     return dict(values, progress=progress)
+
+
+def _make_month_reader(storage, logger, response):
+    # One immutable pair per app, never a report, name or session. A race can only cause a miss.
+    previous_report = None
+
+    def read_month(db, month, row, now, *, known=None):
+        nonlocal previous_report
+        if not row:
+            return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month))
+        timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
+        seconds = timing[0] if timing else None
+        limits, annual = hour_limits(db, month), annual_rule(db, month)
+        folder = storage() / "overtime"
+        snapshot = sources = None
+        if (isinstance(known, str) and row["state"] in ("running", "queued")
+                and isinstance(row["result"], str) and row["result"]):
+            try:
+                snapshot, sources = _report_snapshot(db, month, row, now, folder, seconds, limits, annual)
+            except (OSError, ValueError, TypeError):
+                pass  # Fall back to the normal reader if a reference file cannot be read.
+            if snapshot is not None and previous_report == (snapshot, known):
+                return response(progressOnly=True, reportTag=known, job=row["job"], state=row["state"],
+                                progress=_month_progress(db, month, row, now))
+        result = safe_result(row)
+        if row["state"] == "done" and not result:
+            return response(state="invalid", job=visible_job(row), result=None, limits=hour_limits(db, month), annual=annual_rule(db, month),
+                            info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
+        progress = _month_progress(db,month,row,now)
+        public_reasons = {}
+        if result:
+            public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
+        values = dict(state=row["state"], info=row["info"], stamp=row["stamp"],
+                      seconds=seconds, job=row["job"],
+                      limits=limits, annual=annual, result=result,
+                      canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
+                      publicReasons=public_reasons, restReasons=day_reasons(db, month, result))
+        payload = _poll_payload(month, known, values, progress)
+        if snapshot is not None and result:
+            previous_report = (snapshot, payload["reportTag"])
+        return response(**payload)
+    return read_month
 
 
 def install_overtime(app, storage, admin_secret, gui_authorized):
@@ -728,24 +806,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         current_job=visible_job(row), teamStatus=team_status(db))
 
 
-    def read_month(db, month, row, now, *, known=None):
-        if not row:
-            return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month))
-        timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
-        result = safe_result(row)
-        if row["state"] == "done" and not result:
-            return response(state="invalid", job=visible_job(row), result=None, limits=hour_limits(db, month), annual=annual_rule(db, month),
-                            info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
-        progress = _month_progress(db,month,row,now)
-        public_reasons = {}
-        if result:
-            public_reasons = _enrich_month_result(db,month,now,result,storage()/"overtime",app.logger)
-        values = dict(state=row["state"], info=row["info"], stamp=row["stamp"],
-                      seconds=timing[0] if timing else None, job=row["job"],
-                      limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
-                      canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
-                      publicReasons=public_reasons, restReasons=day_reasons(db, month, result))
-        return response(**_poll_payload(month, known, values, progress))
+    read_month = _make_month_reader(storage, app.logger, response)
 
     def receive_notice_ocr(db, data, now):
         token,lease=data.get("token"),data.get("lease")
@@ -934,7 +995,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             return response()
 
 
-def attach_office(db, result, month, calendar_file):
+def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     y,m = map(int,month.split("-"))
     first = datetime(y+1911,m,1)
     def adjacent(date):
@@ -952,7 +1013,7 @@ def attach_office(db, result, month, calendar_file):
         return members
     previous = first-timedelta(days=1)
     before = adjacent(previous)
-    if f"{previous.year-1911:03}-{previous.month:02}" < fire_month(time.time()):
+    if f"{previous.year-1911:03}-{previous.month:02}" < fire_month(time.time() if now is None else now):
         for p in result["people"]:
             prior = before.get(staff_key(p))
             if prior:
@@ -973,7 +1034,8 @@ def attach_office(db, result, month, calendar_file):
     source = "輪休基準表"
     if not red:
         try:
-            red = json.loads(calendar_file.read_text("utf8")).get(month)
+            raw = calendar_file.read_text("utf8") if sources is None else sources["office_calendar.json"]
+            red = json.loads(raw).get(month) if raw is not None else None
         except (OSError,ValueError,AttributeError):
             red = None
         source = "人事行政總處辦公日曆" if red else "待查"

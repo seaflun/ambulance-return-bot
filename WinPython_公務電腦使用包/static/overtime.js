@@ -642,6 +642,15 @@ const liveSteps=[
   ["fetch","勤務表"],["driver","瀏覽器"],["login","登入"],["base","基準表"],["sheet","排休"],
   ["members","人員明細"],["statistics","停休統計"],["portal","本人差勤"],["notice","公假通報"],["finish","彙整"]
 ];
+const progressClock=new Intl.DateTimeFormat("zh-TW",{
+  hour12:false,timeZone:"Asia/Taipei",hour:"numeric",minute:"numeric",second:"numeric"
+});
+function progressTimeLabel(p,queued,failed,index){
+  const seconds=Math.max(0,(failed?p.ended:p.now)-p.started);
+  const time=progressClock.format(new Date(p.changed*1000));
+  return (queued?"已等待 ":"耗時 ")+Math.floor(seconds/60)+" 分 "+seconds%60+
+    " 秒　"+(queued?"排隊時間 ":index<0?"接單時間 ":"最後進展 ")+time;
+}
 function clearLive(){
   $("queryLive").hidden=true;
   for(const id of ["liveTitle","liveTime","liveSteps","liveWarning"])$(id).replaceChildren();
@@ -661,10 +670,7 @@ function liveProgress(row){
   const count=p.total?"　已處理 "+p.count+" / "+p.total+unit:"";
   $("liveTitle").textContent=(failed?"停止於 ":"本次查詢 · ")+at+count+
     (p.number?"　"+(failed?"最後 ":"正在查 ")+p.number+" 番":"");
-  const seconds=Math.max(0,(failed?p.ended:p.now)-p.started);
-  const time=new Date(p.changed*1000).toLocaleTimeString("zh-TW",{hour12:false,timeZone:"Asia/Taipei"});
-  $("liveTime").textContent=(queued?"已等待 ":"耗時 ")+Math.floor(seconds/60)+" 分 "+seconds%60+
-    " 秒　"+(queued?"排隊時間 ":index<0?"接單時間 ":"最後進展 ")+time;
+  $("liveTime").textContent=progressTimeLabel(p,queued,failed,index);
   for(const [i,[,label]] of liveSteps.entries()){
     const step=el("li",label);
     if(i===index)step.setAttribute("aria-current","step");
