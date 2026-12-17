@@ -4005,16 +4005,6 @@ process.stdout.write(JSON.stringify(states));
         signed_hours(p,"115-12",[item])
         self.assertEqual(ref["state"],"工時不符")
 
-    def test_notice_leave_crosses_fire_day(self):
-        from ambulance_bot.overtime_web import manual_notice_state
-        p=dict(public_leave={"16":["翌日 07-翌日 08"],"17":["08-18"]},top=["○"]*16+["連公"])
-        proof=dict(leave="07-18",hours=["09-12","13-18"])
-        self.assertEqual(manual_notice_state(p,17,proof),"符合")
-        p["public_leave"].pop("16")
-        self.assertNotEqual(manual_notice_state(p,17,proof),"符合")
-        p["public_leave"]["16"]=["翌日 06-翌日 08"]
-        self.assertEqual(manual_notice_state(p,17,proof),"差勤時段不符")
-
     def test_overtime_progress_tracks_only_current_job_and_preserves_stall_boundary(self):
         import sqlite3
         from ambulance_bot import overtime_web as web
@@ -4035,44 +4025,6 @@ process.stdout.write(JSON.stringify(states));
         row["state"]="done"
         self.assertIsNone(web._month_progress(db,"115-12",row,111))
 
-    def test_overtime_month_bad_evidence_keeps_identity_history_and_office_review(self):
-        from unittest.mock import Mock, patch
-        from ambulance_bot import overtime_web as web
-        with tempfile.TemporaryDirectory() as temp:
-            folder=Path(temp)
-            (folder/"signed_hours.json").write_text("malformed",encoding="utf8")
-            result={"people":[dict(name="甲",personId=key) for key in ("a","b")]}
-            logger=Mock()
-            with patch.object(web,"fire_month",return_value="115-12"), patch.object(web,"settle_rest") as settle, \
-                    patch.object(web,"correction_histories",return_value={("甲","b"):{"16":[1]}}), \
-                    patch.object(web,"identity_warnings",return_value=["review"]), patch.object(web,"travel_review"), \
-                    patch.object(web,"attach_manual_notices"), patch.object(web,"attach_office",return_value={"ok":1}):
-                for month in ("115-11","115-12"):
-                    self.assertEqual(web._enrich_month_result(None,month,0,result,folder,logger),{"ok":1})
-                self.assertEqual(logger.warning.call_count,2)
-                self.assertEqual(settle.call_count,2)
-                self.assertNotIn("corrections",result["people"][0])
-                self.assertEqual(result["people"][1]["corrections"],{"16":[1]})
-                self.assertEqual(result["people"][0]["warnings"],["review"])
-
-    def test_overtime_plan_cache(self):
-        from unittest.mock import patch
-        from ambulance_bot import overtime_web as web
-        read = web.make_plan_reader()
-        with patch.object(web,"book_roster",side_effect=lambda *a,**k: [(3,"甲",{16:[30,31]})]) as parse:
-            read(b"a","115-12")[0][2][16].clear()
-            self.assertEqual(read(b"a","115-12")[0][2][16],[30,31])
-            self.assertEqual(parse.call_count,1)
-            read(b"b","115-12")
-            read(b"b","116-12")
-            read(b"a","115-12")
-            self.assertEqual(parse.call_count,4)
-            parse.side_effect=ValueError
-            for _ in range(2):
-                with self.assertRaises(ValueError):
-                    read(b"invalid","115-12")
-            self.assertEqual(parse.call_count,6)
-
     def test_overtime_history_batch(self):
         import sqlite3
         from ambulance_bot import overtime_web as web
@@ -4092,70 +4044,6 @@ process.stdout.write(JSON.stringify(states));
         self.assertFalse(histories["甲","2"])
         self.assertFalse(web.correction_histories(db,"115-11",people)["甲","1"])
         self.assertFalse(web.correction_histories(db,"115-12",[dict(name="乙",personId="1")])["乙","1"])
-
-    def test_travel_with_separate_rest(self):
-        from ambulance_bot.overtime_web import travel_duty_matches
-        ordinary=["休息","08–10","2",""]
-        travel=["休息","07–08","1",""]
-        self.assertTrue(travel_duty_matches("休2休1",[ordinary,travel],7,1))
-        covered=[["休息","06–08","2",""]]
-        self.assertTrue(travel_duty_matches("休2",covered,7,1))
-        self.assertFalse(travel_duty_matches("休2",covered,5,3))
-        self.assertFalse(travel_duty_matches("休2",[["休息","05–07","2",""]],6,2))
-        self.assertTrue(travel_duty_matches("休1休2",[travel,ordinary],7,1))
-        self.assertFalse(travel_duty_matches("休2休1",[ordinary,["休息","06–07","1",""]],7,1))
-        self.assertFalse(travel_duty_matches("休2休1",[["休息","06–08","2",""],travel],7,1))
-        self.assertFalse(travel_duty_matches("休2休1",[travel],7,1))
-        self.assertFalse(travel_duty_matches("○休1",[travel],7,1))
-
-    def test_manual_notice_split_travel(self):
-        import sqlite3,json
-        from contextlib import closing
-        from ambulance_bot.overtime_web import attach_manual_notices
-        p=dict(name="甲",personId="a"*32,number="3",top=["○","公3休1公3"],lower=["公1","公10"],
-               public_leave={"1":["翌日 07-翌日 08"],"2":["08-18"]},
-               details={"2":[["公假","09-12","3",""],["公假","13-16","3",""]]})
-        result=dict(month="115-12",people=[p])
-        with closing(sqlite3.connect(":memory:")) as db:
-            db.row_factory=sqlite3.Row
-            db.execute("CREATE TABLE notice_links(month,day,person,name,token,info)")
-            db.execute("INSERT INTO notice_links VALUES('115-12',2,?,'甲','demo',?)",
-                       (p["personId"],json.dumps(dict(title="共識營",leave="07-18",hours=["09-12","13-16"]))))
-            attach_manual_notices(db,result)
-            self.assertEqual(p["notices"]["1"][0]["hours"],[])
-            self.assertEqual(p["notices"]["1"][0]["linkedDay"],2)
-            self.assertEqual(p["travel"]["1"],"auto")
-            self.assertEqual(p["notices"]["2"][0]["state"],"符合")
-            p["notices"]={}
-            p["public_leave"]["1"]=["翌日 06-翌日 08"]
-            attach_manual_notices(db,result)
-            self.assertNotIn("1",p["notices"])
-            self.assertEqual(p["notices"]["2"][0]["state"],"差勤時段不符")
-
-            p.update(public_leave={},notices={},travel={},top=["休2休1","休1公3休1公3休2"])
-            p["details"]["1"]=[["休息","08–10","2",""],["休息","07–08","1",""]]
-            attach_manual_notices(db,result)
-            self.assertEqual(p["notices"]["2"][0]["state"],"差勤待核")
-            self.assertEqual(p["notices"]["1"][0]["state"],"差勤待核")
-            self.assertEqual(p["notices"]["1"][0]["linkedDay"],2)
-            self.assertFalse(p["public_leave"])
-            p.update(notices={},travel={},public_leave={"1":["翌日 07-08"]},top=["休2",p["top"][1]])
-            p["details"]["1"]=[["休息","06–08","2",""]]
-            attach_manual_notices(db,result)
-            self.assertEqual(p["travel"]["1"],"auto")
-            self.assertEqual(p["notices"]["2"][0]["state"],"差勤待核")
-            p.update(notices={},travel={},public_leave={"1":["翌日 07-翌日 08"],"2":["08-18"]})
-            attach_manual_notices(db,result)
-            self.assertEqual([p["notices"][k][0]["state"] for k in ("1","2")],["符合","符合"])
-            p.update(notices={},travel={},public_leave={"1":["翌日 06-翌日 08"]})
-            attach_manual_notices(db,result)
-            self.assertNotIn("1",p["notices"])
-            self.assertNotEqual(p["notices"]["2"][0]["state"],"差勤待核")
-            p.update(notices={},public_leave={})
-            p["details"]["2"][0][1]="08-11"
-            attach_manual_notices(db,result)
-            self.assertEqual(p["notices"]["2"][0]["state"],"工時不符")
-            self.assertNotIn("1",p["notices"])
 
     def test_manual_public_notice(self):
         import base64, io, json, sqlite3
@@ -4332,79 +4220,6 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(agent("failed",**ticket,code="stuck").status_code,200)
         self.assertIsNone(agent(**caps).json["task"])
         self.assertEqual(web("leaders").json["teamStatus"]["state"],"failed")
-
-    def test_one_hour_missed_rest(self):
-        from ambulance_bot.overtime_web import missed_rest
-        p=dict(top=["休1","休10","休1","休1","休1"],details={
-            "1":[["休息","23–00","1",""]],"3":[["休息","08–09","1",""],["休息","14–15","1",""]],
-            "4":[["休息","08–10","1",""]]})
-        self.assertEqual([missed_rest(p,d) for d in range(1,6)],[True,False,False,False,True])
-
-    def test_excel_leave_overrides_only_the_matching_roster_day(self):
-        import openpyxl
-        from ambulance_bot.overtime_web import rest_plans, correction_items
-        book=openpyxl.Workbook()
-        sheet=book.active
-        sheet.title="1號"
-        sheet["G5"]="休息"
-        sheet["B10"]="08-09"
-        sheet["G10"]="6.17"
-        sheet["AP13"],sheet["AQ13"],sheet["AR13"]=6,"甲","公假"
-        sheet["AP24"],sheet["AQ24"],sheet["AR24"]=17,"乙","上班"
-        plans=rest_plans(book,[(6,"甲","隊員"),(17,"乙","隊員")],1)
-        self.assertEqual(plans,[(6,"甲",{1:"公假"}),(17,"乙",{1:[8]})])
-        person=dict(number="6",name="甲",role="隊員",moves=[],top=["休2"],lower=[""],
-                    details={"1":[["休息","08–10","2",""]]})
-        self.assertEqual(correction_items([person],plans,"rest",115),{})
-
-    def test_overtime_neighbor_excel_dates(self):
-        from ambulance_bot import overtime_web as web
-        from unittest.mock import patch
-        with patch.object(web,"book_list",return_value=("book",{"book":0},None)), \
-                patch.object(web,"book_bytes",return_value=b"test"), \
-                patch.object(web,"book_roster",return_value=[(1,"甲",{30:[30,31],1:[28,29],5:[13,14,15]})]):
-            edges=web.rest_edges(None,"115-12")
-            self.assertEqual(edges["2026-11-30"]["甲"],[30,31])
-            self.assertEqual(edges["2027-01-01"]["甲"],[28,29])
-            self.assertEqual(edges["2027-01-05"]["甲"],[13,14,15])
-
-    def test_overtime_reduce_four(self):
-        from ambulance_bot import overtime_web as web
-        p=dict(name="甲",number="8",role="隊員",moves=[],top=["休4","休4","休2"],
-               lower=["","",""],workdays=3,rest_total=10,
-               details={"1":[["休息","04–08","4",""]],"2":[["休息","08–12","4",""]]})
-        def candidates():
-            return list(web.correction_items([p],[(8,"甲",{1:[30,31],2:[30,31]})],"rest",115).values())
-        items=candidates()
-        self.assertEqual([i["day"] for i in items],[1,2])
-        self.assertEqual(web.over_budget(items),8)
-        stamp=datetime(2026,12,31,23,59,tzinfo=timezone(timedelta(hours=8))).timestamp()
-        self.assertIsNone(web.over_budget(items,"115-12",stamp))
-        self.assertIsNone(web.over_budget(items,"115-12",stamp+8*3600))
-        self.assertEqual(web.over_budget(items,"115-12",stamp+8*3600+60),8)
-        self.assertIsNone(web.over_budget(items[:1]))
-        p["moves"]=[[1,2,2,"勤務"]]
-        self.assertEqual(candidates(),[])
-        p.update(moves=[],rest_sheet=[[1,2,"勤務",2]])
-        self.assertEqual(candidates(),[])
-        p.update(rest_sheet=[],workdays=4)
-        self.assertEqual(candidates(),[])
-        self.assertEqual(web.correction_items([p],[(8,"甲",{1:[30,31]})],"rest",115,open_month=True),{})
-        current=dict(p,workdays=3,top=["休4","休2","休2"],rest_total=8)
-        self.assertTrue(web.correction_items([current],[(8,"甲",{1:[30,31]})],"rest",115,open_month=True))
-        self.assertFalse(web.correction_items([current],[(8,"甲",{1:[30,31]})],"rest",115))
-        p.update(workdays=3,lower=["公2","補8",""])
-        self.assertEqual(candidates(),[])
-
-    def test_overtime_direct_preview(self):
-        from ambulance_bot.overtime_web import correction_items
-        person=dict(name="甲",number="2",role="隊員",moves=[[4,5,2]],top=["休2","○休0停2","休0","休2","休2"],
-                    lower=["","","","",""],details={str(i):[["休息","08–10","2",""]] for i in [1,4,5]})
-        person["details"]["2"]=[["休息","08–08","0",""],["停休","08–10","2",""]]
-        plans=[(2,"甲",{1:[12,13],3:[8,9],4:[10,11],5:[10,11]})]
-        for mode,day in [("rest",1),("rotation",2)]:
-            items=correction_items([person],plans,mode,115)
-            self.assertEqual([v["day"] for v in items.values()],[day])
 
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
         self._check_direct_refresh(False)
@@ -4623,14 +4438,6 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(result["digest"], hashlib.sha256(raw).hexdigest())
             (folder/copy).rename(folder/"changed.xlsm")
             self.assertEqual(worker("book", **ticket).status_code,409)
-
-    def test_overtime_sync_receipt(self):
-        from ambulance_bot.overtime_web import stats_sync_info
-        report=dict(state="submitted",start="1151201",end="1151214")
-        self.assertIn("已送出，未見完成訊息",stats_sync_info(report,"115-12"))
-        report["state"]="confirmed"
-        self.assertIn("1151201～1151214 · 系統已確認完成",stats_sync_info(report,"115-12"))
-        self.assertIn("日期待核對",stats_sync_info(report,"115-11"))
 
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months

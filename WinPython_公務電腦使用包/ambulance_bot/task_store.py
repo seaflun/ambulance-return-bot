@@ -397,6 +397,8 @@ class JsonTaskStore:
         self._lock = threading.RLock()
         # Keep only case keys, never mutable records. Writes replace the file atomically.
         self._case_index: dict[Path, tuple[tuple[int, ...], str]] = {}
+        self._inactive_versions: dict[Path, tuple[int, ...]] = {}
+        self._poll_refresh = time.monotonic() + 60
         self._next_sweep = time.monotonic() + 60
 
     def create(self, request: AmbulanceReturnRequest, *, auto_start_mode: str = "") -> dict[str, Any]:
@@ -450,9 +452,8 @@ class JsonTaskStore:
         now = now or datetime.now()
         with self._lock:
             due = []
-            for path in self.tasks_dir.glob("*.json"):
-                payload = self._read_payload_or_quarantine(path)
-                if payload is not None and self._auto_start_is_due(payload, now):
+            for _, payload in self._poll_candidates(claiming=False):
+                if self._auto_start_is_due(payload, now):
                     due.append(payload)
             return sorted(due, key=lambda payload: payload["auto_start"]["due_at"])
 
@@ -770,20 +771,58 @@ class JsonTaskStore:
                         break
             return recent
 
-    def _recent_paths(self):
+    def _sweep_if_due(self):
         if time.monotonic() >= self._next_sweep:
             self.cleanup()
             self._next_sweep = time.monotonic() + 60
             self._case_index.clear()
-        entries = []
+            self._inactive_versions.clear()
+
+    def _task_files(self):
+        """Yield version and path without loading or caching task bodies."""
         for path in self.tasks_dir.glob("*.json"):
             try:
                 stat = path.stat()
             except OSError:
                 continue
             version = (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns)
-            entries.append((version, path))
-        return sorted(entries, key=lambda item: item[0][0], reverse=True)
+            yield version, path
+
+    def _recent_paths(self):
+        self._sweep_if_due()
+        return sorted(self._task_files(), key=lambda item: item[0][0], reverse=True)
+
+    def _poll_candidates(self, *, claiming: bool):
+        # Caller holds the store lock. A lease or pending timer can change eligibility
+        # without changing a file, so never skip either, even when not yet due.
+        if time.monotonic() >= self._poll_refresh:
+            self._inactive_versions.clear()
+            self._poll_refresh = time.monotonic() + 60
+        paths = self._task_files()
+        if claiming:
+            self._sweep_if_due()
+            paths = sorted(paths, key=lambda item: item[0][0])
+        cutoff = datetime.now() - timedelta(hours=TASK_HISTORY_HOURS)
+        for version, path in paths:
+            if self._inactive_versions.get(path) == version:
+                continue
+            payload = self._read_payload_or_quarantine(path)
+            if payload is None:
+                continue
+            try:
+                expired = self._is_expired(payload, cutoff)
+            except (TypeError, ValueError):
+                expired = False
+            if expired:
+                if claiming:
+                    self.cleanup()
+                continue
+            marker = payload.get("auto_start")
+            if (worker_queue_state(payload)["status"] not in ("queued", "claimed")
+                    and not (isinstance(marker, dict) and marker.get("status") == "pending")):
+                self._inactive_versions[path] = version
+                continue
+            yield path, payload
 
     def iter_recent(self, limit: int = 10, *, case_id: str | None = None) -> Iterator[dict[str, Any]]:
         """Read matching records fresh. Retention is enforced even between disk sweeps."""
@@ -916,12 +955,7 @@ class JsonTaskStore:
 
     def claim_next_for_worker(self, worker_id: str) -> dict[str, Any] | None:
         with self._lock:
-            self.cleanup()
-            paths = sorted(self.tasks_dir.glob("*.json"), key=lambda item: item.stat().st_mtime)
-            for path in paths:
-                payload = self._read_payload_or_quarantine(path)
-                if payload is None:
-                    continue
+            for path, payload in self._poll_candidates(claiming=True):
                 queue_state = worker_queue_state(payload)
                 if vehicle_reconciliation_run_block_detail(
                     payload,
@@ -1517,6 +1551,115 @@ class JsonTaskStore:
             self.save_payload(task_id, payload)
             return payload
 
+    @staticmethod
+    def _correct_silent_save_sites(payload: dict, site_statuses: dict) -> list[str]:
+        corrected_site_names: list[str] = []
+        missing_vehicle_results = object()
+        for site_key, (legacy_status, saved_status, detail_pattern) in (
+            LEGACY_SILENT_SAVE_RECONCILIATION_RULES.items()
+        ):
+            site = site_statuses.get(site_key)
+            if not isinstance(site, dict):
+                continue
+            if str(site.get("status") or "") != legacy_status:
+                continue
+            vehicle_results = site.get("vehicle_results", missing_vehicle_results)
+            expected_vehicle_keys = expected_vehicle_result_keys(payload, site_key)
+            single_vehicle_null_mileage = False
+            if site_key == "vehicle_mileage" and vehicle_results is None:
+                try:
+                    task_request = AmbulanceReturnRequest.from_dict(dict(payload.get("task") or {}))
+                    single_vehicle_null_mileage = (
+                        not task_request.two_vehicle
+                        and len(task_request.vehicle_requests()) == 1
+                        and len(expected_vehicle_keys) == 1
+                    )
+                except (TypeError, ValueError):
+                    single_vehicle_null_mileage = False
+            if (
+                vehicle_results is not missing_vehicle_results
+                and vehicle_results != {}
+                and not single_vehicle_null_mileage
+            ):
+                if site_key != "vehicle_mileage" or not isinstance(vehicle_results, dict):
+                    continue
+                results = dict(vehicle_results)
+                expected_keys = expected_vehicle_keys or [str(key) for key in results]
+                if any(not isinstance(results.get(key), dict) for key in expected_keys):
+                    continue
+                corrected_vehicle_labels: list[str] = []
+                corrected_at = now_text()
+                for vehicle_key, value in results.items():
+                    if not isinstance(value, dict):
+                        continue
+                    record = dict(value)
+                    if str(record.get("status") or "") != legacy_status:
+                        continue
+                    if detail_pattern.fullmatch(str(record.get("detail") or "")) is None:
+                        continue
+                    record.update(
+                        status=saved_status,
+                        detail="舊版無提示儲存誤判已校正為已儲存。",
+                        updated_at=corrected_at,
+                    )
+                    for field in DIAGNOSTIC_FIELDS:
+                        record[field] = ""
+                    results[vehicle_key] = record
+                    corrected_vehicle_labels.append(
+                        str(record.get("vehicle_label") or vehicle_key).strip() or str(vehicle_key)
+                    )
+                if not corrected_vehicle_labels:
+                    continue
+
+                site["vehicle_results"] = results
+                site["status"] = aggregate_vehicle_site_status(payload, site_key, results)
+                site["detail"] = vehicle_site_result_detail(payload, site_key, results)
+                site["updated_at"] = corrected_at
+                if site["status"] in SUCCESS_SITE_STATUSES or str(site["status"]).endswith("_saved"):
+                    site.pop("update_context", None)
+                remaining_record: dict[str, Any] = {}
+                ordered_keys = expected_keys
+                site_status = str(site["status"])
+                if "failed" in site_status or "error" in site_status:
+                    remaining_record = next(
+                        (
+                            dict(record)
+                            for key in ordered_keys
+                            if isinstance((record := results.get(key)), dict)
+                            and (
+                                "failed" in str(record.get("status") or "")
+                                or "error" in str(record.get("status") or "")
+                            )
+                        ),
+                        {},
+                    )
+                elif "waiting_confirmation" in site_status:
+                    remaining_record = next(
+                        (
+                            dict(record)
+                            for key in ordered_keys
+                            if isinstance((record := results.get(key)), dict)
+                            and "waiting_confirmation" in str(record.get("status") or "")
+                        ),
+                        {},
+                    )
+                for field in DIAGNOSTIC_FIELDS:
+                    site[field] = str(remaining_record.get(field) or "")
+                labels = "、".join(corrected_vehicle_labels)
+                corrected_site_names.append(f"{site.get('name') or site_key}（{labels}）")
+                continue
+            if detail_pattern.fullmatch(str(site.get("detail") or "")) is None:
+                continue
+
+            site["status"] = saved_status
+            site["detail"] = "舊版無提示儲存誤判已校正為已儲存。"
+            site["updated_at"] = now_text()
+            site.pop("update_context", None)
+            for field in DIAGNOSTIC_FIELDS:
+                site[field] = ""
+            corrected_site_names.append(str(site.get("name") or site_key))
+        return corrected_site_names
+
     def reconcile_legacy_silent_save_results(self, task_id: str) -> tuple[dict[str, Any], bool]:
         with self._lock:
             payload = self.get(task_id)
@@ -1524,111 +1667,7 @@ class JsonTaskStore:
             if not isinstance(site_statuses, dict):
                 return payload, False
 
-            corrected_site_names: list[str] = []
-            missing_vehicle_results = object()
-            for site_key, (legacy_status, saved_status, detail_pattern) in (
-                LEGACY_SILENT_SAVE_RECONCILIATION_RULES.items()
-            ):
-                site = site_statuses.get(site_key)
-                if not isinstance(site, dict):
-                    continue
-                if str(site.get("status") or "") != legacy_status:
-                    continue
-                vehicle_results = site.get("vehicle_results", missing_vehicle_results)
-                expected_vehicle_keys = expected_vehicle_result_keys(payload, site_key)
-                single_vehicle_null_mileage = False
-                if site_key == "vehicle_mileage" and vehicle_results is None:
-                    try:
-                        task_request = AmbulanceReturnRequest.from_dict(dict(payload.get("task") or {}))
-                        single_vehicle_null_mileage = (
-                            not task_request.two_vehicle
-                            and len(task_request.vehicle_requests()) == 1
-                            and len(expected_vehicle_keys) == 1
-                        )
-                    except (TypeError, ValueError):
-                        single_vehicle_null_mileage = False
-                if (
-                    vehicle_results is not missing_vehicle_results
-                    and vehicle_results != {}
-                    and not single_vehicle_null_mileage
-                ):
-                    if site_key != "vehicle_mileage" or not isinstance(vehicle_results, dict):
-                        continue
-                    results = dict(vehicle_results)
-                    expected_keys = expected_vehicle_keys or [str(key) for key in results]
-                    if any(not isinstance(results.get(key), dict) for key in expected_keys):
-                        continue
-                    corrected_vehicle_labels: list[str] = []
-                    corrected_at = now_text()
-                    for vehicle_key, value in results.items():
-                        if not isinstance(value, dict):
-                            continue
-                        record = dict(value)
-                        if str(record.get("status") or "") != legacy_status:
-                            continue
-                        if detail_pattern.fullmatch(str(record.get("detail") or "")) is None:
-                            continue
-                        record.update(
-                            status=saved_status,
-                            detail="舊版無提示儲存誤判已校正為已儲存。",
-                            updated_at=corrected_at,
-                        )
-                        for field in DIAGNOSTIC_FIELDS:
-                            record[field] = ""
-                        results[vehicle_key] = record
-                        corrected_vehicle_labels.append(
-                            str(record.get("vehicle_label") or vehicle_key).strip() or str(vehicle_key)
-                        )
-                    if not corrected_vehicle_labels:
-                        continue
-
-                    site["vehicle_results"] = results
-                    site["status"] = aggregate_vehicle_site_status(payload, site_key, results)
-                    site["detail"] = vehicle_site_result_detail(payload, site_key, results)
-                    site["updated_at"] = corrected_at
-                    if site["status"] in SUCCESS_SITE_STATUSES or str(site["status"]).endswith("_saved"):
-                        site.pop("update_context", None)
-                    remaining_record: dict[str, Any] = {}
-                    ordered_keys = expected_keys
-                    site_status = str(site["status"])
-                    if "failed" in site_status or "error" in site_status:
-                        remaining_record = next(
-                            (
-                                dict(record)
-                                for key in ordered_keys
-                                if isinstance((record := results.get(key)), dict)
-                                and (
-                                    "failed" in str(record.get("status") or "")
-                                    or "error" in str(record.get("status") or "")
-                                )
-                            ),
-                            {},
-                        )
-                    elif "waiting_confirmation" in site_status:
-                        remaining_record = next(
-                            (
-                                dict(record)
-                                for key in ordered_keys
-                                if isinstance((record := results.get(key)), dict)
-                                and "waiting_confirmation" in str(record.get("status") or "")
-                            ),
-                            {},
-                        )
-                    for field in DIAGNOSTIC_FIELDS:
-                        site[field] = str(remaining_record.get(field) or "")
-                    labels = "、".join(corrected_vehicle_labels)
-                    corrected_site_names.append(f"{site.get('name') or site_key}（{labels}）")
-                    continue
-                if detail_pattern.fullmatch(str(site.get("detail") or "")) is None:
-                    continue
-
-                site["status"] = saved_status
-                site["detail"] = "舊版無提示儲存誤判已校正為已儲存。"
-                site["updated_at"] = now_text()
-                site.pop("update_context", None)
-                for field in DIAGNOSTIC_FIELDS:
-                    site[field] = ""
-                corrected_site_names.append(str(site.get("name") or site_key))
+            corrected_site_names = self._correct_silent_save_sites(payload, site_statuses)
 
             if not corrected_site_names:
                 return payload, False
@@ -1959,6 +1998,7 @@ class JsonTaskStore:
             tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp_path.replace(path)
             self._case_index.pop(path, None)
+            self._inactive_versions.pop(path, None)
 
     def save_payload_if_unchanged(
         self,

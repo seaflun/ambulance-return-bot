@@ -112,6 +112,42 @@ class ReleaseScriptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_release_assets(root, files[version])
 
+    def test_deploy_idle_requires_fresh_time_and_empty_queues(self):
+        import sqlite3
+        import time
+        from contextlib import closing
+        from tempfile import TemporaryDirectory
+        from scripts.deploy_overtime_website import idle
+
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(":memory:")) as db:
+            path = Path(temp) / "audit.sqlite"
+            now = int(time.time())
+            db.executescript("CREATE TABLE months(state); CREATE TABLE team(state); "
+                             "CREATE TABLE notice_search(state,created); CREATE TABLE notice_images(state,created); "
+                             "CREATE TABLE query_worker(id INTEGER PRIMARY KEY,state,updated);")
+            def scan():
+                snapshot = db.serialize()
+                path.write_bytes(snapshot)
+                result = idle(path.parent)
+                self.assertEqual(path.read_bytes(), snapshot)
+                return result
+            self.assertFalse(scan())
+            for state, delta, expected in [("idle", 0, True), ("waiting", -30, True), ("busy", 0, False),
+                                           ("idle", -200, False), ("idle", 3600, False)]:
+                db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,?,?)", (state, now+delta))
+                self.assertEqual(scan(), expected, (state, delta))
+            db.execute("UPDATE query_worker SET state='idle',updated=?", (now,))
+            for table, flag in [("months", "running"), ("team", "confirmed"), ("notice_search", "queued"),
+                                ("notice_images", "running")]:
+                with self.subTest(table=table):
+                    db.execute("SAVEPOINT attempt")
+                    values = (flag, now) if table.startswith("notice") else (flag,)
+                    db.execute(f"INSERT INTO {table} VALUES({','.join('?'*len(values))})", values)
+                    self.assertFalse(scan())
+                    db.execute("ROLLBACK TO attempt")
+                    db.execute("RELEASE attempt")
+            self.assertTrue(scan())
+
     def test_deployment_restores_partial_copies_and_guard_errors(self):
         from scripts import deploy_overtime_website as deploy
         from tempfile import TemporaryDirectory

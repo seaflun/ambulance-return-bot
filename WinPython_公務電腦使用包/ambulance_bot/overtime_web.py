@@ -49,6 +49,9 @@ from .overtime_notices import (
     manage_notice,
     notice_search_result,
     search_notice_api,
+    receive_notice_ocr,
+    read_ocr_chunk,
+    decode_notice_image,
     manual_notice_api,
     save_notice_links,
 )
@@ -366,13 +369,15 @@ _SCHEMA_CHECK = """
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
         'travel_review'
-    )
+    ) OR (type = 'index' AND tbl_name = 'notice_images'
+          AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
 
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 24:
+    # 24 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 26:
         return
     db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
                "secret TEXT, failures INTEGER, retry INTEGER)")
@@ -409,6 +414,8 @@ def _ensure_schema(db):
                "created INTEGER,months TEXT,keyword TEXT,state TEXT,lease TEXT,result TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS notice_images(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
                "created INTEGER,mime TEXT,raw BLOB,state TEXT,saved INTEGER,lease TEXT,fields TEXT)")
+    db.execute("CREATE INDEX IF NOT EXISTS ot_notice_queue ON notice_images(created) WHERE state='queued'")
+    db.execute("CREATE INDEX IF NOT EXISTS ot_notice_unsaved ON notice_images(created) WHERE saved=0")
     db.execute("CREATE TABLE IF NOT EXISTS notice_links(month TEXT,day INTEGER,person TEXT,name TEXT,"
                "token TEXT,info TEXT,PRIMARY KEY(month,day,person))")
 
@@ -472,6 +479,88 @@ def _make_month_reader(storage, logger, response):
             previous_report = (snapshot, payload["reportTag"])
         return response(**payload)
     return read_month
+
+
+def month_books(db, month, row, data, action, now, *, team_row, response):
+    selected, files, folder = book_list(db, month)
+    name = data.get("name")
+    if action != "books":
+        if not isinstance(name, str) or name not in files:
+            abort(400)
+        try:
+            members = book_roster(book_bytes(folder, name), month)
+        except Exception:
+            abort(422)
+        if action == "roster":
+            return response(members=members)
+        active = team_row(db, now)
+        if ((row and row["state"] in ("queued","running")) or
+                (active and active["month"] == month and active["state"] in
+                 ("queued","previewing","confirmed","writing"))):
+            abort(409)
+        if active and active["month"] == month and active["state"] == "ready" and name != selected:
+            db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
+        selected = name
+        db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
+    return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
+                    selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
+
+
+def month_schedule(db, row, data, action, now, *, team_row, worker_release, response):
+    record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
+    names = json.loads(record[0]) if record else []
+    if action == "schedule":
+        leader = data.get("leader")
+        if leader != "" and leader not in names:
+            abort(409)
+        db.execute("INSERT OR REPLACE INTO daily VALUES(1,?)", (leader,))
+    config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
+    runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
+    worker = None
+    if runner:
+        worker = dict(version=runner["version"],pid=runner["pid"],pending=bool(runner["restart"]),
+                      state=runner["state"] if runner["updated"]>=now-90 else "offline",
+                      target=worker_release().get("version",""))
+        if worker["state"]=="waiting":
+            if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
+                worker["state"] = "busy"
+            elif names:
+                worker["state"] = "idle"
+        blocked = db.execute("SELECT version FROM query_blocked WHERE id=1").fetchone()
+        worker["blocked"] = blocked[0] if blocked else ""
+        fault = db.execute("SELECT * FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
+        if fault:
+            worker["diagnostic"] = dict(json.loads(fault["detail"]),at=fault["updated"])
+    active = team_row(db, now)
+    if worker and active and active["state"] in ("previewing","writing"):
+        worker["state"] = "busy"
+    return response(leaders=names, daily=config[0] if config else "",worker=worker,
+                    current_job=visible_job(row), teamStatus=team_status(db))
+
+
+def read_worker_book(db, data, team, job, lease, *, response):
+    if team and team["job"] == job and team["lease"] == lease and team["state"] in ("previewing","writing"):
+        month = team["month"]
+    else:
+        item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
+                          (job,lease)).fetchone()
+        if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing","restSheet"):
+            abort(409)
+        month = item["month"]
+    name, files, folder = book_list(db, month)
+    if name not in files:
+        abort(409)
+    raw = book_bytes(folder, name)
+    offset = data.get("offset")
+    if type(offset) is not int or not 0 <= offset < len(raw):
+        abort(400)
+    if not offset:
+        try:
+            book_roster(raw, month)
+        except Exception:
+            abort(422)
+    return response(size=len(raw), digest=hashlib.sha256(raw).hexdigest(),
+                    chunk=base64.b64encode(raw[offset:offset+786432]).decode())
 
 
 def install_overtime(app, storage, admin_secret, gui_authorized):
@@ -749,114 +838,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             db.execute("UPDATE team SET state='confirmed', updated=?, info=?", (now,info))
             return response()
 
-    def month_books(db, month, row, data, action, now):
-        selected, files, folder = book_list(db, month)
-        name = data.get("name")
-        if action != "books":
-            if not isinstance(name, str) or name not in files:
-                abort(400)
-            try:
-                members = book_roster(book_bytes(folder, name), month)
-            except Exception:
-                abort(422)
-            if action == "roster":
-                return response(members=members)
-            active = team_row(db, now)
-            if ((row and row["state"] in ("queued","running")) or
-                    (active and active["month"] == month and active["state"] in
-                     ("queued","previewing","confirmed","writing"))):
-                abort(409)
-            if active and active["month"] == month and active["state"] == "ready" and name != selected:
-                db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
-            selected = name
-            db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
-        return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
-                        selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
-
-
-    def month_schedule(db, row, data, action, now):
-        record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
-        names = json.loads(record[0]) if record else []
-        if action == "schedule":
-            leader = data.get("leader")
-            if leader != "" and leader not in names:
-                abort(409)
-            db.execute("INSERT OR REPLACE INTO daily VALUES(1,?)", (leader,))
-        config = db.execute("SELECT leader FROM daily WHERE id=1").fetchone()
-        runner = db.execute("SELECT * FROM query_worker WHERE id=1").fetchone()
-        worker = None
-        if runner:
-            worker = dict(version=runner["version"],pid=runner["pid"],pending=bool(runner["restart"]),
-                          state=runner["state"] if runner["updated"]>=now-90 else "offline",
-                          target=worker_release().get("version",""))
-            if worker["state"]=="waiting":
-                if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
-                    worker["state"] = "busy"
-                elif names:
-                    worker["state"] = "idle"
-            blocked = db.execute("SELECT version FROM query_blocked WHERE id=1").fetchone()
-            worker["blocked"] = blocked[0] if blocked else ""
-            fault = db.execute("SELECT * FROM query_faults ORDER BY id DESC LIMIT 1").fetchone()
-            if fault:
-                worker["diagnostic"] = dict(json.loads(fault["detail"]),at=fault["updated"])
-        active = team_row(db, now)
-        if worker and active and active["state"] in ("previewing","writing"):
-            worker["state"] = "busy"
-        return response(leaders=names, daily=config[0] if config else "",worker=worker,
-                        current_job=visible_job(row), teamStatus=team_status(db))
-
-
     read_month = _make_month_reader(storage, app.logger, response)
-
-    def receive_notice_ocr(db, data, now):
-        token,lease=data.get("token"),data.get("lease")
-        if not isinstance(token,str) or not isinstance(lease,str) or not lease:
-            abort(400)
-        image=db.execute("SELECT * FROM notice_images WHERE token=? AND lease=? AND state='running' "
-                         "AND saved=0 AND created>=?",(token,lease,now-180)).fetchone()
-        if not image:
-            abort(409)
-        if data["action"]=="ocrChunk":
-            offset=data.get("offset")
-            if type(offset) is not int or not 0<=offset<len(image["raw"]):
-                abort(400)
-            return response(size=len(image["raw"]),chunk=base64.b64encode(image["raw"][offset:offset+524288]).decode())
-        fields=data.get("fields")
-        if (not isinstance(fields,dict) or set(fields)-{"day","title","leave","hours"}
-                or ("day" in fields and (type(fields["day"]) is not int or not 1<=fields["day"]<=31))
-                or ("title" in fields and (not isinstance(fields["title"],str) or len(fields["title"])>160))
-                or ("leave" in fields and not notice_span(fields["leave"]))
-                or ("hours" in fields and (not isinstance(fields["hours"],list) or len(fields["hours"])>12
-                    or not all(notice_span(s) for s in fields["hours"])))):
-            abort(400)
-        db.execute("UPDATE notice_images SET state=?,lease='',fields=? WHERE token=?",
-                   ("ready" if fields else "manual",json.dumps(fields),token))
-        return response()
-
-
-    def read_worker_book(db, data, team, job, lease):
-        if team and team["job"] == job and team["lease"] == lease and team["state"] in ("previewing","writing"):
-            month = team["month"]
-        else:
-            item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
-                              (job,lease)).fetchone()
-            if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing","restSheet"):
-                abort(409)
-            month = item["month"]
-        name, files, folder = book_list(db, month)
-        if name not in files:
-            abort(409)
-        raw = book_bytes(folder, name)
-        offset = data.get("offset")
-        if type(offset) is not int or not 0 <= offset < len(raw):
-            abort(400)
-        if not offset:
-            try:
-                book_roster(raw, month)
-            except Exception:
-                abort(422)
-        return response(size=len(raw), digest=hashlib.sha256(raw).hexdigest(),
-                        chunk=base64.b64encode(raw[offset:offset+786432]).decode())
 
     @app.post("/task-entry/overtime/month", endpoint="console_ot_month")
     @app.post("/admin/overtime/month")
@@ -884,13 +866,31 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 abort(422)
         now = int(time.time())
         action = data.get("action")
-        with transaction(read_at=now if action == "read" else None) as db:
+        decoded = None
+        if action == "noticeUpload":
+            # Bound the expensive image validation by an authorized read. Recheck
+            # the session, job and deployment hold before committing the upload.
+            with transaction(read_at=now) as db:
+                if not permitted(db.execute("SELECT * FROM access WHERE id=1").fetchone()):
+                    abort(403)
+                pending = db.execute("SELECT job FROM months WHERE month=?", (month,)).fetchone()
+                if not pending or not isinstance(data.get("token",""), str):
+                    abort(400)
+            decoded = decode_notice_image(data)
+            now = int(time.time())
+        reading = action in ("read", "noticeStatus", "noticeSearchStatus", "noticeImage")
+        with transaction(read_at=now if reading else None) as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
             if not permitted(auth):
                 abort(403)
-            if action != "read":
+            if not reading:
                 expire(db, now)
-            row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+            if reading and action != "read":
+                row = None  # Attachment and search status lookups do not consume the monthly report.
+            else:
+                row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+            if decoded is not None and (not row or row["job"] != pending["job"]):
+                abort(409)
             if action in ("query","duty","verify","missing","review","rules","signed","selectedRest",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
@@ -911,9 +911,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 owner=hmac.digest(auth["secret"].encode(),nonce.encode(),"sha256")
                 if action in ("noticeSearch","noticeSearchStatus","noticeSheetSave"):
                     return response(**search_notice_api(db,row,data,owner,now))
-                return response(**manual_notice_api(db,row,data,owner,now))
+                return response(**manual_notice_api(db,row,data,owner,now,decoded=decoded))
             if action in ("books","selectBook","roster"):
-                return month_books(db, month, row, data, action, now)
+                return month_books(db, month, row, data, action, now, team_row=team_row, response=response)
             if action == "restartWorker":
                 active = team_row(db, now)
                 if active and active["state"] in ("previewing","writing"):
@@ -925,7 +925,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("UPDATE query_worker SET restart=? WHERE id=1", (secrets.token_hex(16),))
                 return response()
             if action in ("leaders","schedule"):
-                return month_schedule(db, row, data, action, now)
+                return month_schedule(db, row, data, action, now, team_row=team_row, worker_release=worker_release, response=response)
             if action == "read":
                 return read_month(db, month, row, now, known=data.get("knownReport"))
             if action == "travelReview":
@@ -965,7 +965,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 notice_search_result(db,data,now)
                 return response()
             if data.get("action") in ("ocrChunk","ocrResult"):
-                return receive_notice_ocr(db, data, now)
+                return receive_notice_ocr(db, data, now, response=response)
             if data.get("action") == "worker":
                 return record_worker_state(
                     db, data, now, team, hold, worker_release=worker_release, response=response,
@@ -979,7 +979,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
                 abort(400)
             if data.get("action") == "book":
-                return read_worker_book(db, data, team, job, lease)
+                return read_worker_book(db, data, team, job, lease, response=response)
             if team and team["job"] == job:
                 return record_team_result(db, team, data, now, job, lease, response=response)
             row = db.execute("SELECT * FROM months WHERE job=? AND lease=? AND state='running'",(job,lease)).fetchone()

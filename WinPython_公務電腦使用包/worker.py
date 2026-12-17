@@ -3126,15 +3126,17 @@ def run_disinfection_worker_task(
 
     try:
         require_safe_automated_update("disinfection", request, update_context)
-        if len(request.vehicle_requests()) > 1:
-            shared_driver = driver or login_disinfection_and_get_driver(
-                request=request,
-                profile_name=profile_name,
-                debugger_port=debugger_port,
-                tile_name=tile_name,
-                artifacts_dir=artifacts_dir,
-                progress=report_progress,
-            )
+        multiple = len(request.vehicle_requests()) > 1
+        lookup_request = request if multiple else request_with_selected_lookup_vehicle(request, vehicle_reconciliation)
+        shared_driver = driver or login_disinfection_and_get_driver(
+            request=lookup_request,
+            profile_name=profile_name,
+            debugger_port=debugger_port,
+            tile_name=tile_name,
+            artifacts_dir=artifacts_dir,
+            progress=report_progress,
+        )
+        if multiple:
             result = _run_worker_per_vehicle_site(
                 server_url,
                 request,
@@ -3157,15 +3159,6 @@ def run_disinfection_worker_task(
                 login_audit=login_audit,
             )
         else:
-            lookup_request = request_with_selected_lookup_vehicle(request, vehicle_reconciliation)
-            shared_driver = driver or login_disinfection_and_get_driver(
-                request=lookup_request,
-                profile_name=profile_name,
-                debugger_port=debugger_port,
-                tile_name=tile_name,
-                artifacts_dir=artifacts_dir,
-                progress=report_progress,
-            )
             selenium_result = run_disinfection_task(
                 lookup_request,
                 artifacts_dir,
@@ -3236,6 +3229,43 @@ def run_disinfection_worker_task(
     return result
 
 
+def _run_worker_consumables_vehicle(
+    vehicle_request, vehicle_index, *, driver, artifacts_dir,
+    update_context, vehicle_reconciliation, cancel_check, report_progress,
+) -> SiteAutomationResult:
+    lookup_request = request_with_selected_lookup_vehicle(
+        vehicle_request,
+        vehicle_reconciliation,
+    )
+    return SiteAutomationResult(
+        "consumables",
+        "一站通耗材",
+        "consumables_saved" if save_consumables_record_enabled() else "consumables_prefilled",
+        open_consumable_record_for_task(
+            driver,
+            lookup_request,
+            **(
+                {
+                    "update_context": _vehicle_specific_update_context(
+                        update_context,
+                        vehicle_request,
+                        vehicle_index,
+                    )
+                }
+                if update_context is not None
+                else {}
+            ),
+            **({"cancel_check": cancel_check} if cancel_check is not None else {}),
+            artifacts_dir=artifacts_dir,
+            progress=lambda stage: report_progress(stage, vehicle_request, vehicle_index),
+        ),
+        reconciliation_vehicle_key=selected_vehicle_target_key(
+            vehicle_reconciliation,
+            vehicle_request.vehicle,
+        ),
+    )
+
+
 def run_consumables_worker_task(
     server_url: str,
     worker_id: str,
@@ -3294,36 +3324,10 @@ def run_consumables_worker_task(
         )
         if len(request.vehicle_requests()) > 1:
             def run_vehicle(vehicle_request, vehicle_index):
-                lookup_request = request_with_selected_lookup_vehicle(
-                    vehicle_request,
-                    vehicle_reconciliation,
-                )
-                return SiteAutomationResult(
-                    "consumables",
-                    "一站通耗材",
-                    "consumables_saved" if save_consumables_record_enabled() else "consumables_prefilled",
-                    open_consumable_record_for_task(
-                        driver,
-                        lookup_request,
-                        **(
-                            {
-                                "update_context": _vehicle_specific_update_context(
-                                    update_context,
-                                    vehicle_request,
-                                    vehicle_index,
-                                )
-                            }
-                            if update_context is not None
-                            else {}
-                        ),
-                        **({"cancel_check": cancel_check} if cancel_check is not None else {}),
-                        artifacts_dir=artifacts_dir,
-                        progress=lambda stage: report_progress(stage, vehicle_request, vehicle_index),
-                    ),
-                    reconciliation_vehicle_key=selected_vehicle_target_key(
-                        vehicle_reconciliation,
-                        vehicle_request.vehicle,
-                    ),
+                return _run_worker_consumables_vehicle(
+                    vehicle_request, vehicle_index, driver=driver, artifacts_dir=artifacts_dir,
+                    update_context=update_context, vehicle_reconciliation=vehicle_reconciliation,
+                    cancel_check=cancel_check, report_progress=report_progress,
                 )
 
             result = _run_worker_per_vehicle_site(

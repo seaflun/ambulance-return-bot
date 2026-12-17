@@ -1699,6 +1699,39 @@ class JsonTaskStoreTests(unittest.TestCase):
             self.assertFalse(bad_path.exists())
             self.assertEqual(len(list((Path(tmp) / "quarantine").glob("000-malicious-*.json.corrupt"))), 1)
 
+    def test_poll_index_skips_idle_files_without_hiding_external_jobs_or_due_times(self):
+        import os
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            store, other = JsonTaskStore(Path(tmp)), JsonTaskStore(Path(tmp))
+            now = datetime.now()
+            for key in ("a", "b", "c"):
+                store.save_payload(key, {"task": {"task_id": key}, "overall_status": "created"})
+            self.assertIsNone(store.claim_next_for_worker("test"))
+            with patch.object(store, "_read_payload_or_quarantine", wraps=store._read_payload_or_quarantine) as spy:
+                self.assertIsNone(store.claim_next_for_worker("test"))
+                self.assertFalse(store.list_due_auto_starts(now=now))
+                self.assertEqual(spy.call_count, 0)
+            path = store.path_for("a")
+            stamp = path.stat().st_mtime_ns
+            other.save_payload("a", {"task": {"task_id": "a"}, "overall_status": "created",
+                                     "auto_start": {"mode":"worker_queue", "status":"pending",
+                                                    "due_at":(now+timedelta(seconds=10)).isoformat()}})
+            os.utime(path, ns=(stamp, stamp))
+            self.assertFalse(store.list_due_auto_starts(now=now))
+            self.assertEqual([t["task"]["task_id"] for t in store.list_due_auto_starts(
+                now=now+timedelta(seconds=11))], ["a"])
+            other.save_payload("b", {"task": {"task_id": "b"}, "overall_status":"queued_for_worker"})
+            self.assertEqual(store.claim_next_for_worker("test")["task"]["task_id"], "b")
+            self.assertIsNone(store.claim_next_for_worker("second"))
+            path = store.path_for("c")
+            path.write_text(json.dumps({"task":{"task_id":"c"}, "overall_status":"queued_for_worker",
+                                        "updated_at":(now-timedelta(days=15)).isoformat()}), encoding="utf8")
+            self.assertIsNone(store.claim_next_for_worker("test"))
+            self.assertFalse(path.exists())
+            store._next_sweep = 0
+            self.assertIsNone(store.claim_next_for_worker("test"))
+
     def test_recent_case_lookup_observes_replacements_expiration_and_cleanup(self):
         from unittest.mock import patch
         import os

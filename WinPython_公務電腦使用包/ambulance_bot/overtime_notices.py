@@ -199,26 +199,76 @@ def search_notice_api(db,row,data,owner,now):
     return saved
 
 
-def manual_notice_api(db,row,data,owner,now):
+def read_ocr_chunk(db, token, lease, offset, now):
+    # The caller holds one transaction for the lease check and the actual read.
+    item = db.execute("SELECT rowid,length(raw) FROM notice_images "
+                      "WHERE token=? AND lease=? AND state='running' AND saved=0 AND created>=?",
+                      (token, lease, now-180)).fetchone()
+    if not item:
+        abort(409)
+    rowid, size = item
+    if type(offset) is not int or size is None or not 0 <= offset < size:
+        abort(400)
+    count = min(524288, size-offset)
+    if hasattr(db, "blobopen"):
+        with db.blobopen("notice_images", "raw", rowid, readonly=True) as stream:
+            stream.seek(offset)
+            return size, stream.read(count)
+    part = db.execute("SELECT substr(raw,?,?) FROM notice_images WHERE rowid=?",
+                      (offset+1, count, rowid)).fetchone()
+    return size, part[0]
+
+
+def receive_notice_ocr(db, data, now, *, response):
+    token,lease=data.get("token"),data.get("lease")
+    if not isinstance(token,str) or not isinstance(lease,str) or not lease:
+        abort(400)
+    if data["action"]=="ocrChunk":
+        size, chunk = read_ocr_chunk(db, token, lease, data.get("offset"), now)
+        return response(size=size,chunk=base64.b64encode(chunk).decode())
+    if not db.execute("SELECT 1 FROM notice_images WHERE token=? AND lease=? AND state='running' "
+                      "AND saved=0 AND created>=?",(token,lease,now-180)).fetchone():
+        abort(409)
+    fields=data.get("fields")
+    if (not isinstance(fields,dict) or set(fields)-{"day","title","leave","hours"}
+            or ("day" in fields and (type(fields["day"]) is not int or not 1<=fields["day"]<=31))
+            or ("title" in fields and (not isinstance(fields["title"],str) or len(fields["title"])>160))
+            or ("leave" in fields and not notice_span(fields["leave"]))
+            or ("hours" in fields and (not isinstance(fields["hours"],list) or len(fields["hours"])>12
+                or not all(notice_span(s) for s in fields["hours"])))):
+        abort(400)
+    db.execute("UPDATE notice_images SET state=?,lease='',fields=? WHERE token=?",
+               ("ready" if fields else "manual",json.dumps(fields),token))
+    return response()
+
+
+def decode_notice_image(data):
+    from PIL import Image
+    if not isinstance(data.get("image"),str):
+        abort(400)
+    try:
+        raw=base64.b64decode(data["image"],validate=True)
+        if len(raw)>6*1024*1024:
+            abort(413)
+        with Image.open(io.BytesIO(raw),formats=["PNG","JPEG"]) as picture:
+            if picture.width*picture.height>16000000 or max(picture.size)>8192 or getattr(picture,"n_frames",1)!=1:
+                abort(400)
+            mime=Image.MIME[picture.format]
+            picture.load()
+    except (ValueError,OSError,SyntaxError,Image.DecompressionBombError):
+        abort(400)
+    return mime, raw
+
+
+def manual_notice_api(db,row,data,owner,now,*,decoded=None):
     month,action=data["month"],data["action"]
     token=data.get("token","")
     if not isinstance(token,str):
         abort(400)
     if action=="noticeUpload":
-        from PIL import Image
-        if not row or not isinstance(data.get("image"),str):
+        if not row:
             abort(400)
-        try:
-            raw=base64.b64decode(data["image"],validate=True)
-            if len(raw)>6*1024*1024:
-                abort(413)
-            with Image.open(io.BytesIO(raw),formats=["PNG","JPEG"]) as picture:
-                if picture.width*picture.height>16000000 or max(picture.size)>8192 or getattr(picture,"n_frames",1)!=1:
-                    abort(400)
-                mime=Image.MIME[picture.format]
-                picture.load()
-        except (ValueError,OSError,SyntaxError,Image.DecompressionBombError):
-            abort(400)
+        mime, raw = decoded if decoded is not None else decode_notice_image(data)
         db.execute("DELETE FROM notice_images WHERE saved=0 AND created<?",(now-86400,))
         if db.execute("SELECT count(*) FROM notice_images WHERE saved=0 AND created>?",(now-3600,)).fetchone()[0]>=30:
             abort(429)
@@ -227,7 +277,10 @@ def manual_notice_api(db,row,data,owner,now):
         db.execute("INSERT INTO notice_images VALUES(?,?,?,?,?,?,?,0,'','{}')",
                    (token,month,owner,now,mime,raw,state))
         return dict(token=token,state=state)
-    image=db.execute("SELECT * FROM notice_images WHERE token=? AND month=?",(token,month)).fetchone()
+    columns = "saved,owner,created,state,fields"
+    if action == "noticeImage":
+        columns += ",mime,raw"
+    image=db.execute("SELECT "+columns+" FROM notice_images WHERE token=? AND month=?",(token,month)).fetchone()
     if not image:
         abort(404)
     if action=="noticeImage" and image["saved"]:

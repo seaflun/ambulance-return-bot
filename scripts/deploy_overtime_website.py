@@ -47,7 +47,8 @@ def idle(root):
             db.execute("SELECT 1 FROM months WHERE state IN ('running','queued')").fetchone(),
             db.execute("SELECT 1 FROM notice_images WHERE state IN ('running','queued') AND created>=?",(now-180,)).fetchone(),
             db.execute("SELECT 1 FROM notice_search WHERE state IN ('running','queued') AND created>=?",(now-180,)).fetchone(),
-            not db.execute("SELECT 1 FROM query_worker WHERE state IN ('idle','waiting') AND updated>=?",(now-90,)).fetchone(),
+            not db.execute("SELECT 1 FROM query_worker WHERE id=1 AND state IN ('idle','waiting') "
+                           "AND updated BETWEEN ? AND ?", (now-90, now+15)).fetchone(),
         ))
     finally:
         db.close()

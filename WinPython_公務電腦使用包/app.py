@@ -4348,6 +4348,33 @@ def _attach_failure_snapshot(event, event_status, data, existing, site_statuses)
     event["failure_sites"] = failures
 
 
+def _merge_report_site_statuses(data: dict, existing: dict, site_statuses: dict) -> dict:
+    if " 階段：" in str(data.get("action") or ""):
+        # A delayed progress notification must not roll back a newer result snapshot.
+        site_statuses = dict(site_statuses)
+        for site_key, previous in dict(existing.get("site_statuses") or {}).items():
+            incoming = site_statuses.get(site_key)
+            if not isinstance(previous, dict) or not isinstance(incoming, dict):
+                continue
+            previous_time = str(previous.get("updated_at") or "")
+            incoming_time = str(incoming.get("updated_at") or "")
+            if previous_time and incoming_time and (
+                previous_time > incoming_time
+                or (previous_time == incoming_time and status_class(str(previous.get("status") or "")) in {"complete", "failed", "waiting"})
+            ):
+                site_statuses[site_key] = previous
+    if str(data.get("action") or "").strip() == PUBLIC_PC_LEGACY_RECONCILE_ACTION:
+        site_statuses = _preserve_public_pc_completed_site_statuses(
+            site_statuses,
+            existing.get("site_statuses", {}),
+        )
+    site_statuses = _preserve_public_pc_vehicle_reconciliation(
+        site_statuses,
+        existing.get("site_statuses", {}),
+    )
+    return site_statuses
+
+
 def upsert_public_pc_report(data: dict) -> dict:
     with _public_pc_report_lock:
         path = public_pc_report_file()
@@ -4408,29 +4435,7 @@ def upsert_public_pc_report(data: dict) -> dict:
             if incoming_site_statuses_provided
             else existing.get("site_statuses", {})
         )
-        if " 階段：" in str(data.get("action") or ""):
-            # A delayed progress notification must not roll back a newer result snapshot.
-            site_statuses = dict(site_statuses)
-            for site_key, previous in dict(existing.get("site_statuses") or {}).items():
-                incoming = site_statuses.get(site_key)
-                if not isinstance(previous, dict) or not isinstance(incoming, dict):
-                    continue
-                previous_time = str(previous.get("updated_at") or "")
-                incoming_time = str(incoming.get("updated_at") or "")
-                if previous_time and incoming_time and (
-                    previous_time > incoming_time
-                    or (previous_time == incoming_time and status_class(str(previous.get("status") or "")) in {"complete", "failed", "waiting"})
-                ):
-                    site_statuses[site_key] = previous
-        if str(data.get("action") or "").strip() == PUBLIC_PC_LEGACY_RECONCILE_ACTION:
-            site_statuses = _preserve_public_pc_completed_site_statuses(
-                site_statuses,
-                existing.get("site_statuses", {}),
-            )
-        site_statuses = _preserve_public_pc_vehicle_reconciliation(
-            site_statuses,
-            existing.get("site_statuses", {}),
-        )
+        site_statuses = _merge_report_site_statuses(data, existing, site_statuses)
         site_statuses = _store_public_pc_failure_evidence(
             task_id,
             site_statuses,

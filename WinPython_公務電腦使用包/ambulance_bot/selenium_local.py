@@ -1815,6 +1815,66 @@ def _query_duty_work_logs(
             attempt += 1
 
 
+def _match_duty_log_records(payload: dict, request: AmbulanceReturnRequest, case_id: str) -> list[dict[str, str]]:
+    item = request.duty_item or ("火警" if request.service_type == "disaster" else "救護")
+    target_vehicles = {entry.vehicle for entry in request.effective_vehicle_entries() if entry.vehicle}
+    known_vehicles = set(vehicle_ppe_names()) | target_vehicles
+    candidates = []
+    for action in payload.get("rows", []):
+        match = re.fullmatch(r"\s*Submit_SetSelectedRowData\(frm,'wap119\.RPS04060U','(.*)'\);?\s*", str(action), re.S)
+        if not match:
+            raise RuntimeError("工作紀錄資料列格式改變")
+        fields = match.group(1).split("(^w^)")
+        if len(fields) < 10 or not fields[0].isdigit():
+            raise RuntimeError("工作紀錄缺少正式紀錄編號")
+        if fields[1] and fields[1] != case_id:
+            continue
+        record = dict(zip(("record_id", "case_id", "work_at", "department", "unit", "item",
+                           "reason", "description", "status", "personnel"), map(_work_log_text, fields[:10])))
+        candidates.append(record)
+
+    comparable = set()
+    if request.service_type == "ems" and request.case_address and target_vehicles:
+        expected_day = parse_case_date(request.case_date)
+        expected_time = normalize_hhmm_local(request.case_time)
+        expected_address = clean_case_address(request.case_address)
+        expected_assignments = {(entry.vehicle, entry.driver.strip()) for entry in request.effective_vehicle_entries()}
+        if (expected_day and expected_address and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", expected_time)
+                and all(vehicle and name for vehicle, name in expected_assignments)):
+            expected = (expected_day.strftime("%Y%m%d") + expected_time,
+                        expected_address, expected_assignments)
+            matches = []
+            for record in candidates:
+                if record["item"] != item:
+                    continue
+                identity = _ems_work_log_identity(record, target_vehicles)
+                if identity is not None:
+                    comparable.add(record["record_id"])
+                    if identity == expected:
+                        matches.append(record)
+            if matches:
+                return matches
+
+    records = []
+    for record in candidates:
+        if record["record_id"] in comparable:
+            if record["case_id"]:
+                raise RuntimeError("同案件已有工作紀錄，但出勤日期時間、地點或車輛／司機不符；請人工核對")
+            continue
+        if not record["case_id"]:
+            if record["item"] == item and _manual_work_log_matches_request(record, request):
+                records.append(record)
+            continue
+        if not record["item"]:
+            raise RuntimeError("同案件已有工作紀錄，但無法確認勤務項目；請人工核對")
+        if record["item"] != item:
+            continue
+        vehicles = _work_log_vehicle_labels(record["status"], known_vehicles, record["unit"])
+        if vehicles & target_vehicles:
+            records.append(record)
+    return records
+
+
 def _query_duty_work_logs_once(
     driver: webdriver.Chrome, request: AmbulanceReturnRequest,
     cancel_check: Callable[[], None] | None = None,
@@ -1899,63 +1959,7 @@ def _query_duty_work_logs_once(
             or not isinstance(payload.get("rows"), list) or payload.get("total") != len(payload["rows"])
             or (payload.get("no_records") and payload.get("total") != 0)):
         raise RuntimeError("工作紀錄查詢仍有分頁或回應格式改變，無法確認唯一性")
-    item = request.duty_item or ("火警" if request.service_type == "disaster" else "救護")
-    target_vehicles = {entry.vehicle for entry in request.effective_vehicle_entries() if entry.vehicle}
-    known_vehicles = set(vehicle_ppe_names()) | target_vehicles
-    candidates = []
-    for action in payload.get("rows", []):
-        match = re.fullmatch(r"\s*Submit_SetSelectedRowData\(frm,'wap119\.RPS04060U','(.*)'\);?\s*", str(action), re.S)
-        if not match:
-            raise RuntimeError("工作紀錄資料列格式改變")
-        fields = match.group(1).split("(^w^)")
-        if len(fields) < 10 or not fields[0].isdigit():
-            raise RuntimeError("工作紀錄缺少正式紀錄編號")
-        if fields[1] and fields[1] != case_id:
-            continue
-        record = dict(zip(("record_id", "case_id", "work_at", "department", "unit", "item",
-                           "reason", "description", "status", "personnel"), map(_work_log_text, fields[:10])))
-        candidates.append(record)
-
-    comparable = set()
-    if request.service_type == "ems" and request.case_address and target_vehicles:
-        expected_day = parse_case_date(request.case_date)
-        expected_time = normalize_hhmm_local(request.case_time)
-        expected_address = clean_case_address(request.case_address)
-        expected_assignments = {(entry.vehicle, entry.driver.strip()) for entry in request.effective_vehicle_entries()}
-        if (expected_day and expected_address and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", expected_time)
-                and all(vehicle and name for vehicle, name in expected_assignments)):
-            expected = (expected_day.strftime("%Y%m%d") + expected_time,
-                        expected_address, expected_assignments)
-            matches = []
-            for record in candidates:
-                if record["item"] != item:
-                    continue
-                identity = _ems_work_log_identity(record, target_vehicles)
-                if identity is not None:
-                    comparable.add(record["record_id"])
-                    if identity == expected:
-                        matches.append(record)
-            if matches:
-                return matches
-
-    records = []
-    for record in candidates:
-        if record["record_id"] in comparable:
-            if record["case_id"]:
-                raise RuntimeError("同案件已有工作紀錄，但出勤日期時間、地點或車輛／司機不符；請人工核對")
-            continue
-        if not record["case_id"]:
-            if record["item"] == item and _manual_work_log_matches_request(record, request):
-                records.append(record)
-            continue
-        if not record["item"]:
-            raise RuntimeError("同案件已有工作紀錄，但無法確認勤務項目；請人工核對")
-        if record["item"] != item:
-            continue
-        vehicles = _work_log_vehicle_labels(record["status"], known_vehicles, record["unit"])
-        if vehicles & target_vehicles:
-            records.append(record)
-    return records
+    return _match_duty_log_records(payload, request, case_id)
 
 
 def _duty_work_log_snapshot(driver: webdriver.Chrome) -> dict[str, str]:

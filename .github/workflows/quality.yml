@@ -24,8 +24,13 @@ jobs:
         run: >-
           python -B -X utf8 -m unittest -v
           tests.test_overtime_queries
-          tests.test_task_store.JsonTaskStoreTests.test_recent_case_lookup_observes_replacements_expiration_and_cleanup
+          tests.test_task_store
           tests.test_release_script tests.test_system_updates_release
+      - name: Exercise isolated Windows update, startup and rollback
+        shell: pwsh
+        run: |
+          $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
+          python -B -X utf8 -m unittest -v tests.test_update_package_integration
       - name: Check overtime totals and progress rendering
         run: node --test tests/overtime_summary.test.js
       - name: Verify current release notes
