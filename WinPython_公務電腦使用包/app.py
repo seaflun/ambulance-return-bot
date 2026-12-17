@@ -24,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
+from itertools import chain
 from pathlib import Path
 from uuid import uuid4
 
@@ -244,6 +245,12 @@ from ambulance_bot.task_status import (
     task_has_active_fuel_site,
     active_site_keys_for_task,
     task_site_display_pairs,
+)
+from ambulance_bot.task_form_validation import (
+    _last_vehicle_mileage_sort_key,
+    validate_task_form as _validate_task_form,
+    validate_disaster_task_form as _validate_disaster_task_form,
+    validate_fuel_record,
 )
 from ambulance_bot.task_runner import TaskRunner
 from ambulance_bot.task_cancellation import clear_task_cancellation, request_task_cancellation
@@ -3308,11 +3315,11 @@ def duty_gui_heartbeat_store() -> DutyGuiHeartbeatStore:
 def duty_gui_health_view(now: datetime | None = None) -> dict[str, object]:
     health = duty_gui_heartbeat_store().admin_view(now=now)
     with _public_pc_report_lock:
-        command = _read_remote_update_command_unlocked("duty_gui")
+        command = _read_remote_update_snapshot_unlocked("duty_gui")
     installation = duty_gui_installation_view(health, command)
     health["installer"] = duty_gui_installer_activity_view(health["installer"], command)
     try:
-        worker = worker_heartbeat_admin_view([], now=now)
+        worker = worker_heartbeat_admin_view([], now=now, with_receipt=True)
     except (OSError, TypeError, ValueError):
         worker = {"status_label": "狀態未知", "status_class": "", "last_seen_at": "", "package_version": "", "state": ""}
     worker_version = str(worker["package_version"] or "")
@@ -3324,7 +3331,9 @@ def duty_gui_health_view(now: datetime | None = None) -> dict[str, object]:
             "worker": {"status_label": worker["status_label"], "status_class": worker["status_class"],
                        "last_seen_at": worker["last_seen_at"] or "尚未收到", "age_label": "",
                        "last_known_label": "以下為最後回報" if worker["last_seen_at"] and worker["status_label"] != "在線" else "",
-                       "app_version": worker_version, "state_label": worker_state}}
+                       "app_version": worker_version, "state_label": worker_state,
+                       "installation_confirmed": worker.get("installation_confirmed", False),
+                       "installation_ref": worker.get("installation_ref", "")}}
 
 
 def notice_credentials_command_path(workstation: str) -> Path:
@@ -3899,7 +3908,7 @@ def _archive_remote_update_diagnostics(command: dict, target: object) -> dict:
     return {**command, "detail": summary.strip(), "diagnostic_record": path.name}
 
 
-def _read_remote_update_command_unlocked(target: object = "ambulance_worker") -> dict:
+def _read_remote_update_snapshot_unlocked(target: object) -> dict:
     path = remote_update_command_file(target)
     if not path.exists():
         return {}
@@ -3907,7 +3916,12 @@ def _read_remote_update_command_unlocked(target: object = "ambulance_worker") ->
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    return _archive_remote_update_diagnostics(payload, target) if isinstance(payload, dict) else {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _read_remote_update_command_unlocked(target: object = "ambulance_worker") -> dict:
+    payload = _read_remote_update_snapshot_unlocked(target)
+    return _archive_remote_update_diagnostics(payload, target) if payload else {}
 
 
 def remote_update_stale_seconds() -> int:
@@ -4188,13 +4202,52 @@ def _worker_route_label(route: object) -> str:
     return f"{name_label}（{status_label}）"
 
 
+def _worker_installation_view(command: dict, heartbeat: dict, online: bool) -> dict:
+    request_id = str(command.get("request_id") or "")
+    reference = hashlib.sha256(request_id.encode("utf-8")).hexdigest()[:16] if request_id else ""
+    route = heartbeat.get("route")
+    version = str(command.get("installed_version") or "")
+
+    def timestamp(value):
+        # NAS events use local time at second resolution. Worker start times are UTC.
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+        return parsed.replace(microsecond=0)
+
+    try:
+        requested = timestamp(command["requested_at"])
+        completed = timestamp(command["completed_at"])
+        seen = timestamp(heartbeat["received_at"])
+        started = timestamp(heartbeat["process_started_at"])
+        ordered = requested <= completed <= seen and started <= seen and (
+            command["status"] == "up_to_date" or requested <= started
+        )
+    except (KeyError, TypeError, ValueError):
+        ordered = False
+    confirmed = bool(
+        online and ordered and reference and command.get("target") == "ambulance_worker"
+        and command.get("status") in ("completed", "up_to_date")
+        and type(command.get("exit_code")) is int and command["exit_code"] == 0
+        and command.get("worker_id") and command["worker_id"] == heartbeat.get("worker_id")
+        and re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}", version)
+        and version == heartbeat.get("package_version") and heartbeat.get("state") in ("idle", "busy")
+        and isinstance(route, dict) and route.get("identity_status") == "verified"
+    )
+    return {"installation_ref": reference, "installation_confirmed": confirmed}
+
+
 def worker_heartbeat_admin_view(
     reports: Sequence[Mapping[str, object]],
     now: datetime | None = None,
+    *,
+    with_receipt: bool = False,
 ) -> dict[str, object]:
     now_value = now or datetime.now()
     with _public_pc_report_lock:
         heartbeats = _read_worker_heartbeats_unlocked()
+        if with_receipt:
+            command = _read_remote_update_snapshot_unlocked("ambulance_worker")
     latest_heartbeat = max(
         heartbeats.values(),
         key=lambda item: str(item.get("received_at") or ""),
@@ -4225,6 +4278,7 @@ def worker_heartbeat_admin_view(
         "online": online,
         "status_class": "complete" if online else "failed",
         "status_label": status_label,
+        **(_worker_installation_view(command, latest_heartbeat, online) if with_receipt else {}),
         "worker_id": str(latest_heartbeat.get("worker_id") or "").strip(),
         "last_seen_at": received_at,
         "package_version": str(latest_heartbeat.get("package_version") or "").strip(),
@@ -7379,28 +7433,6 @@ def recent_tasks_need_refresh(recent_tasks: list[dict]) -> bool:
     return any(task_payload_is_active(dict(item or {})) for item in recent_tasks)
 
 
-def _last_vehicle_mileage_sort_key(payload: object) -> tuple[datetime, datetime]:
-    if not isinstance(payload, dict):
-        return datetime.min, datetime.min
-    task = dict(payload.get("task") or {})
-    case_date = parse_case_date(str(task.get("case_date") or ""))
-    case_time = normalize_hhmm(str(task.get("case_time") or ""))
-    created_at = datetime.min
-    for raw_value in (payload.get("created_at"), task.get("created_at")):
-        try:
-            created_at = datetime.fromisoformat(str(raw_value or "").strip()).replace(tzinfo=None)
-        except (TypeError, ValueError):
-            continue
-        break
-    case_datetime = created_at
-    if case_date is not None and len(case_time) == 4:
-        try:
-            case_datetime = case_date.replace(hour=int(case_time[:2]), minute=int(case_time[2:]))
-        except ValueError:
-            pass
-    return case_datetime, created_at
-
-
 def _vehicle_mileage_history_payloads(limit: int = 300) -> list[dict]:
     # Read reports without retention cleanup; NAS tasks remain authoritative for the same ID.
     payloads, task_ids = [], set()
@@ -8193,7 +8225,7 @@ def case_entry_status_label(vehicles: list[str]) -> str:
 def case_entry_status_index(service_type: str = "ems") -> dict[str, list[str]]:
     normalized_service = "disaster" if str(service_type).strip().lower() == "disaster" else "ems"
     case_vehicles: dict[str, list[str]] = {}
-    payloads = list(store.list_recent(limit=100000)) + list(public_pc_reports())
+    payloads = chain(store.iter_recent(limit=100000), public_pc_reports())
     for payload in payloads:
         task = payload.get("task") if isinstance(payload, dict) else None
         if not isinstance(task, dict):
@@ -8328,111 +8360,11 @@ def prepared_case_lookup(service_type: str = "ems") -> dict:
 
 
 def validate_task_form(task_request, *, enforce_mileage_change_limit: bool = True) -> list[str]:
-    errors: list[str] = []
-    if not task_request.case_id.strip():
-        errors.append("請先從上方案件按「帶入」")
-        return errors
-    if not task_request.case_date.strip():
-        errors.append("請填寫案件日期")
-    if not normalize_hhmm(task_request.case_time):
-        errors.append("請填寫案件時間")
-    if not task_request.case_address.strip():
-        errors.append("請填寫案發地址")
-    if task_request.summary_type not in DISASTER_REASON_OPTIONS_BY_TYPE:
-        errors.append("請選擇案件類型")
-    else:
-        valid_reasons = DISASTER_REASON_OPTIONS_BY_TYPE[task_request.summary_type]
-        if task_request.case_reason not in valid_reasons:
-            errors.append("請選擇事由")
-
-    if task_request.volunteer_assist and not task_request.volunteer_assist_member_name:
-        errors.append("請從最新義消名冊選擇一位協勤人員")
-
-    if task_request.two_vehicle:
-        vehicle_requests = task_request.vehicle_requests()
-        selected_vehicles = [item.vehicle.strip() for item in vehicle_requests if item.vehicle.strip()]
-        if len(selected_vehicles) != len(set(selected_vehicles)):
-            errors.append("1車與2車不可選擇同一台救護車")
-        for index, vehicle_request in enumerate(vehicle_requests, start=1):
-            label = f"{index}\u8eca"
-            if not vehicle_request.return_time.strip():
-                errors.append(f"\u8acb\u586b\u5beb{label}\u8fd4\u968a\u6642\u9593")
-            if not vehicle_request.vehicle.strip():
-                errors.append(f"\u8acb\u9078\u64c7{label}\u8eca\u865f")
-            if not vehicle_request.driver.strip():
-                errors.append(f"\u8acb\u9078\u64c7{label}\u53f8\u6a5f")
-            if not vehicle_request.patient_summary.strip():
-                errors.append(f"\u8acb\u78ba\u8a8d{label}\u9001\u91ab\uff0f\u62d2\u9001\u4eba\u6578")
-            if not vehicle_request.mileage.strip():
-                errors.append(f"\u8acb\u586b\u5beb{label}\u91cc\u7a0b")
-            elif not re.fullmatch(r"\d+", vehicle_request.mileage.strip()):
-                errors.append(f"{label}\u91cc\u7a0b\u53ea\u80fd\u8f38\u5165\u6578\u5b57")
-            if not vehicle_request.consumables:
-                errors.append(f"\u8acb\u586b\u5beb{label}\u8017\u6750")
-            errors.extend(validate_fuel_record(vehicle_request.fuel_record, label))
-
-            case_time = normalize_hhmm(vehicle_request.case_time)
-            return_time = normalize_hhmm(vehicle_request.return_time)
-            if len(case_time) == 4 and len(return_time) == 4:
-                case_datetime = vehicle_request.service_case_date().replace(
-                    hour=int(case_time[:2]),
-                    minute=int(case_time[2:]),
-                    second=0,
-                    microsecond=0,
-                )
-                return_datetime = vehicle_request.service_return_date().replace(
-                    hour=int(return_time[:2]),
-                    minute=int(return_time[2:]),
-                    second=0,
-                    microsecond=0,
-                )
-                if return_datetime < case_datetime:
-                    errors.append(f"{label}\u8fd4\u968a\u6642\u9593\u4e0d\u80fd\u65e9\u65bc\u6848\u4ef6\u6642\u9593")
-        if enforce_mileage_change_limit:
-            errors.extend(
-                validate_vehicle_mileage_change(
-                    vehicle_requests,
-                    [f"{index}車" for index in range(1, len(vehicle_requests) + 1)],
-                )
-            )
-        return errors
-
-    if not task_request.return_time.strip():
-        errors.append("請填寫返隊時間")
-    if not task_request.vehicle.strip():
-        errors.append("請選擇出動車輛")
-    if not task_request.driver.strip():
-        errors.append("請選擇司機")
-    if not task_request.patient_summary.strip():
-        errors.append("請確認送醫／拒送人數")
-    if not task_request.mileage.strip():
-        errors.append("請填寫里程")
-    elif not re.fullmatch(r"\d+", task_request.mileage.strip()):
-        errors.append("里程只能輸入數字")
-    if not task_request.consumables:
-        errors.append("請選擇耗材")
-    errors.extend(validate_fuel_record(task_request.fuel_record, "1\u8eca"))
-
-    case_time = normalize_hhmm(task_request.case_time)
-    return_time = normalize_hhmm(task_request.return_time)
-    if len(case_time) == 4 and len(return_time) == 4:
-        case_datetime = task_request.service_case_date().replace(
-            hour=int(case_time[:2]),
-            minute=int(case_time[2:]),
-            second=0,
-            microsecond=0,
-        )
-        return_datetime = task_request.service_return_date().replace(
-            hour=int(return_time[:2]),
-            minute=int(return_time[2:]),
-            second=0,
-            microsecond=0,
-        )
-        if return_datetime < case_datetime:
-            errors.append("返隊日期時間不能早於案件日期時間")
-    if enforce_mileage_change_limit:
-        errors.extend(validate_vehicle_mileage_change([task_request], [""]))
-    return errors
+    return _validate_task_form(
+        task_request,
+        validate_vehicle_mileage_change=validate_vehicle_mileage_change,
+        enforce_mileage_change_limit=enforce_mileage_change_limit,
+    )
 
 
 def existing_task_for_case(
@@ -8449,7 +8381,7 @@ def existing_task_for_case(
     }
     if not normalized:
         return None
-    for payload in store.list_recent(limit=100000):
+    for payload in store.iter_recent(limit=100000):
         task = dict(payload.get("task") or {})
         if (
             str(task.get("service_type") or "ems").strip().lower() == normalized_service_type
@@ -8466,88 +8398,9 @@ def existing_disaster_task_for_case(case_id: str) -> dict | None:
 
 
 def validate_disaster_task_form(task_request) -> list[str]:
-    errors: list[str] = []
-    if not task_request.case_id.strip():
-        errors.append("請先由勤務案件查詢選擇案件")
-    if not task_request.case_date.strip():
-        errors.append("請填寫案件日期")
-    if not normalize_hhmm(task_request.case_time):
-        errors.append("請填寫正確案件時間")
-    if not task_request.return_time.strip() or not normalize_hhmm(task_request.return_time):
-        errors.append("請填寫正確返隊時間")
-    if not task_request.case_address.strip():
-        errors.append("請填寫案件地址")
-    if task_request.summary_type not in {"火災", "災害搶救", "救護"}:
-        errors.append("請選擇正確案件類型")
-    valid_reasons = DISASTER_REASON_OPTIONS_BY_TYPE.get(task_request.summary_type)
-    if not task_request.case_reason or (
-        task_request.summary_type != "救護"
-        and valid_reasons is not None
-        and task_request.case_reason not in valid_reasons
-    ):
-        errors.append("請選擇正確事由")
-    if task_request.summary_type == "火災" and task_request.case_reason == "其他" and not task_request.reason_other.strip():
-        errors.append("事由選擇其他時請填寫說明")
-    if not task_request.commander.strip():
-        errors.append("請選擇指揮官")
-    elif task_request.commander not in task_request.personnel:
-        errors.append("指揮官必須是本案服勤人員")
-    if task_request.team_leader.strip() and task_request.team_leader not in task_request.personnel:
-        errors.append("帶隊官必須是本案服勤人員")
-    if not task_request.action_note.strip():
-        errors.append("請填寫處理情形")
-    categories = {"轄內A2", "轄內A3", "轄內其他案件", "支援他轄"}
-    if task_request.recorder_category not in categories:
-        errors.append("請選擇行車紀錄器分類")
-    elif task_request.summary_type == "火災" and task_request.case_reason in {"誤報", "誤(謊)報"} and task_request.recorder_category not in {"轄內其他案件", "支援他轄"}:
-        errors.append("誤(謊)報僅可選擇轄內其他案件或支援他轄")
-    if task_request.recorder_category == "轄內其他案件" and not task_request.recorder_subcategory.strip():
-        errors.append("請選擇轄內其他案件子分類")
-    entries = task_request.effective_vehicle_entries()
-    if not entries:
-        errors.append("至少需要一輛出動車輛")
-    vehicles = [entry.vehicle.strip() for entry in entries if entry.vehicle.strip()]
-    if len(vehicles) != len(set(vehicles)):
-        errors.append("同一任務的出動車輛不得重複")
-    for index, entry in enumerate(entries, start=1):
-        label = f"第{index}車"
-        if not entry.vehicle.strip():
-            errors.append(f"{label}請選擇車輛")
-        if not entry.driver.strip():
-            errors.append(f"{label}請選擇司機")
-        if not normalize_hhmm(entry.return_time):
-            errors.append(f"{label}請填寫正確返隊時間")
-        if not re.fullmatch(r"\d+", entry.mileage.strip()):
-            errors.append(f"{label}里程只能輸入數字")
-        errors.extend(validate_fuel_record(entry.fuel_record, label))
-    errors.extend(
-        validate_vehicle_mileage_change(
-            entries,
-            [f"第{index}車" for index in range(1, len(entries) + 1)],
-            case_datetime=_last_vehicle_mileage_sort_key({"task": task_request.to_dict()})[0],
-        )
+    return _validate_disaster_task_form(
+        task_request, validate_vehicle_mileage_change=validate_vehicle_mileage_change
     )
-    return errors
-
-
-def validate_fuel_record(fuel_record, label: str) -> list[str]:
-    if not getattr(fuel_record, "enabled", False):
-        return []
-    errors: list[str] = []
-    date = str(getattr(fuel_record, "date", "") or "").strip()
-    time_value = str(getattr(fuel_record, "time", "") or "").strip()
-    quantity = str(getattr(fuel_record, "quantity", "") or "").strip()
-    if not re.fullmatch(r"\d{8}", date):
-        errors.append(f"{label}\u52a0\u6cb9\u65e5\u671f\u683c\u5f0f\u9700\u70ba YYYYMMDD")
-    if not re.fullmatch(r"([01]\d|2[0-3])[0-5]\d", time_value):
-        errors.append(f"{label}\u52a0\u6cb9\u6642\u9593\u683c\u5f0f\u9700\u70ba HHmm")
-    if not re.fullmatch(r"\d+(?:\.\d+)?", quantity):
-        errors.append(f"{label}\u6cb9\u91cf\u9700\u70ba\u6578\u5b57")
-    try:
-        fuel_record.validate_unit_price()
-    except ValueError as exc:
-        errors.append(f"{label}{exc}")
-    return errors
 
 
 def selected_consumable_packages_from_form(form) -> list[str]:

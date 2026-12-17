@@ -68,6 +68,24 @@ from ambulance_bot.duty_credentials import DutyCredential
 
 
 class SeleniumLocalTests(unittest.TestCase):
+    def test_initialization_failure_only_releases_owned_driver(self):
+        driver = Mock()
+        driver.set_script_timeout.side_effect = RuntimeError("timeout setup")
+        with patch.dict(os.environ, {"SELENIUM_REMOTE_URL":"http://example.invalid"}), \
+                patch.object(selenium_local_module, "_wait_for_remote_selenium"), \
+                patch.object(selenium_local_module, "_remote_browser_options"), \
+                patch.object(selenium_local_module, "_create_remote_driver_with_retry", return_value=driver):
+            with self.assertRaisesRegex(RuntimeError, "timeout setup"):
+                selenium_local_module._create_driver(Path("."))
+        driver.quit.assert_called_once_with()
+        driver.reset_mock()
+        with patch.dict(os.environ, {"SELENIUM_REMOTE_URL":""}), \
+                patch.object(selenium_local_module, "worker_browser_in_background", return_value=False), \
+                patch.object(selenium_local_module, "_connect_existing_chrome", return_value=driver):
+            with self.assertRaisesRegex(RuntimeError, "timeout setup"):
+                selenium_local_module._create_driver(Path("."), debugger_port=9222, attach_existing=True)
+        driver.quit.assert_not_called()
+
     def test_vehicle_mileage_prefers_task_mileage_system_name(self):
         request = AmbulanceReturnRequest(
             task_id="task-disaster-mileage-system-name",

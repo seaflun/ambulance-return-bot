@@ -71,7 +71,140 @@ def stylesheet_text(response):
     return response.get_data(as_text=True).replace("\r\n", "\n")
 
 
+class OvertimeConcurrencyTests(unittest.TestCase):
+    def test_overtime_simultaneous_readers_keep_results_and_expire_jobs_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        import inspect
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as folder:
+            app = Flask("concurrent-read", static_folder=None)
+            web.install_overtime(app, lambda: Path(folder), lambda: None, lambda: False)
+            transaction = inspect.getclosurevars(app.view_functions["overtime_month"]).nonlocals["transaction"]
+            now = int(time.time())
+            with transaction() as db:
+                db.execute("INSERT INTO months(month, job, state, updated) VALUES('115-12', 'job', 'running', ?)", (now,))
+                db.execute("CREATE TABLE transitions (previous TEXT)")
+                db.execute("CREATE TRIGGER record_expiry AFTER UPDATE ON months WHEN NEW.state='failed' "
+                           "BEGIN INSERT INTO transitions VALUES(OLD.state); END")
+
+            def reader(at, barrier):
+                with transaction(read_at=at) as db:
+                    state = db.execute("SELECT state FROM months WHERE month='115-12'").fetchone()[0]
+                    if barrier:
+                        barrier.wait(timeout=5)
+                    return state
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                overlap = threading.Barrier(4)
+                reads = [pool.submit(reader, now, overlap) for _ in range(4)]
+                self.assertEqual([future.result() for future in reads], ["running"] * 4)
+                expired = [pool.submit(reader, now + 86400, None) for _ in range(4)]
+                self.assertEqual([future.result() for future in expired], ["failed"] * 4)
+            with transaction() as db:
+                self.assertEqual([row[0] for row in db.execute("SELECT previous FROM transitions")], ["running"])
+                self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
+
+
+class OvertimeQueryTests(unittest.TestCase):
+    def setUp(self):
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        import inspect
+        import sqlite3
+        from contextlib import nullcontext
+
+        self.web = web
+        self.folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        app = Flask("overtime-test", static_folder=None)
+        web.install_overtime(app, lambda: Path(self.folder), lambda: None, lambda: False)
+        self.enterContext(mock.patch.object(web, "closing", nullcontext))
+        self.enterContext(mock.patch.object(web, "sqlite3", wraps=sqlite3))
+        web.sqlite3.Row = sqlite3.Row
+        web.sqlite3.connect.return_value = self.db
+        self.enterContext(app.test_request_context("/admin/overtime/month", method="POST"))
+        actions = inspect.getclosurevars(app.view_functions["overtime_month"]).nonlocals
+        self.transaction = actions["transaction"]
+        self.read_month = actions["read_month"]
+        with self.transaction():
+            pass
+        self.statements = []
+        self.db.set_trace_callback(self.statements.append)
+
+    def test_overtime_schema_warm_read_and_overdue_jobs(self):
+        with self.transaction(read_at=2000) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM months").fetchone()[0], 0)
+        self.assertNotIn("BEGIN IMMEDIATE", self.statements)
+        self.assertFalse(any(s.startswith("CREATE TABLE") for s in self.statements))
+        with self.transaction() as db:
+            db.execute("INSERT INTO months(month,state,updated,lease) VALUES('115-12','running',700,'busy')")
+        self.statements.clear()
+        with self.transaction(read_at=2000) as db:
+            row = db.execute("SELECT state,lease FROM months").fetchone()
+            self.assertEqual(tuple(row), ("failed", ""))
+        self.assertIn("BEGIN IMMEDIATE", self.statements)
+
+    def test_overtime_schema_handles_a_different_partial_database(self):
+        import sqlite3
+
+        with contextlib.closing(sqlite3.connect(":memory:")) as other:
+            other.execute("CREATE TABLE local_note (title TEXT)")
+            self.web._ensure_schema(other)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 24)
+            self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
+
+    def test_overtime_batch_travel_preserves_individual_reviews(self):
+        people = [dict(name="甲", personId=str(i), top=["休14","公4"], lower=["公14","公"],
+                       details={}, public_leave={}, notices={"1":[]}) for i in range(30)]
+        with mock.patch("ambulance_bot.overtime_attendance.travel_status", return_value="manual"):
+            self.web.travel_review(self.db, "115-12", {"people":people}, {"index":7,"day":1,"confirm":True})
+            self.statements.clear()
+            self.web.travel_review(self.db, "115-12", {"people":people})
+            self.assertEqual(sum("FROM travel_review" in stmt for stmt in self.statements), 1)
+            self.assertEqual([p["personId"] for p in people if p["travel"]["1"] == "confirmed"], ["7"])
+            people[7]["top"][0] = "休2"
+            self.web.travel_review(self.db, "115-12", {"people":people})
+            self.assertEqual(people[7]["travel"]["1"], "manual")
+
+    def test_overtime_only_reports_progress_for_unchanged_active_month(self):
+        row = dict(month="115-12", state="running", job="task", stamp=2, updated=3, info="同一次查詢", result="")
+        def read(tag=None):
+            return self.read_month(self.db, "115-12", row, 5, known=tag).get_json()
+        self.assertNotIn("reportTag", read())
+        first = read("")
+        self.assertIn("result", first)
+        small = read(first["reportTag"])
+        self.assertTrue(small["progressOnly"])
+        self.assertNotIn("result", small)
+        row["info"] = "進度以外的內容已變更"
+        self.assertIn("result", read(first["reportTag"]))
+        row["info"] = "invalid-escape-\ud800"
+        self.assertIn("result", read(first["reportTag"]))
+        row["job"] = "new-job"
+        self.assertIn("result", read(first["reportTag"]))
+        row["state"] = "failed"
+        self.assertIn("result", read(first["reportTag"]))
+
+
 class TaskDisplayTests(unittest.TestCase):
+    def test_case_lookup_stops_after_matching_vehicle(self):
+        seen = []
+        def rows(limit):
+            for vehicle in ("1", "2", "3"):
+                seen.append(vehicle)
+                yield {"task":{"case_id":"sample", "vehicles":[vehicle]}}
+        with mock.patch.object(app_module.store, "iter_recent", side_effect=rows), \
+                mock.patch.object(app_module, "task_vehicle_identifiers", side_effect=lambda task: task["vehicles"]):
+            result = app_module.existing_task_for_case("sample", vehicles=["2"])
+        self.assertEqual(result["task"]["vehicles"], ["2"])
+        self.assertEqual(seen, ["1", "2"])
+
+
     def test_task_display_retains_manual_confirmation_instead_of_marking_success(self):
         for status in ("manual_confirmation_required", "fuel_waiting_confirmation"):
             with self.subTest(status=status):
@@ -816,6 +949,44 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
             response = self.client.post("/api/sinposmart/heartbeat", headers={"X-Credential-Sync-Token": "sync-token"}, json=payload)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.get_json(), {"ok": False, "error": "heartbeat_unavailable"})
+
+    def test_worker_installation_requires_matching_receipt_and_fresh_verified_heartbeat(self):
+        import hashlib
+
+        now = datetime.now().replace(microsecond=0)
+        stamp = lambda offset: (now + timedelta(seconds=offset)).isoformat()
+        worker = self._valid_control_payload(route={"name": "lan", "identity_status": "verified"})
+        worker["process_started_at"] = stamp(-2)
+        receipt = dict(request_id="synthetic-request", target="ambulance_worker", status="completed",
+                       requested_at=stamp(-10), completed_at=stamp(-3), worker_id=worker["worker_id"],
+                       installed_version=worker["package_version"], exit_code=0)
+        path = app_module.remote_update_command_file()
+        for changes, heartbeat, offset, expected in [
+            ({}, {}, 0, True),
+            ({}, {"process_started_at": (now - timedelta(hours=8, seconds=2)).isoformat() + "+00:00"}, 0, True),
+            ({"exit_code": False}, {}, 0, False),
+            ({"status": "pending"}, {}, 0, False),
+            ({"worker_id": "other"}, {}, 0, False),
+            ({"installed_version": "old"}, {}, 0, False),
+            ({"completed_at": stamp(5)}, {}, 0, False),
+            ({"completed_at": "invalid"}, {}, 0, False),
+            ({}, {"route": {"identity_status": "unverified"}}, 0, False),
+            ({}, {"process_started_at": stamp(-30)}, 0, False),
+            ({}, {"state": "starting"}, 0, False),
+            ({"requested_at": stamp(-300), "completed_at": stamp(-200)}, {"process_started_at": stamp(-210)}, -120, False),
+        ]:
+            with self.subTest(changes=changes, heartbeat=heartbeat, offset=offset):
+                app_module._upsert_worker_heartbeat_unlocked({**worker, **heartbeat}, now + timedelta(seconds=offset))
+                app_module.write_json_atomic(path, {**receipt, **changes})
+                before = path.read_bytes()
+                with mock.patch.object(app_module, "_archive_remote_update_diagnostics",
+                                       side_effect=AssertionError("health check must not save diagnostics")):
+                    public = self.client.get("/api/sinposmart/health").get_json()["worker"]
+                self.assertIs(public["installation_confirmed"], expected)
+                self.assertEqual(public["installation_ref"], hashlib.sha256(b"synthetic-request").hexdigest()[:16])
+                self.assertNotIn("synthetic-request", str(public))
+                self.assertNotIn(worker["worker_id"], str(public))
+                self.assertEqual(path.read_bytes(), before)
 
     def test_gui_health_worker_and_business_events_are_independent_sources(self):
         worker = self._valid_control_payload()

@@ -322,6 +322,80 @@ def _enrich_month_result(db,month,now,result,folder,logger):
     return attach_office(db,result,month,folder/"office_calendar.json")
 
 
+_SCHEMA_CHECK = """
+    SELECT COUNT(*) FROM sqlite_master
+    WHERE type = 'table' AND name IN (
+        'access', 'annual_rules', 'books', 'daily', 'hour_limits', 'months', 'notice_images',
+        'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
+        'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
+        'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
+        'travel_review'
+    )
+"""
+
+
+def _ensure_schema(db):
+    # Check in SQLite rather than allocating a Python row for each table on every poll.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 24:
+        return
+    db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
+               "secret TEXT, failures INTEGER, retry INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS months (month TEXT PRIMARY KEY, job TEXT, state TEXT, "
+               "lease TEXT, updated INTEGER, command TEXT, result TEXT, stamp INTEGER, info TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS officers (id INTEGER PRIMARY KEY, names TEXT, updated INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS timing (month TEXT PRIMARY KEY, started INTEGER, elapsed INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS daily (id INTEGER PRIMARY KEY, leader TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS runs (month TEXT PRIMARY KEY, day TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
+               "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
+    ensure_corrections(db)
+    db.execute("CREATE TABLE IF NOT EXISTS team_review (id INTEGER PRIMARY KEY,job TEXT,source TEXT,digest TEXT,items TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
+               "targets TEXT, expires INTEGER, state TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS query_worker (id INTEGER PRIMARY KEY, pid INTEGER, "
+               "version TEXT, state TEXT, updated INTEGER, restart TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS query_blocked (id INTEGER PRIMARY KEY, version TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS query_faults (id INTEGER PRIMARY KEY, "
+               "updated INTEGER, detail TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
+               "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS public_reasons (month TEXT, name TEXT, number TEXT, "
+               "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
+    db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
+               "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
+    db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
+               "digest TEXT, PRIMARY KEY(month,number,name,day))")
+    db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS notice_search(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
+               "created INTEGER,months TEXT,keyword TEXT,state TEXT,lease TEXT,result TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS notice_images(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
+               "created INTEGER,mime TEXT,raw BLOB,state TEXT,saved INTEGER,lease TEXT,fields TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS notice_links(month TEXT,day INTEGER,person TEXT,name TEXT,"
+               "token TEXT,info TEXT,PRIMARY KEY(month,day,person))")
+
+
+_EXPIRED_MONTH = "(state='queued' AND updated<?) OR (state='running' AND updated<?)"
+
+
+def _expired_cutoffs(now):
+    return now - 600, now - 1200
+
+
+def _poll_payload(month, known, values, progress):
+    if isinstance(known, str) and values["state"] in ("running", "queued"):
+        # Include the enriched result, limits, notices and job. Only progress may vary.
+        raw = json.dumps([month, values], ensure_ascii=False, separators=(",", ":"))
+        tag = hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()
+        if tag == known:
+            return dict(progressOnly=True, reportTag=tag, job=values["job"],
+                        state=values["state"], progress=progress)
+        values["reportTag"] = tag
+    return dict(values, progress=progress)
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
     read_plan = make_plan_reader()
     try:
@@ -332,51 +406,24 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         ready = False
 
     @contextmanager
-    def transaction():
+    def transaction(*, read_at=None):
         if not ready:
             abort(503)
         root = storage() / "overtime"
         root.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(root / "audit.sqlite", timeout=5)) as db, db:
             db.row_factory = sqlite3.Row
-            db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
-                       "secret TEXT, failures INTEGER, retry INTEGER)")
-            db.execute("CREATE TABLE IF NOT EXISTS months (month TEXT PRIMARY KEY, job TEXT, state TEXT, "
-                       "lease TEXT, updated INTEGER, command TEXT, result TEXT, stamp INTEGER, info TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS officers (id INTEGER PRIMARY KEY, names TEXT, updated INTEGER)")
-            db.execute("CREATE TABLE IF NOT EXISTS timing (month TEXT PRIMARY KEY, started INTEGER, elapsed INTEGER)")
-            db.execute("CREATE TABLE IF NOT EXISTS daily (id INTEGER PRIMARY KEY, leader TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS runs (month TEXT PRIMARY KEY, day TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS annual_rules (year TEXT PRIMARY KEY, rule TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS team (id INTEGER PRIMARY KEY,job TEXT,state TEXT,"
-                       "month TEXT,leader TEXT,mode TEXT,owner BLOB,lease TEXT,updated INTEGER,info TEXT)")
-            ensure_corrections(db)
-            db.execute("CREATE TABLE IF NOT EXISTS team_review (id INTEGER PRIMARY KEY,job TEXT,source TEXT,digest TEXT,items TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS team_selection (id INTEGER PRIMARY KEY,job TEXT,choices TEXT,selected TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS person_checks (job TEXT PRIMARY KEY, month TEXT, "
-                       "targets TEXT, expires INTEGER, state TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS books (month TEXT PRIMARY KEY, name TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS query_worker (id INTEGER PRIMARY KEY, pid INTEGER, "
-                       "version TEXT, state TEXT, updated INTEGER, restart TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS query_blocked (id INTEGER PRIMARY KEY, version TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS query_faults (id INTEGER PRIMARY KEY, "
-                       "updated INTEGER, detail TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS query_progress (month TEXT PRIMARY KEY, job TEXT, "
-                       "started INTEGER, changed INTEGER, code TEXT, count INTEGER, total INTEGER, number TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS public_reasons (month TEXT, name TEXT, number TEXT, "
-                       "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
-            db.execute("CREATE TABLE IF NOT EXISTS rest_reasons (month TEXT, name TEXT, number TEXT, "
-                       "day INTEGER, reason TEXT, PRIMARY KEY(month,name,number,day))")
-            db.execute("CREATE TABLE IF NOT EXISTS travel_review (month TEXT, number TEXT, name TEXT, day INTEGER, "
-                       "digest TEXT, PRIMARY KEY(month,number,name,day))")
-            db.execute("CREATE TABLE IF NOT EXISTS hour_limits (year TEXT PRIMARY KEY, limits TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS notice_search(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
-                       "created INTEGER,months TEXT,keyword TEXT,state TEXT,lease TEXT,result TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS notice_images(token TEXT PRIMARY KEY,month TEXT,owner BLOB,"
-                       "created INTEGER,mime TEXT,raw BLOB,state TEXT,saved INTEGER,lease TEXT,fields TEXT)")
-            db.execute("CREATE TABLE IF NOT EXISTS notice_links(month TEXT,day INTEGER,person TEXT,name TEXT,"
-                       "token TEXT,info TEXT,PRIMARY KEY(month,day,person))")
-            db.execute("BEGIN IMMEDIATE")
+            _ensure_schema(db)
+            if read_at is None:
+                db.execute("BEGIN IMMEDIATE")
+            else:
+                db.execute("BEGIN")
+                if db.execute("SELECT 1 FROM months WHERE " + _EXPIRED_MONTH + " LIMIT 1",
+                              _expired_cutoffs(read_at)).fetchone():
+                    # Never upgrade a shared lock in place. Recheck after acquiring the writer.
+                    db.rollback()
+                    db.execute("BEGIN IMMEDIATE")
+                    expire(db, read_at)
             yield db
 
     def worker_release():
@@ -509,8 +556,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     def expire(db, now):
         db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
-                   "WHERE (state='queued' AND updated<?) OR (state='running' AND updated<?)",
-                   (now-600, now-1200))
+                   "WHERE " + _EXPIRED_MONTH, _expired_cutoffs(now))
 
     def team_row(db, now):
         db.execute("UPDATE team SET state='failed',lease='',info=CASE "
@@ -682,7 +728,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         current_job=visible_job(row), teamStatus=team_status(db))
 
 
-    def read_month(db, month, row, now):
+    def read_month(db, month, row, now, *, known=None):
         if not row:
             return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month))
         timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
@@ -694,12 +740,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         public_reasons = {}
         if result:
             public_reasons = _enrich_month_result(db,month,now,result,storage()/"overtime",app.logger)
-        return response(state=row["state"], info=row["info"], stamp=row["stamp"],progress=progress,
-                        seconds=timing[0] if timing else None,
-                        job=row["job"], limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
-                        canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
-                        publicReasons=public_reasons,
-                        restReasons=day_reasons(db, month, result))
+        values = dict(state=row["state"], info=row["info"], stamp=row["stamp"],
+                      seconds=timing[0] if timing else None, job=row["job"],
+                      limits=hour_limits(db, month), annual=annual_rule(db, month), result=result,
+                      canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
+                      publicReasons=public_reasons, restReasons=day_reasons(db, month, result))
+        return response(**_poll_payload(month, known, values, progress))
 
     def receive_notice_ocr(db, data, now):
         token,lease=data.get("token"),data.get("lease")
@@ -776,13 +822,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             except Exception:
                 abort(422)
         now = int(time.time())
-        with transaction() as db:
+        action = data.get("action")
+        with transaction(read_at=now if action == "read" else None) as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
             if not permitted(auth):
                 abort(403)
-            expire(db, now)
+            if action != "read":
+                expire(db, now)
             row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
-            action = data.get("action")
             if action in ("query","duty","verify","missing","review","rules","signed","selectedRest",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
@@ -819,7 +866,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action in ("leaders","schedule"):
                 return month_schedule(db, row, data, action, now)
             if action == "read":
-                return read_month(db, month, row, now)
+                return read_month(db, month, row, now, known=data.get("knownReport"))
             if action == "travelReview":
                 if not row or row["job"]!=data.get("job") or row["state"] in ("queued","running"):
                     abort(409)

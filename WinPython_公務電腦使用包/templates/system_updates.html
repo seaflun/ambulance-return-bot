@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.17.0934">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.17.0934') }}</p>
+          <h3>減少超勤查詢等待，加強救護登打與更新確認</h3>
+        </div>
+        <span class="update-card__versions">2026.12.17.0934</span>
+      </header>
+      <ul>
+        <li>超勤多人查詢可同時讀取月份，路程確認改為整月讀取。報表未變動時只傳送進度，有異動仍會重載。</li>
+        <li>救護查找既有案件時找到符合的車輛就停止讀取。瀏覽器啟動逾時或設定失敗時會清理這次建立的連線。</li>
+        <li>分開維護表單驗證、勤務工作紀錄和多車回報。確認安裝時比對更新結果、版本與同一台電腦的最新心跳。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.17.0230">
       <header class="update-card__header">
         <div>

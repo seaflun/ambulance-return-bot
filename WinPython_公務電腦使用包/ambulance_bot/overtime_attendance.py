@@ -170,6 +170,7 @@ def travel_review(db,month,result,edit=None):
         if edit is not None:
             abort(409)
         return
+    reviews = None
     for i,p in enumerate(result["people"]):
         p["travel"] = {}
         for day in p.get("notices",{}):
@@ -187,8 +188,14 @@ def travel_review(db,month,result,edit=None):
                     p["travel"][day] = "manual"
                     continue
                 key = (month,identity[1],p["name"],int(day))
-                saved = db.execute("SELECT digest FROM travel_review WHERE month=? AND number=? AND name=? AND day=?",key).fetchone()
-                confirmed = bool(saved and saved[0]==token)
+                if reviews is None:
+                    reviews = {
+                        (number, name, date): digest
+                        for number, name, date, digest in db.execute(
+                            "SELECT number,name,day,digest FROM travel_review WHERE month=?", (month,)
+                        )
+                    }
+                confirmed = reviews.get((str(identity[1]), p["name"], int(day))) == token
                 if edit is not None and edit.get("index")==i and edit.get("day")==int(day):
                     if (type(edit["index"])!=int or type(edit["day"])!=int or type(edit.get("confirm"))!=bool
                             or edit["confirm"]==confirmed):

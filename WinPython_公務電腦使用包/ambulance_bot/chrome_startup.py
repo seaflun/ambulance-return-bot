@@ -205,9 +205,13 @@ def create_chrome_driver_with_retry(
             if attempts > 1:
                 print(f"[chrome] starting {label} attempt {attempt}/{attempts}", flush=True)
             driver = create_webdriver_chrome_with_timeout(options)
-            set_driver_command_timeout(driver)
-            schedule_driver_auto_close(driver, label)
-            return driver
+            try:
+                set_driver_command_timeout(driver)
+                schedule_driver_auto_close(driver, label)
+                return driver
+            except Exception:
+                _quit_late_driver(driver)
+                raise
         except (ChromeStartTimeoutError, WebDriverException, OSError) as exc:
             last_error = exc
             if not _is_chrome_startup_error(exc):
@@ -255,6 +259,15 @@ def create_webdriver_chrome_with_timeout(
     result_queue: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=1)
     timed_out = threading.Event()
 
+    def discard_unclaimed() -> None:
+        # Either thread may observe timeout first. Only the queue consumer owns cleanup.
+        try:
+            kind, value = result_queue.get_nowait()
+        except queue.Empty:
+            return
+        if kind == "driver":
+            _quit_late_driver(value)
+
     def _start() -> None:
         with _CHROME_START_LOCK:
             if timed_out.is_set():
@@ -265,16 +278,16 @@ def create_webdriver_chrome_with_timeout(
                 if not timed_out.is_set():
                     result_queue.put(("error", exc))
                 return
-            if timed_out.is_set():
-                _quit_late_driver(driver)
-                return
             result_queue.put(("driver", driver))
+            if timed_out.is_set():
+                discard_unclaimed()
 
     thread = threading.Thread(target=_start, name="chrome-startup", daemon=True)
     thread.start()
     thread.join(timeout)
     if thread.is_alive():
         timed_out.set()
+        discard_unclaimed()
         raise ChromeStartTimeoutError(f"Chrome start timed out after {timeout:g} seconds")
     kind, value = result_queue.get_nowait()
     if kind == "error":

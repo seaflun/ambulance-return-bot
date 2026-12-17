@@ -13,6 +13,32 @@ import ambulance_bot.chrome_startup as chrome_startup
 
 
 class ChromeStartupTests(unittest.TestCase):
+    def test_start_timeout_after_publication_releases_the_orphan_once(self):
+        driver = mock.Mock()
+        class JustPublished:
+            def __init__(self, *, target, **kwargs):
+                self.target = target
+            def start(self):
+                self.target()
+            def join(self, timeout):
+                pass
+            def is_alive(self):
+                return True
+        with mock.patch.object(chrome_startup.threading, "Thread", JustPublished):
+            with self.assertRaises(chrome_startup.ChromeStartTimeoutError):
+                chrome_startup.create_webdriver_chrome_with_timeout(
+                    Options(), timeout_seconds=1, factory=lambda **kwargs: driver,
+                )
+        driver.quit.assert_called_once_with()
+
+    def test_scheduling_failure_releases_new_browser(self):
+        driver = mock.Mock()
+        with mock.patch.object(chrome_startup, "create_webdriver_chrome_with_timeout", return_value=driver), \
+                mock.patch.object(chrome_startup, "schedule_driver_auto_close", side_effect=RuntimeError("timer")):
+            with self.assertRaisesRegex(RuntimeError, "timer"):
+                chrome_startup.create_chrome_driver_with_retry(Options())
+        driver.quit.assert_called_once_with()
+
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop behavior")
     def test_worker_headful_chrome_uses_background_desktop_service(self):

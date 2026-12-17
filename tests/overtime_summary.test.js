@@ -40,6 +40,18 @@ test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>
   live.limits={duty:5};
   await step();
   assert.equal(draws,3);
+  live.reportTag="v1";
+  await ctx.reload();
+  const prior=ctx.current.result, beforeDraws=draws;
+  ctx.api=async(path,request)=>{
+    assert.equal(request.knownReport,"v1");
+    return {progressOnly:true,reportTag:"v1",state:live.state,job:live.job,progress:{count:80000}};
+  };
+  await step();
+  assert.equal(ctx.current.result,prior);
+  assert.equal(ctx.current.progress.count,80000);
+  assert.equal(draws,beforeDraws);
+  ctx.api=read;
   let finish;
   ctx.api=()=>new Promise(resolve=>{finish=resolve;});
   const stale=step();
@@ -48,7 +60,7 @@ test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>
   finish({...live,state:"running"});
   await stale;
   assert.equal(ctx.current.job,"later");
-  assert.equal(draws,4);
+  assert.equal(draws,beforeDraws+1);
   assert.equal(pending.size,0);
   assert.deepEqual(errors,["offline"]);
 });

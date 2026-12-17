@@ -142,12 +142,28 @@ def verify_git_package(root, archive, ref):
         raise ValueError("ZIP differs from Git: " + ", ".join(mismatches[:12]))
 
 
+def verify_release_assets(root, version):
+    package = root / "ambulance-return-public-package.zip"
+    declared = (root / "ambulance-return-version.txt").read_text("utf-8-sig").strip()
+    if declared != version:
+        raise ValueError("Published version differs from the release tag")
+    checksum = (root / (package.name + ".sha256.txt")).read_text("utf-8-sig").split()
+    if checksum != [hashlib.sha256(package.read_bytes()).hexdigest(), package.name]:
+        raise ValueError("Release checksum or filename mismatch")
+    with zipfile.ZipFile(package) as archive:
+        updater = archive.read("WinPython_公務電腦使用包/update_package.ps1")
+        if updater != (root / "update_package.ps1").read_bytes():
+            raise ValueError("Published updater differs from the packaged updater")
+    return package
+
+
 def main():
     runtime = Path(__file__).resolve().parents[1] / "WinPython_公務電腦使用包"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version")
     parser.add_argument("--template", type=Path, default=runtime / "templates/system_updates.html")
     parser.add_argument("--package", type=Path)
+    parser.add_argument("--assets-dir", type=Path, help="Check all four release assets against Git")
     parser.add_argument("--git-ref")
     parser.add_argument("--duty-history", type=Path, default=runtime / "templates/sinposmart_update_history.json")
     args = parser.parse_args()
@@ -157,6 +173,13 @@ def main():
         verify_notes(source.decode("utf-8-sig"), version)
         duty_source = args.duty_history.read_bytes()
         duty_version = verify_duty_history(duty_source.decode("utf-8-sig"))
+        if args.assets_dir:
+            if not args.git_ref:
+                raise ValueError("Release assets require a Git reference")
+            bundle = verify_release_assets(args.assets_dir, version)
+            if args.package and args.package.resolve() != bundle.resolve():
+                raise ValueError("Release assets must describe the reviewed ZIP")
+            args.package = bundle
         if args.package:
             with zipfile.ZipFile(args.package) as archive:
                 if args.git_ref:

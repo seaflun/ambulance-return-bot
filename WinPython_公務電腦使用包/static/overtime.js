@@ -687,9 +687,15 @@ async function reload(poll=false){
   const seq=++version;
   clearTimeout(timer);
   try{
-    const next=await api("month",{month:month(),action:"read"});
+    const knownReport=poll===true ? current.reportTag||"" : "";
+    const next=await api("month",{month:month(),action:"read",knownReport});
     if(seq!==version)return;
-    if(poll===true&&sameBusyReport(current,next)){
+    if(next.progressOnly&&(!knownReport||knownReport!==next.reportTag||
+        current.job!==next.job||current.state!==next.state)){
+      if(!knownReport)throw new Error("進度資料不完整，請重新讀取月份。");
+      return reload();
+    }
+    if(next.progressOnly||(poll===true&&sameBusyReport(current,next))){
       current.progress=next.progress;
       liveProgress(current);
       timer=setTimeout(()=>reload(true),2500);

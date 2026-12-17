@@ -36,7 +36,7 @@ foreach ($path in @($versionPath, $zipPath, $shaPath, $updaterPath)) {
     }
 }
 
-& python -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --version $Version --package $zipPath --git-ref $TargetCommitish
+& python -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --version $Version --package $zipPath --assets-dir $updateDir --git-ref $TargetCommitish
 if ($LASTEXITCODE -ne 0) { throw "System update notes verification failed; release stopped." }
 
 $stageDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ambulance-return-release-" + $Version)
@@ -50,6 +50,9 @@ Copy-Item -LiteralPath $zipPath -Destination $stagedZipPath -Force
 Copy-Item -LiteralPath $shaPath -Destination $stagedShaPath -Force
 Copy-Item -LiteralPath $updaterPath -Destination $stagedUpdaterPath -Force
 
+& python -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --version $Version --assets-dir $stageDir --git-ref $TargetCommitish
+if ($LASTEXITCODE -ne 0) { throw "Staged files changed; release stopped." }
+
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) {
     throw "GitHub CLI gh is not installed. Install gh and run 'gh auth login' first."
@@ -57,3 +60,4 @@ if (-not $gh) {
 
 $tag = "ambulance-return-$Version"
 gh release create $tag $stagedVersionPath $stagedZipPath $stagedShaPath $stagedUpdaterPath --repo $Repository --target $TargetCommitish --title $tag --notes "SinpoSmart - 救災救護Worker 公務電腦使用包 $Version"
+if ($LASTEXITCODE -ne 0) { throw "Release creation failed; existing assets were not replaced." }

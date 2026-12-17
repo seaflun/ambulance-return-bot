@@ -59,6 +59,29 @@ def checked_copy(src,dest):
         raise RuntimeError("Copy verification failed: "+dest.name)
 
 
+def install_checked(package, installed, backup, changed, safe_to_restart):
+    # Include a partially written destination if the copy itself fails.
+    attempted = []
+    try:
+        for relative in changed:
+            if digest(installed/relative) != digest(backup/relative):
+                raise RuntimeError("Installed file changed during rollout: " + relative)
+            attempted.append(relative)
+            checked_copy(package/relative, installed/relative)
+        if not safe_to_restart():
+            raise RuntimeError("No safe restart window")
+    except Exception as failure:
+        errors = []
+        for relative in reversed(attempted):
+            try:
+                checked_copy(backup/relative, installed/relative)
+            except Exception:
+                errors.append(relative)
+        if errors:
+            raise RuntimeError("Recovery incomplete; check backup for " + ", ".join(errors)) from failure
+        raise
+
+
 def deploy(package,previous):
     version=(package/"VERSION.txt").read_text("utf-8-sig").strip()
     if not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}",version) or version<=previous:
@@ -95,12 +118,10 @@ def deploy(package,previous):
                 time.sleep(2)
         if not idle(root) or any(digest(NAS/f)!=digest(backup/f) for f in changed):
             raise RuntimeError("Queue or installed files changed; no restart")
-        for f in changed:
-            checked_copy(package/f,NAS/f)
-        if not idle(root) or time.time()>expires-90 or marker.read_text("ascii").split()[0]!=token:
-            for f in changed:
-                checked_copy(backup/f,NAS/f)
-            raise RuntimeError("No safe restart window; restored original files")
+        def safe_to_restart():
+            return idle(root) and time.time() <= expires-90 and marker.read_text("ascii").split()[0] == token
+
+        install_checked(package, NAS, backup, changed, safe_to_restart)
         subprocess.run(["ssh","-i",str(Path.home()/".ssh/id_ed25519_ambulance_nas"),
                         "-o","IdentitiesOnly=yes","-o","BatchMode=yes","-o","ConnectTimeout=8",
                         "codex_restart@100.114.126.58","sudo -n /usr/local/bin/docker restart ambulance-app-1"],

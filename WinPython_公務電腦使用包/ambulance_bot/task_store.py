@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from .adapters import SITE_DEFINITIONS, SiteAutomationResult
@@ -766,19 +766,24 @@ class JsonTaskStore:
                         break
             return recent
 
-    def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:
+    def iter_recent(self, limit: int = 10) -> Iterator[dict[str, Any]]:
+        """Read newest first, releasing the store lock before handing each payload to a caller."""
         with self._lock:
             self.cleanup()
             paths = sorted(self.tasks_dir.glob("*.json"), key=lambda item: item.stat().st_mtime, reverse=True)
-            recent: list[dict[str, Any]] = []
-            for path in paths:
+        count = 0
+        for path in paths:
+            with self._lock:
                 payload = self._read_payload_or_quarantine(path)
-                if payload is None:
-                    continue
-                recent.append(payload)
-                if len(recent) >= limit:
+            if payload is not None:
+                yield payload
+                count += 1
+                if count >= limit:
                     break
-            return recent
+
+    def list_recent(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self.iter_recent(limit))
 
     def _prepare_record_folders_before_dispatch(
         self, task_id: str, payload: dict[str, Any], queue_state: dict[str, str], *, claim_id: str = "",
