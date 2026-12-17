@@ -231,6 +231,29 @@ exit 0
             time.sleep(0.05)
         self.assertTrue(marker.is_file(), "Fixture worker did not exit before temporary directory cleanup.")
 
+    def test_winpython_finder_prefers_installed_interpreter_to_venv_templates(self):
+        finder = Path("WinPython_公務電腦使用包/find_winpython.ps1").resolve()
+        with tempfile.TemporaryDirectory() as tmp:
+            for nested in (False, True):
+                root = Path(tmp) / ("bundle" if nested else "direct")
+                runtime = root / "python-3.12" if nested else root
+                templates = runtime / "Lib" / "venv" / "scripts" / "nt"
+                templates.mkdir(parents=True)
+                for windowed in (False, True):
+                    with self.subTest(nested=nested, windowed=windowed):
+                        name = "pythonw.exe" if windowed else "python.exe"
+                        (runtime / name).touch()
+                        (templates / name).touch()
+                        args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(finder)]
+                        if windowed:
+                            args.append("-Windowed")
+                        result = subprocess.run(
+                            args, env={**os.environ, "WINPYTHON_DIR": str(root)},
+                            capture_output=True, text=True, errors="replace", timeout=15,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(Path(result.stdout.strip()), runtime / name)
+
     def test_shared_runtime_checks_load_without_installing_and_verify_receipt(self):
         launcher = Path("WinPython_公務電腦使用包/update_package.ps1").resolve()
         self.assertTrue(launcher.read_text(encoding="utf-8-sig").startswith("# WorkerRuntimeChecks v1\n"))

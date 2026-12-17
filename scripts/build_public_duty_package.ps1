@@ -351,7 +351,14 @@ function First-PythonInTree {
         return $null
     }
 
-    Get-ChildItem -LiteralPath $Root -Filter $exeName -Recurse -ErrorAction SilentlyContinue |
+    $directPath = Join-Path $Root $exeName
+    if (Test-Path -LiteralPath $directPath -PathType Leaf) {
+        return Get-Item -LiteralPath $directPath
+    }
+
+    # Older CPython installs include launcher templates that are not standalone interpreters.
+    Get-ChildItem -LiteralPath $Root -File -Filter $exeName -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\\Lib\\venv\\scripts\\nt\\' } |
         Sort-Object FullName |
         Select-Object -First 1
 }
