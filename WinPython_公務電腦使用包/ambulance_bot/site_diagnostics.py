@@ -595,6 +595,8 @@ def _diagnostic_category(
     if "missing disinfection detail" in text or "無法開啟消毒紀錄" in analysis_detail:
         return "case_detail"
     if site_key == "vehicle_mileage" and any(message in analysis_detail for message in (
+        "PPE 里程倒退", "PPE 單趟行駛", "PPE 後一筆預計行駛", "PPE 里程未銜接",
+        "PPE 行駛距離不符", "PPE 重查前後里程不一致",
         "本案結束里程小於前一筆結束里程",
         "本案結束里程超過後一筆結束里程",
         "本案與前一筆結束里程相差不可超過 300 公里",
@@ -768,7 +770,32 @@ def _field_stage(site_key: str, detail: str) -> str:
     return "填寫資料"
 
 
+# Copy only the numeric readings emitted by the mileage planner, never the surrounding browser or login text.
+_MILEAGE_HISTORY = re.compile(
+    r"PPE (?:里程倒退|單趟行駛|後一筆預計行駛|里程未銜接|行駛距離不符，相差) [0-9]{1,12} 公里（紀錄 [0-9]{1,12}）。"
+    r"(?:(?:本案預計 )?[0-9/]{10} [0-9:]{5} (?:開始|結束) [0-9]{1,12} 公里，"
+    r"[0-9/]{10} [0-9:]{5} (?:開始|結束) [0-9]{1,12} 公里。"
+    r"|[0-9/]{10} [0-9:]{5} 登載 -?[0-9]{1,12} 公里，起訖相差 [0-9]{1,12} 公里。)"
+)
+_MILEAGE_GAP = re.compile(
+    r"前一筆 ([0-9/]{10} [0-9:]{5})、紀錄 ([0-9]{1,12})、結束里程 ([0-9]{1,12})；"
+    r"本案結束里程 ([0-9]{1,12})，相差 ([0-9]{1,12}) 公里。"
+)
+
+
 def _reason_for(category: str, status: str, detail: str) -> str:
+    if category == "mileage_sequence":
+        history = _MILEAGE_HISTORY.search(detail)
+        if history:
+            readings = history.group().replace("。", "。\n", 1).replace(" 公里，", " 公里\n")
+            too_long = readings.startswith(("PPE 單趟行駛", "PPE 後一筆預計行駛"))
+            stop = "超過 300 公里上限，已停止寫入。" if too_long else "已停止寫入。"
+            return f"{readings}\n{stop}"
+        gap = _MILEAGE_GAP.search(detail)
+        if gap:
+            at, record, previous, current, difference = gap.groups()
+            return (f"PPE 前一筆 {at} 結束 {previous} 公里（紀錄 {record}）。"
+                    f"本案 {current} 公里，相差 {difference} 公里，已停止寫入。")
     if category == "certificate_error":
         code = browser_network_error_code(detail)
         return f"網站 TLS 憑證驗證失敗（{code}）；登入頁被憑證警告阻擋。" if code else "網站 TLS 憑證驗證失敗。"

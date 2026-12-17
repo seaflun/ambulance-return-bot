@@ -52,6 +52,7 @@ test('里程核對失敗不因登入帳號前綴誤報', async t => {
   const { put, scan } = fixture(t);
   for (const [stage, reason, issue] of [['核對前後里程', '', 'verify'],
     ['', '本案里程與前後正式里程不連續', 'verify'], ['登入 PPE', '登入失敗', 'login'],
+    ['核對前後里程', 'PPE 里程倒退 890 公里（紀錄 42）。', 'verify'],
     ['核對前後里程', '連線逾時', 'timeout'], ['核對前後里程', '登入失敗', 'login']]) {
     const site = { status: 'vehicle_mileage_failed', updated_at: '2026-12-17T10:00:00',
       detail: '登入帳號：里程=任務司機', failure_stage: stage, failure_reason: reason };

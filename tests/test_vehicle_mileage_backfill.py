@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from selenium.common.exceptions import ElementClickInterceptedException, TimeoutException
 
 from ambulance_bot.models import AmbulanceReturnRequest
+from ambulance_bot.site_diagnostics import diagnostic_payload
 from ambulance_bot import selenium_local as runtime
 
 
@@ -177,6 +178,21 @@ class MileageBackfillTests(unittest.TestCase):
                 self.assertEqual(following if rows else None, plan["following"])
                 self.assertEqual(1, saves)
                 self.assertIn("本次結束里程減 50 公里", detail)
+
+    def test_no_previous_cannot_move_an_unrelated_following_start_backwards(self):
+        saved = record(3, "1000", "1100", 10000, 10020)
+        following = record(2, "1200", "1300", 10040, 10050)
+        for rows in ([following], [saved, following]):
+            with self.subTest(count=len(rows)), \
+                 patch.object(runtime, "_vehicle_mileage_history", return_value=rows), \
+                 patch.object(runtime, "_load_vehicle_mileage_month", return_value=rows), \
+                 patch.object(runtime, "_verify_vehicle_mileage_backfill", return_value="mock"), \
+                 patch.object(runtime, "_write_vehicle_mileage_backfill") as write, \
+                 patch.object(runtime, "_save_vehicle_mileage_form") as save:
+                with self.assertRaisesRegex(runtime.WebDriverException, "PPE 里程未銜接 20 公里（紀錄 2）"):
+                    runtime._add_vehicle_mileage_record(object(), self.request())
+                write.assert_not_called()
+                save.assert_not_called()
 
     def test_retry_without_previous_record_keeps_existing_start_mileage(self):
         saved = record(3, "1000", "1100", 9990, 10020)
@@ -478,6 +494,26 @@ class MileageEditTests(unittest.TestCase):
         self.assertEqual(1, saves)
         self.assertNotIn(runtime.WAITING_CONFIRMATION_MARKER, detail)
 
+    def test_edit_checks_projected_next_distance_before_either_write(self):
+        rows = self.records()
+        rows[2].update(EndMileage=10320, Mileage=300)
+        with patch.object(runtime, "_verify_vehicle_mileage_backfill", return_value="mock"), \
+             patch.object(runtime, "_write_vehicle_mileage_backfill") as write:
+            with self.assertRaisesRegex(runtime.WebDriverException, "PPE 後一筆預計行駛 310 公里（紀錄 2）") as caught:
+                self.run_edit(rows, mileage="10010")
+            write.assert_not_called()
+        diagnosis = diagnostic_payload("vehicle_mileage", "vehicle_mileage_failed", str(caught.exception))
+        self.assertEqual("mileage_sequence", diagnosis["exception_type"])
+        self.assertIn("後一筆預計行駛 310 公里", diagnosis["failure_reason"])
+        self.assertIn("已停止寫入", diagnosis["failure_reason"])
+
+    def test_edit_can_lower_mileage_when_following_trip_stays_within_limit(self):
+        rows = self.records()
+        rows[2].update(EndMileage=10310, Mileage=290)
+        saved, _, saves = self.run_edit(rows, mileage="10010")
+        self.assertEqual((10010, 10010, 300), (saved[1]["EndMileage"], saved[2]["StartMileage"], saved[2]["Mileage"]))
+        self.assertEqual(1, saves)
+
     def test_clamped_start_edit_preserves_actual_start_and_repairs_following(self):
         rows = self.records()
         rows[0]["EndTime"], rows[1]["StartTime"] = "1005", "1005"
@@ -524,12 +560,13 @@ class MileageGridScriptTests(unittest.TestCase):
     def test_historical_hint_uses_previous_mileage_and_changes_with_case_or_vehicle(self):
         source = (runtime.Path(runtime.__file__).parent.parent / "templates/new_task.html").read_text(encoding="utf-8")
         function = source[source.index("function updateLastMileageHint("):source.index("function updateReasonOptionsForSummaryType(")]
-        script = """
+        shared = (runtime.Path(runtime.__file__).parent.parent / "static/task-entry-mileages.js").read_text(encoding="utf-8")
+        script = "const window = {};\n" + shared + """
         const lastVehicleMileages = {car: '10050', other: '20000'};
         const vehicleMileageHintHistory = {car: [
           {time:'202609071200', mileage:'10050'}, {time:'202609070800', mileage:'10000'}]};
         let clock = '1000', car = 'car';
-        const hint = {textContent:''};
+        const hint = {textContent:'', classList:{toggle(){}}, closest:()=>null};
         const document = {querySelector(selector) {
           if (selector.includes('data-last-mileage')) return hint;
           return {value: selector.includes('case_date') ? '2026/09/07' : selector.includes('case_time') ? clock : car};

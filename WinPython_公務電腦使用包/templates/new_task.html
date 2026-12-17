@@ -1098,6 +1098,7 @@
       const caseStamp = String(document.querySelector('[name="case_date"]')?.value || '').replace(/\D/g, '')
         + String(document.querySelector('[name="case_time"]')?.value || '').replace(/\D/g, '');
       const history = vehicleMileageHintHistory[select.value] || [];
+      if (window.showMileageHistoryWarning(hint, history, caseStamp)) return;
       if (/^\d{12}$/.test(caseStamp) && history.some((row) => row.time > caseStamp)) {
         const previous = history.find((row) => row.time < caseStamp);
         hint.textContent = `前一件案件結束里程：${previous ? previous.mileage : '尚無紀錄，登打時查詢里程系統'}（最近同步參考，非即時官網資料）`;

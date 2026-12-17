@@ -655,6 +655,23 @@
         {% set mileage_run_site_key = mileage_site.run_site_key or 'vehicle_mileage' %}
         <article class="task-card {{ status_class(mileage_site.status) }}">
           {{ task_card_head(payload.task.task_id, mileage_run_site_key, mileage_site, '里程+加油' if task_has_active_fuel_site(payload.task, payload.site_statuses) else '里程', task_card_station_label(payload.task, payload.site_statuses, 'vehicle_mileage'), task_active, completion) }}
+          {% set mileage_result = payload.site_statuses.get('vehicle_mileage', {}) %}
+          {% if mileage_result.status == 'vehicle_mileage_failed' %}
+            {% set results = mileage_result.vehicle_results if mileage_result.vehicle_results is mapping else {} %}
+            {% for entry in vehicle_entries %}
+              {% set result = results.get(entry.vehicle) if vehicle_entries|length > 1 else mileage_result %}
+              {% if result is mapping and result.status == 'vehicle_mileage_failed' %}
+                {% set diagnostic = site_diagnostic(dict(result, key='vehicle_mileage')) %}
+                {% if diagnostic.exception_type == 'mileage_sequence' %}
+                  <div class="mileage-warning" role="alert" aria-label="PPE 里程核對">
+                    <strong>{{ entry.vehicle }} · 請核對 PPE 里程</strong>
+                    <div>{{ diagnostic.failure_reason }}</div>
+                    <div>請核對車號、時間及儀表里程，確認後只重試該車的里程。</div>
+                  </div>
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
           {{ mileage_overlap_confirmation_forms(payload.task.task_id, payload.site_statuses.get('vehicle_mileage', {}), task_active) }}
           <ul class="line-list">
             {% if vehicle_entries|length > 1 %}

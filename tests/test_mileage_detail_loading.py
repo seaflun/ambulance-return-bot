@@ -325,10 +325,26 @@ class MileageHistoryRecoveryTests(unittest.TestCase):
         october.update(StartDay="20261008", EndDay="20261008")
         return september, october
 
-    def test_invalid_plan_refreshes_case_month_before_deciding_history_is_wrong(self):
+    def test_previous_month_end_above_refreshed_trip_stops_without_writing(self):
         september, october = self.rows()
         with patch.object(runtime, "_vehicle_mileage_history", return_value=[september]), \
-             patch.object(runtime, "_load_vehicle_mileage_month", return_value=[october]), \
+             patch.object(runtime, "_load_vehicle_mileage_month", return_value=[october]) as load, \
+             patch.object(runtime, "_write_vehicle_mileage_backfill") as write, \
+             patch.object(runtime, "_save_vehicle_mileage_form") as save:
+            with self.assertRaisesRegex(runtime.WebDriverException, "PPE 里程倒退 64 公里（紀錄 2）"):
+                runtime._add_vehicle_mileage_record(object(), self.request())
+        load.assert_called_once()
+        write.assert_not_called()
+        save.assert_not_called()
+
+    def test_invalid_plan_refreshes_case_month_before_deciding_history_is_wrong(self):
+        september, october = self.rows()
+        # Missing October initially creates a 327 km gap. The refreshed, continuous trips are valid.
+        september.update(StartMileage=24780, EndMileage=24790, Mileage=10)
+        trip = dict(october, Id=3, StartTime="0700", EndTime="0800", StartMileage=24790,
+                    EndMileage=25090, Mileage=300)
+        with patch.object(runtime, "_vehicle_mileage_history", return_value=[september]), \
+             patch.object(runtime, "_load_vehicle_mileage_month", return_value=[october, trip]), \
              patch.object(runtime, "_write_vehicle_mileage_backfill") as write, \
              patch.object(runtime, "_save_vehicle_mileage_enabled", return_value=False):
             detail = runtime._add_vehicle_mileage_record(object(), self.request())

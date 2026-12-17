@@ -368,6 +368,7 @@
   const personnelActorNumbers = {{ personnel_actor_numbers | default({}) | tojson }};
   const lastVehicleMileages = {{ last_vehicle_mileages | default({}) | tojson }};
   const lastVehicleMileageTimes = {{ last_vehicle_mileage_times() | tojson }};
+  const vehicleMileageHintHistory = {{ vehicle_mileage_hint_history() | tojson }};
   const maxVehicleMileageChangeKm = 300;
   const lockedSubcategory = document.getElementById('locked-recorder-subcategory');
   const folderPreview = document.getElementById('disaster-folder-preview');
@@ -440,6 +441,9 @@
     const vehicle=card.querySelector('[name="vehicle"]');
     const hint=card.querySelector('[data-last-mileage-for="vehicle"]');
     if(!vehicle||!hint) return;
+    const caseStamp=String(form.querySelector('[name="case_date"]')?.value||'').replace(/\D/g,'')
+      +String(form.querySelector('[name="case_time"]')?.value||'').replace(/\D/g,'');
+    if(window.showMileageHistoryWarning(hint,vehicleMileageHintHistory[vehicle.value],caseStamp)) return;
     const mileage=String(lastVehicleMileages[vehicle.value]||'').trim();
     hint.textContent=/^\d+$/.test(mileage)?`上次該車輛登打的里程：${mileage}（最近同步參考，非即時官網資料）`:'';
   }
@@ -582,6 +586,11 @@
       }
     },120);
   }
+  form.querySelectorAll('[name="case_date"],[name="case_time"]').forEach(input=>{
+    const refresh=()=>list.querySelectorAll('.vehicle-card').forEach(updateLastMileageHint);
+    input.addEventListener('input',refresh);
+    input.addEventListener('change',refresh);
+  });
   form.addEventListener('input',()=>{updatePreview();updateFolderPreview();updateRequiredHints();});
   form.addEventListener('change',()=>{updatePreview();updateFolderPreview();updateCurrentPackages();updateRequiredHints();});
   function requiredControl(wrapper){
@@ -659,6 +668,8 @@
     Object.keys(lastVehicleMileageTimes).forEach(key=>delete lastVehicleMileageTimes[key]);
     Object.assign(lastVehicleMileages,data.mileages);
     Object.assign(lastVehicleMileageTimes,data.times);
+    Object.keys(vehicleMileageHintHistory).forEach(key=>delete vehicleMileageHintHistory[key]);
+    Object.assign(vehicleMileageHintHistory,data.history);
     list.querySelectorAll('.vehicle-card').forEach(updateLastMileageHint);
   });
   {% endif %}

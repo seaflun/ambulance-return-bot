@@ -51,6 +51,54 @@ print(json.dumps([issue('核對前後里程',''),issue('','本案里程與前後
   assert.deepEqual(result, ['verify', 'verify', 'login', 'timeout', 'login']);
 });
 
+test('里程倒退通知僅包含異常車號、落差和紀錄編號，保留去重及原按鈕', () => {
+  const result = JSON.parse(python(`
+stamp='2026-10-24T14:02:03'
+text='登入帳號：private。PPE 里程倒退 890 公里（紀錄 42）。2026/10/24 09:05 結束 8744 公里，2026/10/24 09:55 結束 7854 公里。@everyone'
+site=dict(status='vehicle_mileage_failed',updated_at=stamp,detail=text,exception_type='mileage_sequence')
+task={'task':{'task_id':'hidden','vehicle':'新坡91'}, 'site_statuses':{'vehicle_mileage':site}}
+event=next(task_errors(task))
+db=sqlite3.connect(':memory:')
+start=initialize(db,event['at'])
+ingest(db,[event,event],start,start)
+sent=[]
+deliver(db,lambda row: sent.append(render(row)) or '5'*18)
+assert len(sent)==1 and pending(db)==0
+site['vehicle_results']={'新坡91':dict(status='vehicle_mileage_saved',detail=text),
+                         '新坡95':dict(status='vehicle_mileage_failed',detail=text)}
+multi=next(task_errors(task))
+site['vehicle_results']={'敏感資料@everyone':dict(status='vehicle_mileage_failed',detail=text)}
+invalid=next(task_errors(task))
+print(json.dumps([event,sent[0],render(multi),render(invalid),invalid],ensure_ascii=False))
+`));
+  const [event, single, multi, invalid] = result;
+  assert.equal(event.issue, 'verify');
+  assert.match(single.embeds[0].description, /新坡91.*PPE 里程倒退 890 公里.*紀錄 42/);
+  assert.match(multi.embeds[0].description, /新坡95.*PPE 里程倒退 890 公里/);
+  assert.doesNotMatch(JSON.stringify([multi, invalid]), /新坡91/);
+  assert.match(single.embeds[0].description, /只重試/);
+  assert.equal(single.content.split('\n').length, 3);
+  assert.match(single.components[0].components[0].custom_id, /^nas1:[a-f0-9]{24}:worker:vehicle_mileage:verify:1:/);
+  assert.deepEqual(single.allowed_mentions, { parse: [] });
+  assert.doesNotMatch(JSON.stringify(result), /private|hidden|@everyone|敏感資料|09:05|8744|7854/);
+});
+
+test('距離不符、未銜接和單趟超限用固定文案，不轉傳原文或私人車牌', () => {
+  python(`
+for issue in ('行駛距離不符，相差 949', '里程未銜接 5', '單趟行駛 311', '後一筆預計行駛 310'):
+    brief=f'PPE {issue} 公里（紀錄 42）。'
+    site=dict(status='vehicle_mileage_failed',updated_at='2026-10-24T14:02:03',detail=brief+'不應轉傳')
+    task={'task':{'task_id':'sample','vehicle':'ABC-1234'},'site_statuses':{'vehicle_mileage':site}}
+    event=next(task_errors(task))
+    assert event['issue']=='verify'
+    for cards in (True, False):
+        msg=render(event,allow_embed=cards)
+        content=msg['embeds'][0]['description'] if cards else msg['content']
+        assert bool(msg.get('embeds'))==cards
+        assert brief in content and 'ABC-1234' not in content and '不應轉傳' not in content
+`);
+});
+
 test('NAS 初次忽略舊案，只送一次，斷線及重啟不遺失待送項目', () => {
   python(`
 db=sqlite3.connect(':memory:')
@@ -103,5 +151,11 @@ for obj,key,value in [(roles[0],'permissions','8'),(bot,'username','TD'),(channe
     else: raise AssertionError('should block')
     obj[key]=old
 assert len(writes)==1
+sample['mileage_warnings']=['新坡95｜PPE 里程倒退 890 公里（紀錄 42）。']
+client.publish(sample)
+assert len(writes)==2 and 'embeds' not in writes[-1] and '新坡95' in writes[-1]['content']
+roles[0]['permissions']=str(1024 | 0x4000)
+client.publish(sample)
+assert len(writes)==3 and '新坡95' in writes[-1]['embeds'][0]['description']
 `);
 });

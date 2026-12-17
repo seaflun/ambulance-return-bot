@@ -31,6 +31,50 @@ assert.deepEqual(lastVehicleMileageTimes, data.times);
                 result = subprocess.run([node, "-e", harness], text=True, encoding="utf-8", capture_output=True, timeout=10)
                 self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_entry_flags_only_the_selected_vehicles_adjacent_prior_readings(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("Node.js required for mileage hints")
+        root = Path(__file__).resolve().parents[1] / "WinPython_公務電腦使用包"
+        shared = (root / "static/task-entry-mileages.js").read_text(encoding="utf-8")
+        for name in ("new_task", "disaster_task"):
+            source = (root / f"templates/{name}.html").read_text(encoding="utf-8")
+            fn = source[source.index("function updateLastMileageHint("):]
+            fn = fn[:fn.index("\n", fn.index("\n    }" if name == "new_task" else "\n  }") + 1)]
+            harness = """
+const assert = require('node:assert/strict');
+const window = {}, panel = {hidden:true}, hint = {textContent:'', closest:()=>panel,
+  classList:{toggle:(name,active)=>{hint.warning=active;}}};
+const lastVehicleMileages = {A:'7854', B:'8790'};
+const vehicleMileageHintHistory = {A:[{time:'202610240955',mileage:'7854'},
+  {time:'202610240905',mileage:'8744'}], B:[{time:'202610241000',mileage:'8790'}]};
+let car='A', time='1604';
+const document = {querySelector(selector) {
+  if(selector.includes('data-last-mileage')) return hint;
+  return {value:selector.includes('case_date')?'2026/10/24':selector.includes('case_time')?time:car};
+}};
+const form = document, card = document;
+""" + shared + fn + """
+const update = () => updateLastMileageHint(""" + ("'vehicle_2'" if name == "new_task" else "card") + """);
+update();
+assert.match(hint.textContent,/倒退 890 公里/);
+for (const expected of ['09:05', '09:55', '8744', '7854', 'PPE']) assert.ok(hint.textContent.includes(expected));
+assert.equal(hint.warning, true);
+assert.equal(panel.hidden, false);
+time='0955'; update(); assert.doesNotMatch(hint.textContent,/倒退/);
+time='1604'; car='B'; update(); assert.doesNotMatch(hint.textContent,/倒退/);
+assert.equal(hint.warning, false);
+car='A'; vehicleMileageHintHistory.A[0].mileage='8744'; update();
+assert.doesNotMatch(hint.textContent,/倒退/);
+vehicleMileageHintHistory.A[0]={time:'202610240905',mileage:'7800'};
+update(); assert.doesNotMatch(hint.textContent,/倒退/);
+vehicleMileageHintHistory.A = []; update(); assert.doesNotMatch(hint.textContent,/倒退/);
+"""
+            with self.subTest(name=name):
+                result = subprocess.run([node, "-"], input=harness, text=True, capture_output=True,
+                                        encoding="utf-8", timeout=10)
+                self.assertEqual(0, result.returncode, result.stderr)
+
     def test_visible_polling_focus_dedup_and_failures_preserve_last_reference(self):
         node = shutil.which("node")
         if node is None:

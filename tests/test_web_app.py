@@ -13839,6 +13839,45 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertNotIn("\u6d88\u6bd2\uff1a\u672a\u63a5\u7e8c", body)
         self.assertNotIn("\u4e94\u7ad9\u6d41\u7a0b\u5df2\u505c\u6b62", body)
 
+    def test_ppe_readings_are_visible_on_the_failed_vehicle_only(self):
+        response = self.client.post("/tasks", data=self.valid_task_data())
+        task_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        warning = ("PPE 里程倒退 890 公里（紀錄 42）。"
+                   "2026/10/24 09:05 結束 8744 公里，2026/10/24 09:55 結束 7854 公里。")
+        detail = "登入帳號：里程=測試。車輛里程操作失敗：Message: " + warning + "測試備註不可出現在提示"
+        def change(status):
+            self.store.update_site_result(task_id, app_module.SiteAutomationResult(
+                "vehicle_mileage", "車輛里程", status, detail))
+            page = self.client.get(f"/tasks/{task_id}").get_data(as_text=True)
+            return page.split('aria-label="任務內容"')[1].split('aria-label="四站階段檢查"')[0]
+
+        section = change("vehicle_mileage_failed")
+        self.assertIn('aria-label="PPE 里程核對"', section)
+        for part in warning.replace("，", "。").split("。")[:-1]:
+            self.assertIn(part, section)
+        self.assertIn("已停止寫入", section)
+        self.assertIn("儀表里程", section)
+        self.assertNotIn("測試備註不可出現在提示", section)
+        self.assertNotIn('aria-label="PPE 里程核對"', change("vehicle_mileage_saved"))
+
+    def test_only_the_affected_car_has_a_mileage_notice_when_fuel_also_failed(self):
+        data = self.valid_task_data(two_vehicle="1", vehicle_2="新坡92", driver_2=self.valid_task_data()["driver"],
+                                    return_date_2="2026-06-07", return_time_2="1125", mileage_2="23456",
+                                    patient_summary_2="無", consumables_2=self.valid_task_data()["consumables"],
+                                    fuel_record="1", fuel_time="1154", fuel_quantity="20", fuel_unit_price="30")
+        response = self.client.post("/tasks", data=data)
+        task_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        detail = ("PPE 里程未銜接 16 公里（紀錄 45）。"
+                  "2026/06/07 09:05 結束 23424 公里，2026/06/07 09:55 開始 23440 公里。")
+        for vehicle, status in (("新坡91", "vehicle_mileage_saved"), ("新坡92", "vehicle_mileage_failed")):
+            self.store.update_vehicle_site_result(task_id, "vehicle_mileage", vehicle, status, detail)
+        for key in ("vehicle_mileage", "fuel_record"):
+            self.store.update_site_result(task_id, app_module.SiteAutomationResult(key, key, key + "_failed", detail))
+        page = self.client.get(f"/tasks/{task_id}").get_data(as_text=True)
+        self.assertIn("新坡92 · 請核對 PPE 里程", page)
+        self.assertNotIn("新坡91 · 請核對 PPE 里程", page)
+        self.assertEqual(1, page.count('aria-label="PPE 里程核對"'))
+
     def test_task_detail_shows_failure_stage_reason_and_next_action(self):
         create_response = self.client.post("/tasks", data=self.valid_task_data())
         task_id = create_response.headers["Location"].rstrip("/").split("/")[-1]

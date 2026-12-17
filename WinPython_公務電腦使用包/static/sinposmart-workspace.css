@@ -387,6 +387,46 @@ body.workspace-page--ems-settings {
   border-radius: 12px;
 }
 
+.workspace-page .mileage-hint.is-mileage-warning {
+  color: #71470a;
+  background: var(--waiting-bg);
+  border-color: #dfb969;
+  white-space: pre-line;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-page .mileage-warning {
+  padding: 12px 14px;
+  margin: 12px 0;
+  border: 1px solid #e7b9b3;
+  border-left: 4px solid var(--failed);
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--failed-bg);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.workspace-page .mileage-warning > div {
+  white-space: pre-line;
+}
+
+.workspace-page .mileage-warning > div:last-child {
+  margin-top: 6px;
+  border-top: 1px solid #e7b9b3;
+  padding-top: 6px;
+  text-wrap: pretty;
+}
+
+.workspace-page .mileage-warning strong {
+  color: #8c2d24;
+  display: block;
+  margin-bottom: 4px;
+}
+
 .workspace-page .task-form-notice {
   border-color: #b7d4bf;
   background: var(--complete-bg);

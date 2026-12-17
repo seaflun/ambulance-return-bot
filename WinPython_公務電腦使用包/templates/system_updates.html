@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.18.0042">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.18.0042') }}</p>
+          <h3>車輛里程異常提醒與寫入保護</h3>
+        </div>
+        <span class="update-card__versions">2026.12.18.0042</span>
+      </header>
+      <ul>
+        <li>救護與災害登打選車時，若同步紀錄顯示里程倒退，列出前後讀數和差額。</li>
+        <li>保留正常補登與案件更正。PPE 里程倒退、銜接異常、距離不符或調整後單趟超過 300 公里時停止寫入。</li>
+        <li>任務頁標示需核對的車輛，Discord 通知提供異常摘要，核對後只重試該車里程。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.17.1958">
       <header class="update-card__header">
         <div>

@@ -78,6 +78,30 @@ def day_errors(data):
         yield incident(["desktop", row["event_id"]], at, kind, issue, row.get("repeat_count"))
 
 
+# Only copy this bounded, numeric part of the diagnostic into the private-channel outbox.
+MILEAGE_WARNING = re.compile(r"PPE (?:里程倒退|單趟行駛|後一筆預計行駛|里程未銜接|行駛距離不符，相差) [0-9]{1,12} 公里（紀錄 [0-9]{1,12}）。")
+
+
+def mileage_warnings(task, site):
+    results = site.get("vehicle_results")
+    if not isinstance(results, dict) or not results:
+        entries = task.get("vehicle_entries")
+        if task.get("two_vehicle") or (isinstance(entries, list) and len(entries) > 1):
+            return []
+        results = {str(task.get("vehicle") or ""): site}
+    warnings = []
+    for vehicle, result in results.items():
+        if not isinstance(result, dict) or result.get("status") != "vehicle_mileage_failed":
+            continue
+        match = MILEAGE_WARNING.search(str(result.get("detail") or "")[:2048])
+        if not match:
+            match = MILEAGE_WARNING.search(str(result.get("failure_reason") or "")[:512])
+        if match:
+            label = vehicle if re.fullmatch(r"新坡[0-9]{1,3}", vehicle) else "請核對車號"
+            warnings.append(f"{label}｜{match.group()}")
+    return warnings[:12]
+
+
 def task_errors(data):
     key = data["task"]["task_id"]
     if not key:
@@ -98,26 +122,40 @@ def task_errors(data):
         if isinstance(detail, str):
             detail = re.sub(r"登入帳號[：:][^。\n]*(?:。|$)", "", detail[:2048])
         issue = classify(status, stage, reason, detail, site.get("exception_type"))
-        if kind == "vehicle_mileage" and ("前後正式里程不連續" in str(reason)
+        warnings = mileage_warnings(data["task"], site) if kind == "vehicle_mileage" else []
+        if kind == "vehicle_mileage" and (warnings or site.get("exception_type") == "mileage_sequence"
+                                          or "前後正式里程不連續" in str(reason)
                                           or (stage == "核對前後里程" and issue == "unknown")):
             issue = "verify"
-        yield incident(["worker", key, kind, status, at], at, kind, issue)
+        event = incident(["worker", key, kind, status, at], at, kind, issue)
+        if warnings:
+            event["mileage_warnings"] = warnings
+        yield event
     if not has_failure and data.get("overall_status") in ("failed", "worker_failed"):
         ended = (data.get("worker_queue") or {}).get("completed_at")
         at = epoch(ended or data["updated_at"])
         yield incident(["worker", key, ended or "worker_failed"], at, "worker_error", "unknown")
 
 
-def render(row, test=False):
+def render(row, test=False, *, allow_embed=True):
     area = "值班台" if row["area"] == "desktop" else "Worker"
     moment = datetime.fromtimestamp(row["at"] / 1000, TAIPEI).strftime("%Y-%m-%d %H:%M:%S")
     content = ("【測試】合成事件，無正式案件\n" if test else "") + (
         f"🔴 **SinpoSmart · {area}｜{LABELS[row['kind']]}**\n"
         f"{moment}（臺北）｜{ISSUES[row['issue']]}｜{row['count']} 次\n通報編號 {row['id'][:12]}")
     button = ("test1:" if test else "nas1:") + "{id}:{area}:{kind}:{issue}:{count}:{at}".format(**row)
-    return {"content": content, "allowed_mentions": {"parse": []}, "nonce": row["id"], "enforce_nonce": True,
+    body = {"content": content, "allowed_mentions": {"parse": []}, "nonce": row["id"], "enforce_nonce": True,
             "components": [{"type": 1, "components": [{"type": 2, "style": 1, "custom_id": button,
                                                        "label": "交給 Codex 唯讀分析（需 MSI 在線）"}]}]}
+    warnings = row.get("mileage_warnings")
+    if row["kind"] == "vehicle_mileage" and isinstance(warnings, list) and warnings:
+        description = "\n".join(warnings) + "\n請核對 PPE 車號、時間與儀表里程，確認後只重試該車里程。"
+        # The listener replaces content when a button is used. Keep the readings in a separate field.
+        if allow_embed:
+            body["embeds"] = [{"title": "車輛里程待核對", "description": description, "color": 0xB4382E}]
+        else:
+            body["content"] += "\n" + description
+    return body
 
 
 def initialize(db, start):
@@ -197,9 +235,12 @@ class Discord:
             if role.get("tags", {}).get("bot_id") != cfg["app"] or int(role["permissions"]):
                 raise ValueError("role")
 
+        # The verified channel only overrides view/send, and the bot has no extra role grants.
+        return bool(int(roles[cfg["guild"]]["permissions"]) & 0x4000)
+
     def publish(self, row, test=False):
-        self.check()
-        response = self.api(self.channel + "/messages", render(row, test))
+        allow_embed = self.check()
+        response = self.api(self.channel + "/messages", render(row, test, allow_embed=allow_embed))
         if response["author"]["id"] != self.cfg["app"] or response["channel_id"] != self.cfg["channel"]:
             raise ValueError("delivery")
         return response["id"]

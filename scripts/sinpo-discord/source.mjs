@@ -84,7 +84,9 @@ function worker(data, warn) {
     const detail = typeof site.detail === 'string' ?
       site.detail.slice(0, 2048).replace(/登入帳號[：:][^。\n]*(?:。|$)/g, '') : '';
     let issue = classify(status, site.failure_stage, site.failure_reason, detail, site.exception_type);
-    if (kind === 'vehicle_mileage' && (String(site.failure_reason).includes('前後正式里程不連續') ||
+    if (kind === 'vehicle_mileage' && (site.exception_type === 'mileage_sequence' ||
+        /PPE (里程倒退|單趟行駛|後一筆預計行駛|里程未銜接|行駛距離不符，相差) [0-9]{1,12} 公里（紀錄 [0-9]{1,12}）。/.test(detail) ||
+        String(site.failure_reason).includes('前後正式里程不連續') ||
         (site.failure_stage === '核對前後里程' && issue === 'unknown'))) issue = 'verify';
     events.push({ id: identifier('worker', taskId, kind, status, at), at, area: 'worker', kind, issue, count: 1 });
   }

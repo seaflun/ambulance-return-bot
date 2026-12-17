@@ -2741,6 +2741,13 @@ def _process_vehicle_mileage_record(
             return existing_detail
     try:
         plan = _vehicle_mileage_entry_plan(request, history, previous_request)
+    except _MileageHistoryConflict as exc:
+        # Confirm against a fresh history, including the previous month at a month boundary.
+        if cancel_check:
+            cancel_check()
+        refreshed = _vehicle_mileage_history(driver, request, artifacts_dir, cancel_check)
+        _vehicle_mileage_entry_plan(request, refreshed, previous_request)
+        raise WebDriverException("PPE 重查前後里程不一致，請人工核對後再試。") from exc
     except WebDriverException as exc:
         if not any(message in str(exc) for message in (
             "查無案件之前的結束里程", "本案結束里程小於前一筆結束里程",
@@ -2828,12 +2835,43 @@ def _process_vehicle_mileage_record(
 def _vehicle_mileage_entry_plan(
     request: AmbulanceReturnRequest, rows: list[dict], previous_request: AmbulanceReturnRequest | None,
 ) -> dict:
-    if previous_request is None:
-        return _vehicle_mileage_backfill_plan(request, rows)
+    plan = (_vehicle_mileage_edit_plan(request, rows, previous_request) if previous_request
+            else _vehicle_mileage_backfill_plan(request, rows))
+    following = plan["following"]
+    if not following:
+        return plan
+    previous, existing = plan["previous"], plan["existing"]
+    last = int(plan["end_mileage"])
+    next_start = int(following["StartMileage"])
+    if previous or existing:
+        # Normal backfills and partial retries may still have the original next start.
+        allowed = {int(plan["start_mileage"]), last}
+        if existing:
+            allowed.add(int(existing["EndMileage"]))
+            if previous_request and str(previous_request.mileage).isdigit():
+                allowed.add(int(previous_request.mileage))
+        if next_start not in allowed:
+            _raise_ppe_mileage_conflict(request.vehicle, "里程未銜接", previous or existing, "End", following, "Start")
+    # A correction can turn a valid following trip into an over-limit trip.
+    next_too_long = int(following["EndMileage"]) - last > 300
+    if next_too_long or (not previous and not existing and next_start > last):
+        proposed = {"EndDay": request.service_return_date().strftime("%Y%m%d"),
+                    "EndTime": request.return_time, "EndMileage": last}
+        reason = "後一筆預計行駛" if next_too_long else "里程未銜接"
+        _raise_ppe_mileage_conflict(request.vehicle, reason, proposed, "End", following,
+                                    "End" if next_too_long else "Start")
+    return plan
+
+
+def _vehicle_mileage_edit_plan(
+    request: AmbulanceReturnRequest, rows: list[dict], previous_request: AmbulanceReturnRequest,
+) -> dict:
     if previous_request.service_case_date().strftime("%Y/%m") != request.service_case_date().strftime("%Y/%m"):
         raise ManualUpdateRequiredError("里程開始月份變更需人工搬移原紀錄，停止自動修改。")
     try:
         previous_plan = _vehicle_mileage_backfill_plan(previous_request, rows)
+    except _MileageHistoryConflict:
+        raise
     except WebDriverException:
         # A prior attempt may have saved the case but not the following month.
         if previous_request.case_time != request.case_time or previous_request.service_case_date().date() != request.service_case_date().date():
@@ -2852,6 +2890,8 @@ def _vehicle_mileage_entry_plan(
         return current_plan
     try:
         current_plan = _vehicle_mileage_backfill_plan(request, rows)
+    except _MileageHistoryConflict:
+        raise
     except WebDriverException:
         current_plan = None
     if current_plan and current_plan["existing"] is not None:
@@ -2885,6 +2925,64 @@ def _mileage_record_datetime(row: dict, prefix: str) -> datetime:
         return datetime.strptime(day + clock, "%Y%m%d%H%M")
     except ValueError as exc:
         raise WebDriverException("里程紀錄日期時間不完整，無法判斷前後順序。") from exc
+
+
+class _MileageHistoryConflict(WebDriverException):
+    """Contradictory PPE readings must never be treated as an editable case."""
+
+
+def _raise_ppe_mileage_conflict(
+    vehicle: str, reason: str, left: dict, left_field: str, right: dict, right_field: str,
+) -> None:
+    def reading(row: dict, field: str) -> str:
+        when = _mileage_record_datetime(row, field)
+        label = "開始" if field == "Start" else "結束"
+        prefix = "本案預計 " if "Id" not in row else ""
+        return f"{prefix}{when:%Y/%m/%d %H:%M} {label} {int(row[field + 'Mileage'])} 公里"
+
+    end_note = ""
+    if right_field == "Start":
+        end = _mileage_record_datetime(right, "End")
+        end_note = f"該筆結束於 {end:%Y/%m/%d %H:%M}、紀錄 {right['Id']}、結束里程 {right['EndMileage']} 公里。"
+    distance = abs(int(left[left_field + "Mileage"]) - int(right[right_field + "Mileage"]))
+    raise _MileageHistoryConflict(
+        f"{vehicle} PPE {reason} {distance} 公里（紀錄 {right['Id']}）。"
+        f"{reading(left, left_field)}，{reading(right, right_field)}。{end_note}"
+    )
+
+
+def _check_ppe_mileage_history(vehicle: str, before: list[dict], peers: list[dict],
+                               existing: dict | None, following: dict | None) -> None:
+    # Only inspect the records used for this case. A resolved, older anomaly must not block later trips.
+    previous = before[0] if before else None
+    older_index = 1 + len(peers)
+    older = before[older_index] if older_index < len(before) else None
+
+    # Compare distinct end times first so the operator sees the two conflicting readings.
+    last = older
+    for row in (previous, existing, following):
+        if row:
+            if last and int(row["EndMileage"]) < int(last["EndMileage"]):
+                _raise_ppe_mileage_conflict(vehicle, "里程倒退", last, "End", row, "End")
+            last = row
+    for row in (previous, *peers, existing, following):
+        if row:
+            trip = int(row["EndMileage"]) - int(row["StartMileage"])
+            if trip < 0 or trip > 300:
+                _raise_ppe_mileage_conflict(vehicle, "里程倒退" if trip < 0 else "單趟行駛", row, "Start", row, "End")
+            if row.get("Mileage") is not None:
+                raw = str(row["Mileage"]).strip()
+                if not re.fullmatch(r"-?[0-9]{1,12}", raw):
+                    raise _MileageHistoryConflict("PPE 行駛距離不符，無法辨識既有紀錄，停止寫入。")
+                if int(raw) != trip:
+                    end = _mileage_record_datetime(row, "End")
+                    raise _MileageHistoryConflict(
+                        f"{vehicle} 里程回查失敗。PPE 行駛距離不符，相差 {abs(int(raw) - trip)} 公里（紀錄 {row['Id']}）。"
+                        f"{end:%Y/%m/%d %H:%M} 登載 {raw} 公里，起訖相差 {trip} 公里。"
+                    )
+    # A following row's start can legitimately change during a normal backfill.
+    if older and not peers and int(older["EndMileage"]) != int(previous["StartMileage"]):
+        _raise_ppe_mileage_conflict(vehicle, "里程未銜接", older, "End", previous, "Start")
 
 
 def _vehicle_mileage_backfill_plan(request: AmbulanceReturnRequest, rows: list[dict]) -> dict:
@@ -2946,6 +3044,7 @@ def _vehicle_mileage_backfill_plan(request: AmbulanceReturnRequest, rows: list[d
         first = str(int(end_mileage) - 50)
     if len(after) > 1 and _mileage_record_datetime(after[0], "Start") == _mileage_record_datetime(after[1], "Start"):
         raise WebDriverException("後一筆里程紀錄開始時間重複，無法唯一定位。")
+    _check_ppe_mileage_history(request.vehicle, before, previous_peers, existing, after[0] if after else None)
     last = _resolve_end_mileage(first, request.mileage)
     if not re.fullmatch(r"\d+", last) or int(last) < int(first):
         if previous is None:
