@@ -252,7 +252,7 @@ exit 0
                             capture_output=True, text=True, errors="replace", timeout=15,
                         )
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(Path(result.stdout.strip()), runtime / name)
+                        self.assertTrue((runtime / name).samefile(result.stdout.strip()), result.stdout)
 
     def test_shared_runtime_checks_load_without_installing_and_verify_receipt(self):
         launcher = Path("WinPython_公務電腦使用包/update_package.ps1").resolve()
