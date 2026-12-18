@@ -317,6 +317,41 @@ def outcome(value):
     return "待處理"
 
 
+def case_notes(item):
+    """Keep exceptions attached to the task whose stations reported them."""
+    task = item["task"]
+    statuses = item.get("site_statuses") or {}
+    fuel = task.get("fuel_record")
+    fuel_enabled = fuel.get("enabled") if isinstance(fuel, dict) else bool(fuel)
+    notes = []
+    reported = False
+    for site, title in SITES.items():
+        if site not in statuses:
+            continue
+        raw = statuses[site].get("status") or ""
+        if raw == "not_started" and ((site == "volunteer_assist" and not task.get(site))
+                                     or (site == "fuel_record" and not fuel_enabled)):
+            continue
+        state = outcome(raw)
+        if state == "略過":
+            continue
+        reported = True
+        if state != "成功":
+            notes.append(title + ("人工完成" if state == "人工" else state))
+        elif any(outcome(a.get("status", "")) in ("失敗", "暫停")
+                 for a in (item.get("site_attempts") or {}).get(site, [])):
+            notes.append(title + "已恢復")
+    if not reported:
+        notes.append("尚無登打回報")
+    folder = [v.get("status", "") for v in item.get("events", [])
+              if re.match(r"(ems|disaster)_record_folders?_", v.get("status", ""))]
+    if folder and not folder[-1].endswith("_ready"):
+        notes.append("案件資料夾" + outcome(folder[-1]))
+    elif any(outcome(value) == "失敗" for value in folder[:-1]):
+        notes.append("案件資料夾已恢復")
+    return notes
+
+
 def operations(end, data, tasks, unreadable):
     start = end - timedelta(days=1)
     tools = {"daily_vehicle": "車輛保養清點", "duty_sheet": "勤務表登打",
@@ -393,7 +428,7 @@ def operations(end, data, tasks, unreadable):
     else:
         desktop.append("未取得通報收取紀錄")
     sections = [("值班台", desktop)]
-    cases, latest = defaultdict(set), {}
+    latest = {}
     for item in tasks:
         t = item.get("task") or {}
         service = t.get("service_type")
@@ -417,44 +452,57 @@ def operations(end, data, tasks, unreadable):
         if not case:
             unreadable += 1
             continue
-        cases[service].add(case)
-        key = (service, case, t.get("task_id"))
-        if key not in latest or item.get("updated_at", "") > latest[key].get("updated_at", ""):
-            latest[key] = item
+        key = (service, str(case), str(t.get("task_id") or case))
+        if key not in latest or item.get("updated_at", "") > latest[key][1].get("updated_at", ""):
+            latest[key] = (when, item)
+
     for service, category in (("ems", "救護"), ("disaster", "救災")):
-        labels, ongoing = set(), set()
-        for (group, case, _), item in latest.items():
-            if group != service:
-                continue
-            t = item["task"]
-            if not t.get("return_time"):
-                ongoing.add(case)
-            statuses = item.get("site_statuses") or {}
-            if not statuses and t.get("return_time"):
-                pending_items[category + "尚無登打回報"] += 1
-            fuel = t.get("fuel_record")
-            fuel_enabled = fuel.get("enabled") if isinstance(fuel, dict) else bool(fuel)
-            for site, title in SITES.items():
-                if site not in statuses:
-                    continue
-                raw = statuses[site].get("status") or ""
-                if raw == "not_started" and ((site == "volunteer_assist" and not t.get(site))
-                        or (site == "fuel_record" and not fuel_enabled)):
-                    raw = "not_applicable"
-                label = category + " " + title
-                labels.add(label)
-                history = [outcome(a.get("status", "")) for a in (item.get("site_attempts") or {}).get(site, [])]
-                count(label, history + [outcome(raw)])
-            folder = [v.get("status", "") for v in item.get("events", [])
-                      if re.match(r"(ems|disaster)_record_folders?_", v.get("status", ""))]
-            if folder:
-                labels.add(category + " 案件資料夾")
-                count(category + " 案件資料夾", ["成功" if s.endswith("_ready") else outcome(s) for s in folder])
-        sections.append((f"{category} {len(cases[service])} 件｜任務 {sum(k[0] == service for k in latest)} 筆｜未返隊 {len(ongoing)} 件",
-                         [summary(k) for k in sorted(labels)] or ["無站別回報"]))
+        cases = defaultdict(list)
+        for (group, case, task_id), (when, item) in latest.items():
+            if group == service:
+                cases[case].append((when, task_id, item))
+        lines = []
+        ongoing = 0
+        for case in sorted(cases, key=lambda k: (min(row[0] for row in cases[k]), k)):
+            tasks_for_case = sorted(cases[case])
+            dispatch = tasks_for_case[0][0]
+            clock = dispatch.strftime("%H:%M" if dispatch.date() == start.date() else "翌日 %H:%M")
+            vehicles, details = [], []
+            away = False
+            for _, _, item in tasks_for_case:
+                task = item["task"]
+                entries = task.get("vehicle_entries") or [task]
+                names = []
+                for entry in entries:
+                    name = str(entry.get("vehicle") or task.get("vehicle") or "")
+                    if not re.fullmatch(r"新坡[0-9]{1,3}(?:車)?", name):
+                        name = "車號待核"
+                    names.append(name)
+                    raw = str(entry.get("return_time", task.get("return_time")) or "").strip()
+                    if not raw:
+                        away = True
+                        back = "未返隊"
+                    else:
+                        digits = raw.replace(":", "").zfill(4)
+                        if re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\d", digits):
+                            prefix = "翌日 " if digits < dispatch.strftime("%H%M") else ""
+                            back = prefix + digits[:2] + ":" + digits[2:] + " 返隊"
+                        else:
+                            back = "返隊時間待核"
+                    vehicles.append(name + " " + back)
+                notes = case_notes(item)
+                if notes:
+                    prefix = "、".join(names) + " " if len(tasks_for_case) > 1 else ""
+                    details.append(prefix + "、".join(notes))
+            ongoing += int(away)
+            status = "；".join(details) or ("尚未返隊" if away else "登打成功")
+            if away or any(word in status for word in ("失敗", "暫停", "待處理", "尚無登打回報")):
+                pending_items[f"{category} 第 {len(lines)+1:02} 案 {clock}"] += 1
+            lines.append(f"{len(lines)+1:02}｜{clock} 出勤｜" + "、".join(dict.fromkeys(vehicles)) + "｜" + status)
+        sections.append((f"{category} {len(cases)} 件｜未返隊 {ongoing} 件", lines or ["無案件"]))
     if unreadable:
-        pending_items["來源無法核對"] += unreadable
-    for title, group in (("失敗或暫停後恢復", recovered), ("待處理事項", pending_items)):
+        pending_items["案件來源無法核對"] += unreadable
+    for title, group in (("值班台失敗或暫停後恢復", recovered), ("待處理事項", pending_items)):
         sections.append((title, [f"{k} {n} 筆" for k, n in sorted(group.items())] or ["無紀錄"]))
     return sections
 

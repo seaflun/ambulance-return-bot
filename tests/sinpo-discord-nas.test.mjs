@@ -297,3 +297,25 @@ rows,keep=overtime(end,'115-12',None,b)
 assert b==keep and '沿用' in str(rows) and '超勤超出上限 2 小時' in str(rows)
 `);
 });
+
+test('消防日報依案件列出多車及返隊時間，保留個別失敗、人工、恢復，跨日排序', () => {
+  python(`
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+def task(case,tid,vehicle,clock,back,state):
+ return dict(task=dict(case_id=case,task_id=tid,vehicle=vehicle,case_time=clock,case_date='2026/12/18' if clock=='0131' else '2026/12/17',service_type='ems',return_time=back),site_statuses={'vehicle_mileage':{'status':state}})
+a=task('secret','a','新坡95','0131','0224','vehicle_mileage_saved')
+a['site_attempts']={'vehicle_mileage':[{'status':'vehicle_mileage_failed'}]}
+b=task('secret','b','新坡92','0131','0408','vehicle_mileage_failed')
+c=task('other','c','新坡92','2228','0004','completed_by_user')
+d=task('secret','d','新坡12','1000','1100','vehicle_mileage_saved')
+d['task'].update(service_type='disaster',vehicle_entries=[dict(vehicle='新坡12',return_time='1100'),dict(vehicle='新坡15',return_time='')])
+e=task('third','e','private','0131','0450','vehicle_mileage_saved')
+result=operations(end,{},[a,b,a,c,d,e],0)
+title,lines=result[1]
+assert '救護 3 件' in title and len(lines)==3 and '22:28' in lines[0] and '人工' in lines[0],lines
+both=next(line for line in lines if '02:24' in line)
+assert '新坡95' in both and '新坡92' in both and '04:08' in both and '失敗' in both and '恢復' in both,both
+assert '未返隊 1 件' in result[2][0] and '新坡15 未返隊' in result[2][1][0]
+assert 'private' not in str(result) and 'secret' not in str(result)
+`);
+});
