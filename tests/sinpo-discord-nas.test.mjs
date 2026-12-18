@@ -179,7 +179,7 @@ assert not any(x in text for x in ('private','secret','patient'))
 test('超勤跨日比對假別與時數，首次建檔、失敗、跨月均不誤報', () => {
   python(`
 end=datetime(2026,12,18,8,tzinfo=TAIPEI)
-p=dict(name='王小明',number='8',personId='hidden',top=['○']*31,lower=['']*31,gaps={'3':2},details={'3':[['公假','08-10',2,'private']]})
+p=dict(name='王小明',number='8',personId='hidden',audit=review_alerts(['休息缺2h'],18),top=['○']*31,lower=['']*31,gaps={'3':2},details={'3':[['公假','08-10',2,'private']]})
 def sample():
  return dict(queried=end.replace(hour=2).isoformat(),people=[p])
 first,base=overtime(end,'115-12',sample(),None)
@@ -187,7 +187,7 @@ assert '首次' in str(first) and '08 王小明' in str(first)
 end+=timedelta(days=1)
 stale,keep=overtime(end,'115-12',None,base)
 assert keep==base and '沿用' in str(stale) and '08 王小明' in str(stale)
-p.update(gaps={},stats={'18':[[1,1]]},details={'3':[['補休','08-10',2,'private']]})
+p.update(audit={},gaps={},stats={'18':[[1,1]]},details={'3':[['補休','08-10',2,'private']]})
 p['top'][24]='休2'
 p['top'][17]='停2'
 rows,new=overtime(end,'115-12',sample(),keep)
@@ -255,15 +255,45 @@ else: raise AssertionError('permissions')
 test('跨年只比對同月份，假表符號保留，漏查當日不解除，異常持續按日計算', () => {
   python(`
 end=datetime(2027,1,1,8,tzinfo=TAIPEI)
-p=dict(name='王小明',number='8',top=['消']*31,lower=['']*31,pending=[31])
+p=dict(name='王小明',number='8',top=['消']*31,lower=['']*31,pending=[31],audit=review_alerts(['停休用途待查'],31))
 def query():
  return dict(queried=end.replace(hour=2).isoformat(),people=[p])
 _,base=overtime(end,'115-12',query(),None)
 end+=timedelta(days=1)
 p['top'][30]='❤'
 rows,b=overtime(end,'115-12',query(),base)
-assert '消 → ❤' in str(rows) and '第 2 天' in str(rows),rows
+assert '消 → ❤' in str(rows) and '持續 2 天' in str(rows),rows
 rows,c=overtime(end,'115-12',dict(query(),queried='2027-01-01T02:00:00'),b)
 assert b==c and '沿用' in str(rows)
+`);
+});
+
+test('網頁核對優先於原始缺口，合併同類待確認，未來衝突僅預警，不外傳備註', () => {
+  python(`
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='22',top=['○']*31,lower=['']*31,gaps={'3':2},notices={'3':[{'state':'查無通報'}]})
+p['audit']=review_alerts(['29 日內勤連休不可夾月輪休','公假通報待確認','公假待補','private','21 日內勤差勤假別待查','22 日內勤差勤假別待查'],18)
+sample=dict(queried=end.replace(hour=2).isoformat(),people=[p])
+lines,base=overtime(end,'115-12',sample,None)
+text=' '.join(lines)
+assert '缺口' not in text and 'private' not in text and '查無通報' not in text,text
+assert text.count('公假通報待確認')==1 and '12/21、22' in text and '未來預警' in text and '確定異常｜無' in text,text
+p['audit']=review_alerts(['17 日輪休誤登休息'],19)
+end+=timedelta(days=1)
+sample['queried']=end.replace(hour=2).isoformat()
+lines,base=overtime(end,'115-12',sample,base)
+assert '已解除' in str(lines) and '12/17 輪休誤登休息' in str(lines)
+`);
+});
+
+test('核對失敗沿用舊異常，首次換版不把舊規則誤報列為解除，保留網頁工時上限', () => {
+  python(`
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='22',top=['○']*31,lower=['']*31,audit=review_alerts(['超勤超出上限 2 小時'],18))
+sample=dict(queried=end.replace(hour=2).isoformat(),people=[p])
+rows,b=overtime(end,'115-12',sample,{'month':'115-12','people':{'bad':{}}})
+assert '首次' in str(rows) and '超勤超出上限 2 小時' in str(rows)
+rows,keep=overtime(end,'115-12',None,b)
+assert b==keep and '沿用' in str(rows) and '超勤超出上限 2 小時' in str(rows)
 `);
 });

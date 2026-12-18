@@ -465,18 +465,123 @@ def number(value):
     return str(value) if re.fullmatch(r"-?[0-9]{1,3}(?:\.[0-9]{1,2})?", str(value)) else "?"
 
 
+def review_alerts(issues, through):
+    # auditRow can include free-form notes. Only transmit known messages and numeric fields.
+    errors = {"校正後再次異動", "路程假與登打不符", "內勤連休不可夾月輪休", "內勤連休應登8小時",
+              "連休不在連續請假區間", "遞補無效", "基準表空白", "輪休誤登休息", "統計與核准單不符", "休息總時數不符"}
+    checks = {"公假差勤待核", "通報工時不符", "公假通報待確認", "公假核准時段待確認", "基本工時待查",
+              "工時待核", "跨月待補", "小時假核准時段待核", "排休待核", "休息異動待核", "一般休息與班表待核對",
+              "無登打時段可比對", "休息時段不同", "上班日待核", "名冊待核", "缺 Excel 原排", "停休明細待核",
+              "停休用途待查", "公假待補", "遞補事由待補", "來源待核", "校正後明細待核", "內勤差勤假別待查",
+              "非紅字連休，請核對訓練指定輪休", "連休跨月資料待查", "內勤連休小時假待查", "內勤紅字日待查",
+              "分段公假接連補，建議改為連公", "休息時段待比對", "固定身分待核"}
+    alerts = {}
+    for raw in issues:
+        match = re.fullmatch(r"([0-9]{1,2}(?:、[0-9]{1,2})*) 日(.+)", raw)
+        days, message = (match[1].split("、"), match[2]) if match else ([""], raw)
+        if message == "公假待補" and "公假通報待確認" in issues:
+            continue
+        if message not in checks | errors and not re.fullmatch(
+                r"(?:服勤|超勤)超出上限 [0-9.]{1,7} 小時|(?:服勤|超勤)[多少][0-9.]{1,7}小時，試算-?[0-9.]{1,7}|(?:月)?休息缺[0-9.]{1,5}h|月輪休[0-9]{1,2}/[0-9]{1,2}", message):
+            message = "其他項目請見超勤網頁"
+        for day in days:
+            group = "確定異常" if message in errors else "待確認"
+            if day and int(day) > through:
+                group = "未來預警"
+            alerts[f"{day}/{message}"] = group + "|" + message
+    return alerts
+
+
+def web_review(root, month, digest):
+    # Isolated child process. Only execute the private copy, never code from a shared folder.
+    import logging
+    import sys
+    import quickjs
+    rules = HOME / "audit-v1" / "rules"
+    sheet = rules / "static" / "overtime_sheet.js"
+    for path in [sheet, *(rules / "ambulance_bot").glob("*.py")]:
+        if path.read_bytes() != (root.parent / path.relative_to(rules)).read_bytes():
+            raise ValueError("rules_changed")
+    sys.path.insert(0, str(rules))
+    from ambulance_bot import overtime_web as web
+    web.BOOK_ROOT = Path("/volume1/nas/公務同仁用資料夾/☆★勤務表家★☆")
+    folder = root / "overtime"
+    db = sqlite3.connect((folder / "audit.sqlite").as_uri()+"?mode=ro", uri=True, timeout=3)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("BEGIN")
+        row = db.execute("SELECT month,result FROM months WHERE month=? AND state='done'", (month,)).fetchone()
+        if not row or hashlib.sha256(row["result"].encode()).hexdigest() != digest:
+            raise ValueError("snapshot_changed")
+        result = web.safe_result(row)
+        name, files, book_dir = web.book_list(db, month)
+        if name not in files:
+            raise ValueError("book")
+        public = web._enrich_month_result(db, month, time.time(), result, folder, logging.getLogger())
+        rest = web.day_reasons(db, month, result)
+        limits = web.hour_limits(db, month)
+    finally:
+        db.close()
+    plans = web.make_plan_reader()(web.book_bytes(book_dir, name), month)
+    if not plans:
+        raise ValueError("plans")
+    query = local_time(result["queried"])
+    through = query.day if query.strftime("%m") == month[-2:] else len(result["people"][0]["top"])
+    context = quickjs.Context()
+    context.set_memory_limit(64*1024*1024)
+    context.set_time_limit(10)
+    context.eval(sheet.read_text("utf8"))
+    evaluate = context.eval("""input => {
+        const {data, plans, publicReasons, rest, limits, through} = JSON.parse(input);
+        return JSON.stringify(data.people.map((p,i) => {
+            const matches = plans.filter(([no,name]) => name === p.name && (p.personId || no === Number(p.number)));
+            const plan = matches.length === 1 ? matches[0][2] : undefined;
+            const r = auditRow({...p, publicReasons:publicReasons[i]}, data.rule, data.month.slice(-2),
+                               through, plan, limits, data.redDays, rest[i]);
+            if (!plan && p.workdays && r.state === "done") r.issues.push("休息時段待比對");
+            for (const [key,label] of [["duty","服勤"],["overtime","超勤"]]) {
+                const actual = p[key+"_hours"], limit = limits[key];
+                if (actual != null && limit != null && actual > limit)
+                    r.issues.push(label+"超出上限 "+Number((actual-limit).toFixed(2))+" 小時");
+            }
+            if (r.issues.includes("來源待核") && p.warnings.some(w => w.includes("固定身分待核")))
+                r.issues[r.issues.indexOf("來源待核")] = "固定身分待核";
+            return r.issues;
+        }));
+    }""")
+    payload = dict(data=result, plans=plans, publicReasons=public, rest=rest, limits=limits, through=through)
+    issues = json.loads(evaluate(json.dumps(payload, ensure_ascii=False)))
+    return {person_key(p): review_alerts(items, through) for p, items in zip(result["people"], issues, strict=True)}
+
+
+def person_key(p):
+    key = p.get("personId") or str(p.get("number", "")).zfill(2) + str(p.get("name", ""))
+    return hashlib.sha256(str(key).encode()).hexdigest()
+
+
+def apply_review(root, month, raw, sample):
+    import subprocess
+    runtime = HOME / "audit-v1" / "python" / "bin" / "python3"
+    args = [str(runtime), "-I", "-B", str(Path(__file__).resolve()), "audit", str(root),
+            month, hashlib.sha256(raw.encode()).hexdigest()]
+    try:
+        result = subprocess.run(args, capture_output=True, timeout=75, check=True)
+        reviewed = json.loads(result.stdout)
+        for person in sample["people"]:
+            person["audit"] = reviewed[person_key(person)]
+        return True
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def project_person(p, limit, month_days):
     # Never copy free-form comments, leave reasons, or identifiers into the report.
     name = str(p.get("name", ""))
     label = str(p.get("number", "")).zfill(2)
     if not re.fullmatch(r"[0-9]{2,3}", label) or not re.fullmatch(r"[\u3400-\u9fff·．]{2,12}", name):
         raise ValueError("roster")
-    identity = hashlib.sha256(str(p.get("personId") or label + name).encode()).hexdigest()
-    alerts, days = {}, {}
-    for warning in p.get("warnings", []):
-        category = next((w for w in ("本人補查", "固定身分", "歷史紀錄區", "小時假", "統計查詢")
-                         if w in warning), "查詢")
-        alerts[category] = category + "待核對"
+    identity = person_key(p)
+    alerts, days = p["audit"], {}
     # Keep today's scheduled leave for tomorrow, without treating today's accrual as a correction.
     for i in range(1, min(limit + 1, month_days) + 1):
         d = str(i)
@@ -509,18 +614,6 @@ def project_person(p, limit, month_days):
             days[d] = {k: values[k] for k in ("假表", "假別", "小時假", "公假", "原排休息")}
             continue
         days[d] = values
-        if rows("gaps"):
-            alerts[d + "/缺口"] = "缺口 " + number(rows("gaps")) + "h"
-        if d in map(str, p.get("pending", [])):
-            alerts[d + "/待核"] = "待核對"
-        note = str(rows("notes"))
-        if rows("notes"):
-            alerts[d + "/備註"] = note if re.fullmatch(r"原排\d+，實登\d+", note) else (
-                "缺 Excel 原排" if note.startswith("無 Excel") else "假別待核")
-        for item in rows("notices"):
-            state = item.get("state")
-            if state != "符合":
-                alerts[d + "/通報"] = state if state in ("查無通報", "路程待確認") else "通報待核"
     return identity, dict(label=label + " " + name, days=days, alerts=alerts)
 
 
@@ -530,7 +623,7 @@ def overtime(end, month, sample, base):
     start = end.replace(year=year+1911, month=m, day=1, hour=0)
     month_days = calendar.monthrange(start.year, m)[1]
     limit = min(month_days, (end.date()-start.date()).days)
-    if base and base["month"] != month:
+    if base and (base["month"] != month or base.get("format") != 2):
         base = None
     previous = base["people"] if base else {}
     queried = local_time((sample or {}).get("queried"))
@@ -544,7 +637,7 @@ def overtime(end, month, sample, base):
                 current[key] = projection
         except (ValueError, TypeError, IndexError, KeyError, AttributeError):
             current.clear()
-    changes, active, closed = [], [], []
+    changes, closed = [], []
     title = month + "｜"
     if current:
         title += queried.strftime("%m/%d %H:%M") + f" 查詢 {len(current)} 人"
@@ -560,42 +653,54 @@ def overtime(end, month, sample, base):
         row["since"] = {}
         if not old and base:
             changes.append(label + " 新建基準")
-        if old and not any(k in row["alerts"] for k in ("本人補查", "統計查詢", "查詢", "小時假", "歷史紀錄區")):
+        if old:
+            incomplete = any(message.endswith(("來源待核", "固定身分待核", "休息時段待比對"))
+                             for message in row["alerts"].values())
             for d, fields in old["days"].items():
                 if int(d) > limit:
                     continue
                 for field, before in fields.items():
                     after = row["days"][d][field]
+                    if incomplete and before and not after:
+                        row["days"][d][field] = before
+                        continue
                     if before != after:
                         changes.append(f"{m}/{d} {label} {field} {before or '無'} → {after or '無'}")
             for issue, message in old["alerts"].items():
                 if issue not in row["alerts"]:
-                    date = f"{m}/" + issue.split("/")[0] + " " if "/" in issue else ""
-                    closed.append(label + " " + date + message)
-        elif old:
-            row["days"] = old["days"].copy()
-            row["alerts"] = {**old["alerts"], **row["alerts"]}
+                    day = issue.split("/")[0]
+                    date = f"{m}/{day} " if day else ""
+                    closed.append(label + " " + date + message.split("|", 1)[1])
         for issue in row["alerts"]:
             row["since"][issue] = old["since"].get(issue, today) if old else today
     missing = previous.keys() - current.keys()
     if current and missing:
         title += f"｜{len(missing)} 人未取得，沿用上次結果"
     people = {**previous, **current}
+    groups = defaultdict(list)
     for key, row in people.items():
         grouped = defaultdict(list)
-        for issue, message in row["alerts"].items():
+        for issue, value in row["alerts"].items():
+            group, message = value.split("|", 1)
             age = (end.date()-datetime.fromisoformat(row["since"][issue]).date()).days + 1
             prefix = "沿用" if key in missing else "新增" if age == 1 and base else "持續"
-            grouped[(prefix, age, message)].append(issue.split("/")[0] if "/" in issue else "")
-        for (prefix, age, message), days in grouped.items():
+            grouped[(group, prefix, age, message)].append(issue.split("/")[0])
+        person = defaultdict(list)
+        for (group, prefix, age, message), days in grouped.items():
             dates = f"{m}/" + "、".join(days) + " " if days[0] else ""
-            active.append(f"{row['label']} {dates}{message}（{prefix}第 {age} 天）")
+            person[group, prefix, age].append(dates + message)
+        for (group, prefix, age), messages in person.items():
+            suffix = "（沿用）" if prefix == "沿用" else f"（持續 {age} 天）" if age > 1 else "（新增）" if base else ""
+            groups[group].append(row["label"] + suffix + "｜" + "、".join(messages))
     change_title = f"歷日變更 {len(changes)} 項" if current and base else "歷日變更暫無法比對"
-    lines = [title, change_title, *sorted(changes),
-             "異常與待核對" + ("" if active or not current else "｜無"), *sorted(active)]
-    if closed:
-        lines.extend(["已解除", *sorted(closed)])
-    return lines, dict(month=month, date=today, people=people) if current else base
+    lines = [title, change_title, *sorted(changes)]
+    for group in ("確定異常", "待確認", "未來預警", "已解除"):
+        items = closed if group == "已解除" else groups[group]
+        empty = "｜無" if current and not missing else "｜資料不完整"
+        if group == "已解除" and not base:
+            empty = "｜首次核對，尚無比較基準"
+        lines.extend([group + ("" if items else empty), *sorted(items)])
+    return lines, dict(format=2, month=month, date=today, people=people) if current else base
 
 
 
@@ -653,7 +758,7 @@ def build_daily(root, end, bases):
     months = [end]
     if end.day <= 5:
         months.append(end.replace(day=1)-timedelta(days=1))
-    samples = {}
+    samples, unavailable = {}, set()
     path = root / "overtime" / "audit.sqlite"
     try:
         if not path.is_file() or path.resolve() != path:
@@ -666,7 +771,10 @@ def build_daily(root, end, bases):
                 if result and result[0]:
                     sample = json.loads(result[0])
                     if isinstance(sample, dict) and sample.get("month") == month:
-                        samples[month] = sample
+                        if apply_review(root, month, result[0], sample):
+                            samples[month] = sample
+                        else:
+                            unavailable.add(month)
             version, stamp = audit.execute("SELECT version,updated FROM query_worker WHERE id=1").fetchone()
             systems.append(health("超勤 Worker", datetime.fromtimestamp(stamp, TAIPEI).isoformat(), version, now))
         finally:
@@ -677,6 +785,8 @@ def build_daily(root, end, bases):
     for dt in months:
         month = f"{dt.year-1911}-{dt.month:02d}"
         rows, base = overtime(end, month, samples.get(month), bases.get(month))
+        if month in unavailable:
+            rows[0] = rows[0].replace("未取得有效查詢", "網頁規則或勤務表無法核對")
         sections.append(("超勤 " + month, rows))
         if base:
             updated[month] = base
@@ -792,6 +902,10 @@ def cycle(db, start, client, root, cache):
 
 
 def main():
+    import sys
+    if len(sys.argv) == 5 and sys.argv[1] == "audit":
+        print(json.dumps(web_review(Path(sys.argv[2]), sys.argv[3], sys.argv[4])))
+        return
     import fcntl
     os.umask(0o077)
     args = argparse.ArgumentParser()
