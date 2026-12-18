@@ -317,7 +317,7 @@ def outcome(value):
     return "待處理"
 
 
-def case_notes(item):
+def case_notes(item, stations):
     """Keep exceptions attached to the task whose stations reported them."""
     task = item["task"]
     statuses = item.get("site_statuses") or {}
@@ -336,6 +336,7 @@ def case_notes(item):
         if state == "略過":
             continue
         reported = True
+        stations[site].add(state)
         if state != "成功":
             notes.append(title + ("人工完成" if state == "人工" else state))
         elif any(outcome(a.get("status", "")) in ("失敗", "暫停")
@@ -468,6 +469,7 @@ def operations(end, data, tasks, unreadable):
             dispatch = tasks_for_case[0][0]
             clock = dispatch.strftime("%H:%M" if dispatch.date() == start.date() else "翌日 %H:%M")
             vehicles, details = [], []
+            stations = defaultdict(set)
             away = False
             for _, _, item in tasks_for_case:
                 task = item["task"]
@@ -490,12 +492,16 @@ def operations(end, data, tasks, unreadable):
                         else:
                             back = "返隊時間待核"
                     vehicles.append(name + " " + back)
-                notes = case_notes(item)
+                notes = case_notes(item, stations)
                 if notes:
                     prefix = "、".join(names) + " " if len(tasks_for_case) > 1 else ""
                     details.append(prefix + "、".join(notes))
             ongoing += int(away)
-            status = "；".join(details) or ("尚未返隊" if away else "登打成功")
+            # One station counts once per case, only if all applicable vehicles succeeded.
+            if stations:
+                successful = sum(states == {"成功"} for states in stations.values())
+                details.insert(0, f"成功 {successful}／{len(stations)} 站")
+            status = "；".join(details)
             if away or any(word in status for word in ("失敗", "暫停", "待處理", "尚無登打回報")):
                 pending_items[f"{category} 第 {len(lines)+1:02} 案 {clock}"] += 1
             lines.append(f"{len(lines)+1:02}｜{clock} 出勤｜" + "、".join(dict.fromkeys(vehicles)) + "｜" + status)

@@ -310,10 +310,16 @@ c=task('other','c','新坡92','2228','0004','completed_by_user')
 d=task('secret','d','新坡12','1000','1100','vehicle_mileage_saved')
 d['task'].update(service_type='disaster',vehicle_entries=[dict(vehicle='新坡12',return_time='1100'),dict(vehicle='新坡15',return_time='')])
 e=task('third','e','private','0131','0450','vehicle_mileage_saved')
+for item in (a,b):
+ item['site_statuses'].update(duty_work_log={'status':'duty_work_log_saved'},fuel_record={'status':'not_started'},volunteer_assist={'status':'not_applicable'})
+e['site_statuses']['fuel_record']={'status':'fuel_record_saved'}
 result=operations(end,{},[a,b,a,c,d,e],0)
 title,lines=result[1]
 assert '救護 3 件' in title and len(lines)==3 and '22:28' in lines[0] and '人工' in lines[0],lines
 both=next(line for line in lines if '02:24' in line)
+assert '成功 1／2 站' in both and '成功 0／1 站' in lines[0],lines
+assert any('成功 2／2 站' in line for line in lines)
+assert '成功 1／1 站' in result[2][1][0]
 assert '新坡95' in both and '新坡92' in both and '04:08' in both and '失敗' in both and '恢復' in both,both
 assert '未返隊 1 件' in result[2][0] and '新坡15 未返隊' in result[2][1][0]
 assert 'private' not in str(result) and 'secret' not in str(result)
