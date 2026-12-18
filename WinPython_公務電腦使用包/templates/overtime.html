@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.18.0939') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.18.2210') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='health-20261217') }}"></script>
   <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.18.0939') }}"></script>
 </head>
@@ -29,7 +29,13 @@
   <symbol id="ot-server" viewBox="0 0 24 24"><path d="M3 4h18v6H3ZM3 14h18v6H3ZM6 7h1m-1 10h1m8-10h3m-3 10h3"/></symbol>
 </svg>
 <header><nav><a href="{{ '/task-entry' if console else '/' }}" class="brand">
-<svg viewBox="0 0 40 44"><path stroke="#50e3ff" stroke-width="2.4" fill="#0b324c" d="M20 2 37 9v12Q36 34 20 42 4 34 3 21V9Z"/><path fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
+<svg aria-hidden="true" viewBox="0 0 40 44"><path stroke="#50e3ff" stroke-width="2.4" fill="#0b324c" d="M20 2 37 9v12Q36 34 20 42 4 34 3 21V9Z"/>
+<g stroke="none" fill="#5aeaff" transform="translate(7.55 10.3) scale(.05)">
+<path d="M98 0H32C-10 0-10 63 32 63H68C78 63 78 76 68 76H2V102H68C111 102 111 38 68 38H33C23 38 23 26 33 26H98Z"/>
+<path d="M115 0H143V102H115ZM160 102V0H186L235 57V0H262V102H236L187 45V102Z"/>
+<path fill-rule="evenodd" d="M280 0H335C390 0 390 74 335 74H308V102H280ZM308 25V49H334C351 49 351 25 334 25Z"/>
+<circle cx="442" cy="51" r="41" fill="none" stroke="#5aeaff" stroke-width="27"/>
+</g><path transform="translate(5.8 12.15) scale(.71)" fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
 <div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
   <button id="workerBadge" hidden></button><time id="taipei"></time>
   <button id="logout" hidden><svg><use href="#lock"/></svg>鎖定</button></nav></header>
