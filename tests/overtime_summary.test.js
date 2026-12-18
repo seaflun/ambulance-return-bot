@@ -3,6 +3,33 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
+test("上方待勤務日確認卡沿用狀態篩選，查核結果的來源緊接日期",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const node=(tag,text)=>({tag,text,dataset:{},children:[],append(...a){this.children.push(...a);},
+    prepend(...a){this.children.unshift(...a);},replaceChildren(...a){this.children=a;},setAttribute(){}});
+  const metrics=node(),ctx={el:node,$:()=>metrics,document:{createElementNS:()=>node()},
+    audits:[{state:"done"},{state:"future"},{state:"review",later:["待核"]}],applyFilter(){},
+    noticeLink:()=>node("a"),showNotices:id=>{ctx.opened=id;},noticeStatus:()=> "符合"};
+  const section=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end,src.indexOf(start)));
+  require("node:vm").runInNewContext(section("const states=","function futureNotes")+
+    section("function matchesStatus","function overview")+
+    section("const cards={all:","const choice=")+section("function noticeLine","function showNotices"),ctx);
+  const card=metrics.children.find(b=>b.dataset.filter==="future");
+  assert.ok(card);
+  assert.deepEqual(card.children[1].children.map(n=>n.text),["待勤務日確認","01"]);
+  card.onclick();assert.equal(ctx.filter,"future");
+  for(const manual of [true,false]){
+    const ref={manual,source:"sample",hours:["06-08"]};
+    const line=ctx.noticeLine(ref,true);
+    line.prepend("3 日 ");
+    const action=line.children[1];
+    assert.equal(action.tag,manual?"button":"a");
+    assert.equal(line.children.find(n=>n.tag==="strong").text,"符合");
+    if(manual){action.onclick();assert.equal(ctx.opened,"sample");}
+    assert.equal(ctx.noticeLine(ref).children[0].text,"符合");
+  }
+});
+
 test("連續進度更新只建立一次台灣時間格式器，跨日與失敗提示維持原樣",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={}, get=id=>nodes[id]??={append(){},replaceChildren(){this.textContent="";}};

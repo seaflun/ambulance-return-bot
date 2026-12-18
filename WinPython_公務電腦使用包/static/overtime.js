@@ -812,7 +812,7 @@ function overview(){
   $("progressBar").value=done;
   $("percent").textContent=Math.floor(done/total*100)+"%";
   $("cutoff").textContent=through===end?"整月查核":through?"查核至 "+Number($("month").value)+" 月 "+through+" 日":"查核月份尚未開始";
-  const cards={all:"group",done:"ok",review:"clock",error:"error",shortage:"moon"};
+  const cards={all:"group",done:"ok",review:"clock",error:"error",shortage:"moon",future:"calendar"};
   $("metrics").replaceChildren(...Object.entries(cards).map(([key,icon])=>{
     const label=key==="shortage"?"休息不足":key==="all"?"全隊人員":states[key];
     const btn=el("button");
@@ -822,7 +822,7 @@ function overview(){
     glyph.className="ic";
     const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
     const use=document.createElementNS(svg.namespaceURI,"use");
-    use.setAttribute("href","#ot-"+icon);
+    use.setAttribute("href",icon==="calendar"?"#calendar":"#ot-"+icon);
     svg.append(use);glyph.append(svg);
     caption.append(el("small",label),el("strong",String(count).padStart(2,"0")));
     btn.append(glyph,caption);
@@ -919,24 +919,28 @@ function travelButton(r,d){
 function noticeLine(ref,compact=false){
   const line=el("div");
   line.className="noticeLine";
+  const addSource=control=>{
+    if(compact)line.prepend(control," ");
+    else line.append(control);
+  };
   line.append(el("strong",noticeStatus(ref)));
   if(ref.hours?.length)line.append("　"+ref.hours.join("、"));
   if(ref.sheet){
     const link=noticeLink(ref.sheet);
     link.textContent="通報";
-    line.append(link);
+    addSource(link);
   }else if(ref.manual){
     const open=el("button","截圖");
     open.className="plain";
     open.onclick=()=>showNotices(ref.source);
-    line.append(open);
+    addSource(open);
   }else if(ref.source){
     const link=noticeLink(ref);
     if(compact){
       link.title=link.textContent;
       link.textContent="通報";
     }
-    line.append(link);
+    addSource(link);
   }
   return line;
 }

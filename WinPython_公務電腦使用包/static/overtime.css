@@ -159,7 +159,8 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 
 .noticeLine{font-size:13px;line-height:1.55;padding:6px 0;overflow-wrap:anywhere}
 .noticeLine a,#noticeContent a{display:block;color:#0562bf;text-decoration:underline;text-underline-offset:3px}
-#preview .noticeLine a{display:inline-block;margin-left:8px;white-space:nowrap}
+#preview .noticeLine>a,#preview .noticeLine>button.plain:first-child{display:inline-block;white-space:nowrap;color:var(--cyan);text-decoration:underline;text-underline-offset:3px}
+#preview .noticeLine>button.plain:first-child{min-height:0;padding:0}
 #noticeDialog{width:min(1080px,90vw);max-height:85vh}
 #noticeCount{margin:4px 0 18px;font-size:14px}
 #noticeContent details{border:1px solid var(--edge);border-radius:12px;margin-top:10px;padding:0 16px;background:#081627}
@@ -253,7 +254,8 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamDialog:has(#restTools:not([hidden])) #teamError:empty{display:none}
 #teamDialog:has(#restTools:not([hidden])) :is(p,#teamOutput,#teamMode){margin-block:5px}
 #teamDialog:has(#restTools:not([hidden])) #teamOutput{padding:6px 10px;font-size:14px}
-.restReasonLink{border:0;color:var(--accent);background:transparent;padding:3px 5px;min-height:0;font:inherit;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+.restReasonLink{border:0;color:var(--cyan);background:transparent;padding:3px 5px;min-height:0;font:inherit;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+.restReasonLink:enabled:is(:hover,:focus-visible){color:#fff;background:#164268;text-decoration-thickness:2px}
 #restReason{width:min(430px,94%)}
 #reasonClear{margin-right:auto}
 #reasonError,#teamLive.warn{color:var(--amber)}
@@ -271,7 +273,7 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #terrain{position:absolute;left:12%;width:58%;height:100%;z-index:-1;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 20%,#000 57%,transparent)}
 .eyebrow{color:var(--cyan);font:600 11px/1.7 Consolas,monospace;letter-spacing:.21em}
 .slashes{display:inline-block;margin:0 7px 0 2px;width:19px;height:10px;transform:skew(-29deg);background:repeating-linear-gradient(90deg,var(--cyan) 0 3px,transparent 3px 6px)}
-#metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:13px;margin-bottom:20px}
+#metrics{display:grid;grid-template-columns:repeat(6,1fr);gap:13px;margin-bottom:20px}
 #metrics button{height:93px;position:relative;justify-content:flex-start;text-align:left;padding:0 clamp(15px,1.4vw,26px);gap:16px;border:1px solid #243f56;border-radius:13px;background:linear-gradient(115deg,color-mix(in srgb,var(--c) 5%,#0e1e32),#0c192a);overflow:hidden}
 #metrics button:after{content:'';position:absolute;right:-8px;bottom:0;width:72px;height:34px;transform:skew(-38deg);background:repeating-linear-gradient(90deg,transparent 0 7px,var(--c) 7px 8px);opacity:.12;mask-image:linear-gradient(to top,black,transparent)}
 #metrics button:is(:hover,[aria-pressed=true]){border-color:color-mix(in srgb,var(--c) 72%,#234);box-shadow:inset 0 0 24px color-mix(in srgb,var(--c) 8%,transparent),0 0 20px #05c3ff09;background:linear-gradient(120deg,color-mix(in srgb,var(--c) 13%,#0a1a2c),#0b1c31)}
