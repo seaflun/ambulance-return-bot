@@ -159,3 +159,111 @@ client.publish(sample)
 assert len(writes)==3 and '新坡95' in writes[-1]['embeds'][0]['description']
 `);
 });
+
+test('消防日按台北八時切分，已恢復不列失敗，敏感欄位不傳送', () => {
+  python(`
+day=datetime(2026,12,18,8,tzinfo=TAIPEI)
+def event(stamp,status):
+ return dict(record_type='action_result',item_kind='出入',occurred_at=stamp,status=status,snapshot=dict(completion_key='key'),error='private')
+events=[event('2026-12-17T08:00:00','failed'),event('2026-12-18T07:59:59','submitted'),event('2026-12-18T08:00:00','failed')]
+task=dict(task=dict(case_id='private',task_id='secret',service_type='ems',case_date='2026/12/17',case_time='2359',return_time='0030',patient_summary='patient'),
+ site_statuses={'vehicle_mileage':{'status':'vehicle_mileage_saved'}},site_attempts={'vehicle_mileage':[{'status':'vehicle_mileage_failed'},{'status':'vehicle_mileage_saved'}]})
+sections=operations(day,dict(events=events),[task,task],0)
+text=str(sections)
+assert '出入 1' in text and '救護 1 件' in text and '車輛里程' in text and '恢復' in text,text
+assert not any(x in text for x in ('private','secret','patient'))
+`);
+});
+
+
+test('超勤跨日比對假別與時數，首次建檔、失敗、跨月均不誤報', () => {
+  python(`
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='8',personId='hidden',top=['○']*31,lower=['']*31,gaps={'3':2},details={'3':[['公假','08-10',2,'private']]})
+def sample():
+ return dict(queried=end.replace(hour=2).isoformat(),people=[p])
+first,base=overtime(end,'115-12',sample(),None)
+assert '首次' in str(first) and '08 王小明' in str(first)
+end+=timedelta(days=1)
+stale,keep=overtime(end,'115-12',None,base)
+assert keep==base and '沿用' in str(stale) and '08 王小明' in str(stale)
+p.update(gaps={},stats={'18':[[1,1]]},details={'3':[['補休','08-10',2,'private']]})
+p['top'][24]='休2'
+p['top'][17]='停2'
+rows,new=overtime(end,'115-12',sample(),keep)
+msg=str(rows)
+assert '公假' in msg and '補休' in msg and '解除' in msg and '停2' in msg and '休2' not in msg and '超勤時數' not in msg,msg
+assert 'hidden' not in msg and 'private' not in msg
+assert '首次' in str(overtime(end,'115-12',sample(),dict(new,month='115-11'))[0])
+`);
+});
+
+test('消防日報跨重啟補發、續頁、避免重送，超時未確認不盲送', () => {
+  python(`
+db=sqlite3.connect(':memory:')
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+class Fake:
+ channel="/channels/1"
+ def daily_channel(self): return self
+ cfg={'channel':'1','app':'2'}
+ def check(self):return False
+ def api(self,path,body):
+  assert body['allowed_mentions']=={'parse':[]} and len(body['content'])<=2000
+  writes.append(body['nonce'])
+  if len(writes)==2:raise OSError()
+  return dict(id='3',channel_id='1',author=dict(id='2'))
+writes=[]
+def build(root,day,base):
+ return [('測試',['字'*500]*6)],{}
+f=Fake()
+daily_tick(db,f,None,end-timedelta(seconds=1),build)
+assert not writes
+try: daily_tick(db,f,None,end+timedelta(minutes=1),build)
+except OSError:pass
+assert len(writes)==2
+daily_tick(db,f,None,end+timedelta(seconds=121),build)
+assert len(writes)==3 and writes[1]==writes[2]
+daily_tick(db,f,None,end+timedelta(hours=1),build)
+assert len(writes)==3
+writes.clear()
+try:daily_tick(db,f,None,end+timedelta(days=1),build)
+except OSError:pass
+assert daily_tick(db,f,None,end+timedelta(days=1,minutes=10),build)=='delivery_unconfirmed'
+assert len(writes)==2
+`);
+});
+
+test('消防日報只能使用唯一且通過驗證的私人頻道', () => {
+  python(`
+cfg=dict(app='1'*18,owner='2'*18,channel='3'*18,guild='4'*18,token='synthetic')
+client=Discord(cfg)
+channel=dict(type=0,id='6'*18,name='消防日報',guild_id=cfg['guild'],permission_overwrites=[])
+for channels in ([],[channel,channel],[dict(channel,id=cfg['channel'])]):
+ client.api=lambda path:channels
+ try: client.daily_channel()
+ except ValueError: pass
+ else: raise AssertionError('destination')
+client.api=lambda path:[channel]
+target=client.daily_channel()
+target.api=lambda path:dict(id=cfg['app'],bot=True,username='SinpoSmart') if path.endswith('@me') else channel
+try: target.check()
+except ValueError as e: assert str(e)=='permissions'
+else: raise AssertionError('permissions')
+`);
+});
+
+test('跨年只比對同月份，假表符號保留，漏查當日不解除，異常持續按日計算', () => {
+  python(`
+end=datetime(2027,1,1,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='8',top=['消']*31,lower=['']*31,pending=[31])
+def query():
+ return dict(queried=end.replace(hour=2).isoformat(),people=[p])
+_,base=overtime(end,'115-12',query(),None)
+end+=timedelta(days=1)
+p['top'][30]='❤'
+rows,b=overtime(end,'115-12',query(),base)
+assert '消 → ❤' in str(rows) and '第 2 天' in str(rows),rows
+rows,c=overtime(end,'115-12',dict(query(),queried='2027-01-01T02:00:00'),b)
+assert b==c and '沿用' in str(rows)
+`);
+});

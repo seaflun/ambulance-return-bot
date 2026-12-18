@@ -1,5 +1,6 @@
 """Standalone, outbound-only Synology sender. Python 3.8+, standard library."""
 import argparse
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -220,6 +221,8 @@ class Discord:
         channel = self.api(self.channel)
         if channel["type"] != 0 or channel["guild_id"] != cfg["guild"] or channel["id"] != cfg["channel"]:
             raise ValueError("channel")
+        if cfg.get("daily") and channel["name"] != "消防日報":
+            raise ValueError("daily_channel")
         rules = channel["permission_overwrites"]
         actual = {(rule["id"], rule["type"], int(rule["allow"]), int(rule["deny"])) for rule in rules}
         expected = {(cfg["guild"], 0, 0, 1024), (cfg["app"], 1, 3072, 0), (cfg["owner"], 1, 3072, 0)}
@@ -237,6 +240,13 @@ class Discord:
 
         # The verified channel only overrides view/send, and the bot has no extra role grants.
         return bool(int(roles[cfg["guild"]]["permissions"]) & 0x4000)
+
+    def daily_channel(self):
+        channels = self.api("/guilds/" + self.cfg["guild"] + "/channels")
+        matches = [v["id"] for v in channels if v.get("type") == 0 and v.get("name") == "消防日報"]
+        if len(matches) != 1 or matches[0] == self.cfg["channel"] or matches[0] != self.cfg.get("daily_channel", matches[0]):
+            raise ValueError("daily_channel")
+        return Discord(dict(self.cfg, channel=matches[0], daily=True))
 
     def publish(self, row, test=False):
         allow_embed = self.check()
@@ -285,6 +295,468 @@ def scan(root, cache):
     return events, counts
 
 
+# 消防日報只使用固定標籤、統計數字與經核對的值勤人員姓名。
+def local_time(value):
+    try:
+        return datetime.fromtimestamp(epoch(value) / 1000, TAIPEI)
+    except (ValueError, TypeError, AttributeError, OverflowError, OSError):
+        return None
+
+
+def outcome(value):
+    if value == "completed_by_user":
+        return "人工"
+    if value in ("submitted", "completed", "success", "ok", "resolved") or value.endswith("_saved"):
+        return "成功"
+    if value == "paused_external":
+        return "暫停"
+    if re.search("failed|error|失敗", value, re.I):
+        return "失敗"
+    if value in ("not_applicable", "skipped", "manual"):
+        return "略過"
+    return "待處理"
+
+
+def operations(end, data, tasks, unreadable):
+    start = end - timedelta(days=1)
+    tools = {"daily_vehicle": "車輛保養清點", "duty_sheet": "勤務表登打",
+             "monthly_base": "勤務基準表", "rest_time": "休息時間", "rescue_video": "行車紀錄器"}
+    actions, notices, scans = {}, {}, []
+    pool = data.get("notice_record_pool", [])
+    def within(value):
+        when = local_time(value)
+        return when and start <= when < end
+    for i, event in enumerate(data.get("events", [])):
+        stamp = event.get("occurred_at")
+        if not within(stamp):
+            continue
+        kind = event.get("record_type")
+        snap = event.get("snapshot") or {}
+        state = outcome(event.get("status") or "")
+        if kind == "notice_collection":
+            report = snap.get("notice_collection") or {}
+            scans.append((epoch(stamp), state))
+            for ref in report.get("records", []):
+                row = pool[ref] if type(ref) is int and 0 <= ref < len(pool) else ref
+                if isinstance(row, dict) and row.get("key") and within(row.get("received_at")):
+                    key = row["key"]
+                    notices[key] = notices.get(key, False) or row.get("signing_state") == "confirmed"
+            continue
+        if kind == "tool_action_finished":
+            label = tools.get(snap.get("tool_name"), "其他工具")
+            key = (label, snap.get("target_date") or snap.get("run_id") or i)
+            vehicle = snap.get("daily_vehicle_report")
+            if isinstance(vehicle, dict) and vehicle.get("verified") is False:
+                state = "待處理"
+        elif kind == "action_result":
+            label = event.get("item_kind")
+            label = label if label in ("工作", "出入") else "其他登打"
+            key = (label, snap.get("completion_key") or snap.get("completion_key_sha256") or i)
+        elif kind in ("error", "login_failed"):
+            key = ("登入" if kind == "login_failed" else "值班錯誤", i)
+            state = "失敗"
+        else:
+            continue
+        actions.setdefault(key, []).append((epoch(stamp), state, event.get("trigger_type")))
+    totals, recovered, pending_items = defaultdict(Counter), Counter(), Counter()
+
+    def count(label, states, manual=False):
+        last = states[-1]
+        totals[label][last] += 1
+        if last in ("失敗", "待處理", "暫停"):
+            pending_items[label + " " + last] += 1
+        elif last in ("成功", "人工") and any(s in ("失敗", "暫停") for s in states[:-1]):
+            manual = manual or last == "人工"
+            recovered[label + ("（手動）" if manual else "")] += 1
+
+    for (label, _), series in actions.items():
+        series.sort(key=lambda row: row[0])
+        count(label, [item[1] for item in series], series[-1][2] == "manual")
+
+    def summary(label):
+        return label + " " + str(sum(totals[label].values())) + " 筆｜" + "、".join(
+            f"{k} {v}" for k, v in sorted(totals[label].items()))
+
+    desktop = [summary(k) for k in sorted(totals)]
+    if not data.get("events"):
+        desktop.append("值班紀錄未取得")
+    for label in ("勤務表登打", "車輛保養清點"):
+        if label not in totals:
+            desktop.append(label + "｜無完成回報")
+    if scans:
+        missing = len(notices) - sum(notices.values())
+        desktop.append(f"通報 {len(notices)} 則，簽收待確認 {missing} 則")
+        if missing:
+            pending_items["通報簽收待確認"] = missing
+        if max(scans)[1] == "失敗":
+            pending_items["通報收取失敗"] += 1
+    else:
+        desktop.append("未取得通報收取紀錄")
+    sections = [("值班台", desktop)]
+    cases, latest = defaultdict(set), {}
+    for item in tasks:
+        t = item.get("task") or {}
+        service = t.get("service_type")
+        if service not in ("ems", "disaster"):
+            continue
+        day = re.sub(r"\D", "", str(t.get("case_date", "")))
+        clock = str(t.get("case_time", "")).replace(":", "").zfill(4)
+        if len(day) == 7:
+            day = str(int(day[:3]) + 1911) + day[3:]
+        try:
+            if not t.get("case_time") or len(day) != 8 or len(clock) != 4:
+                raise ValueError("dispatch")
+            when = datetime.strptime(day + clock, "%Y%m%d%H%M").replace(tzinfo=TAIPEI)
+        except ValueError:
+            if within(item.get("created_at")):
+                unreadable += 1
+            continue
+        if not start <= when < end:
+            continue
+        case = t.get("case_id") or t.get("task_id")
+        if not case:
+            unreadable += 1
+            continue
+        cases[service].add(case)
+        key = (service, case, t.get("task_id"))
+        if key not in latest or item.get("updated_at", "") > latest[key].get("updated_at", ""):
+            latest[key] = item
+    for service, category in (("ems", "救護"), ("disaster", "救災")):
+        labels, ongoing = set(), set()
+        for (group, case, _), item in latest.items():
+            if group != service:
+                continue
+            t = item["task"]
+            if not t.get("return_time"):
+                ongoing.add(case)
+            statuses = item.get("site_statuses") or {}
+            if not statuses and t.get("return_time"):
+                pending_items[category + "尚無登打回報"] += 1
+            fuel = t.get("fuel_record")
+            fuel_enabled = fuel.get("enabled") if isinstance(fuel, dict) else bool(fuel)
+            for site, title in SITES.items():
+                if site not in statuses:
+                    continue
+                raw = statuses[site].get("status") or ""
+                if raw == "not_started" and ((site == "volunteer_assist" and not t.get(site))
+                        or (site == "fuel_record" and not fuel_enabled)):
+                    raw = "not_applicable"
+                label = category + " " + title
+                labels.add(label)
+                history = [outcome(a.get("status", "")) for a in (item.get("site_attempts") or {}).get(site, [])]
+                count(label, history + [outcome(raw)])
+            folder = [v.get("status", "") for v in item.get("events", [])
+                      if re.match(r"(ems|disaster)_record_folders?_", v.get("status", ""))]
+            if folder:
+                labels.add(category + " 案件資料夾")
+                count(category + " 案件資料夾", ["成功" if s.endswith("_ready") else outcome(s) for s in folder])
+        sections.append((f"{category} {len(cases[service])} 件｜任務 {sum(k[0] == service for k in latest)} 筆｜未返隊 {len(ongoing)} 件",
+                         [summary(k) for k in sorted(labels)] or ["無站別回報"]))
+    if unreadable:
+        pending_items["來源無法核對"] += unreadable
+    for title, group in (("失敗或暫停後恢復", recovered), ("待處理事項", pending_items)):
+        sections.append((title, [f"{k} {n} 筆" for k, n in sorted(group.items())] or ["無紀錄"]))
+    return sections
+
+
+
+
+def number(value):
+    return str(value) if re.fullmatch(r"-?[0-9]{1,3}(?:\.[0-9]{1,2})?", str(value)) else "?"
+
+
+def project_person(p, limit, month_days):
+    # Never copy free-form comments, leave reasons, or identifiers into the report.
+    name = str(p.get("name", ""))
+    label = str(p.get("number", "")).zfill(2)
+    if not re.fullmatch(r"[0-9]{2,3}", label) or not re.fullmatch(r"[\u3400-\u9fff·．]{2,12}", name):
+        raise ValueError("roster")
+    identity = hashlib.sha256(str(p.get("personId") or label + name).encode()).hexdigest()
+    alerts, days = {}, {}
+    for warning in p.get("warnings", []):
+        category = next((w for w in ("本人補查", "固定身分", "歷史紀錄區", "小時假", "統計查詢")
+                         if w in warning), "查詢")
+        alerts[category] = category + "待核對"
+    # Keep today's scheduled leave for tomorrow, without treating today's accrual as a correction.
+    for i in range(1, min(limit + 1, month_days) + 1):
+        d = str(i)
+        def rows(field):
+            return p.get(field, {}).get(d, [])
+        def code(value):
+            s = "/".join(str(value).split())
+            return s if re.fullmatch(r"[0-9.消❤○⊙□◎△◇休停公假輪補月請特喪病婚產事例連調勤訓/()\-]{0,48}", s) else "其他"
+        def slot(value):
+            return str(value) if re.fullmatch(r"[翌日0-9: –\-~]{1,18}", str(value)) else "?"
+        details = []
+        for a in rows("details"):
+            kind = str(a[0])
+            if not re.fullmatch(r"(連休\()?(輪休公假|月輪休|輪休|休息|公假|停休|補休|請休|消防節|身心調適假|小時假|病假|婚假|喪假|事假|產假|特休)\)?", kind):
+                kind = "其他假別"
+            details.append(kind + slot(a[1]) + " " + number(a[2]) + "h")
+        values = {
+            "假表": code(p["top"][i-1]) + ("+" + code(p["lower"][i-1]) if p["lower"][i-1] else ""),
+            "假別": "、".join(sorted(details)),
+            "小時假": "、".join(sorted(map(slot, rows("hourly_leave")))),
+            "公假": "、".join(sorted(map(slot, rows("public_leave")))),
+            "原排休息": number(rows("plan")) if rows("plan") != [] else "",
+            "超勤時數": "、".join(sorted(number(a[0]) + "h（支領 " + number(a[1]) + "h）" for a in rows("stats"))),
+            "核定": "、".join(sorted((a[1] if a[1] in ("補休", "超勤加班費") else "其他")
+                                  + number(a[0]) + "h " + slot(a[2]) for a in rows("approvals"))),
+            "移補": "、".join(sorted(number(a[0]) + "日→" + number(a[1]) + "日 " + number(a[2]) + "h"
+                                 for a in p.get("moves", []) if str(a[0]) == d)),
+        }
+        if i > limit:
+            days[d] = {k: values[k] for k in ("假表", "假別", "小時假", "公假", "原排休息")}
+            continue
+        days[d] = values
+        if rows("gaps"):
+            alerts[d + "/缺口"] = "缺口 " + number(rows("gaps")) + "h"
+        if d in map(str, p.get("pending", [])):
+            alerts[d + "/待核"] = "待核對"
+        note = str(rows("notes"))
+        if rows("notes"):
+            alerts[d + "/備註"] = note if re.fullmatch(r"原排\d+，實登\d+", note) else (
+                "缺 Excel 原排" if note.startswith("無 Excel") else "假別待核")
+        for item in rows("notices"):
+            state = item.get("state")
+            if state != "符合":
+                alerts[d + "/通報"] = state if state in ("查無通報", "路程待確認") else "通報待核"
+    return identity, dict(label=label + " " + name, days=days, alerts=alerts)
+
+
+def overtime(end, month, sample, base):
+    import calendar
+    year, m = map(int, month.split("-"))
+    start = end.replace(year=year+1911, month=m, day=1, hour=0)
+    month_days = calendar.monthrange(start.year, m)[1]
+    limit = min(month_days, (end.date()-start.date()).days)
+    if base and base["month"] != month:
+        base = None
+    previous = base["people"] if base else {}
+    queried = local_time((sample or {}).get("queried"))
+    current = {}
+    if queried and end.replace(hour=2) <= queried < end and sample.get("people"):
+        try:
+            for person in sample["people"]:
+                key, projection = project_person(person, limit, month_days)
+                if key in current:
+                    raise ValueError("duplicate")
+                current[key] = projection
+        except (ValueError, TypeError, IndexError, KeyError, AttributeError):
+            current.clear()
+    changes, active, closed = [], [], []
+    title = month + "｜"
+    if current:
+        title += queried.strftime("%m/%d %H:%M") + f" 查詢 {len(current)} 人"
+        if not base:
+            title += "（首次建立基準）"
+    else:
+        title += "未取得有效查詢" + ("，沿用 " + base["date"] if base else "，無基準")
+    today = end.date().isoformat()
+    for key, row in current.items():
+        old = previous.get(key)
+        label = row["label"]
+        row["date"] = today
+        row["since"] = {}
+        if not old and base:
+            changes.append(label + " 新建基準")
+        if old and not any(k in row["alerts"] for k in ("本人補查", "統計查詢", "查詢", "小時假", "歷史紀錄區")):
+            for d, fields in old["days"].items():
+                if int(d) > limit:
+                    continue
+                for field, before in fields.items():
+                    after = row["days"][d][field]
+                    if before != after:
+                        changes.append(f"{m}/{d} {label} {field} {before or '無'} → {after or '無'}")
+            for issue, message in old["alerts"].items():
+                if issue not in row["alerts"]:
+                    date = f"{m}/" + issue.split("/")[0] + " " if "/" in issue else ""
+                    closed.append(label + " " + date + message)
+        elif old:
+            row["days"] = old["days"].copy()
+            row["alerts"] = {**old["alerts"], **row["alerts"]}
+        for issue in row["alerts"]:
+            row["since"][issue] = old["since"].get(issue, today) if old else today
+    missing = previous.keys() - current.keys()
+    if current and missing:
+        title += f"｜{len(missing)} 人未取得，沿用上次結果"
+    people = {**previous, **current}
+    for key, row in people.items():
+        grouped = defaultdict(list)
+        for issue, message in row["alerts"].items():
+            age = (end.date()-datetime.fromisoformat(row["since"][issue]).date()).days + 1
+            prefix = "沿用" if key in missing else "新增" if age == 1 and base else "持續"
+            grouped[(prefix, age, message)].append(issue.split("/")[0] if "/" in issue else "")
+        for (prefix, age, message), days in grouped.items():
+            dates = f"{m}/" + "、".join(days) + " " if days[0] else ""
+            active.append(f"{row['label']} {dates}{message}（{prefix}第 {age} 天）")
+    change_title = f"歷日變更 {len(changes)} 項" if current and base else "歷日變更暫無法比對"
+    lines = [title, change_title, *sorted(changes),
+             "異常與待核對" + ("" if active or not current else "｜無"), *sorted(active)]
+    if closed:
+        lines.extend(["已解除", *sorted(closed)])
+    return lines, dict(month=month, date=today, people=people) if current else base
+
+
+
+def read_artifact(root, path):
+    if path.resolve() != path or not path.is_file() or path.stat().st_size > 64*1024*1024:
+        return {}
+    path.relative_to(root)
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)), encoding="utf-8-sig") as f:
+        value = json.load(f)
+    return value if isinstance(value, dict) else {}
+
+
+def health(label, stamp, version, now):
+    when = local_time(stamp)
+    state = "在線" if when and 0 <= (now-when).total_seconds() <= 90 else "未取得近期心跳"
+    version = version if re.fullmatch(r"[0-9.]{1,24}", str(version)) else "版本未確認"
+    return f"{label} {state}｜{version}"
+
+
+def build_daily(root, end, bases):
+    now = datetime.now(TAIPEI)
+    day = (end-timedelta(days=1)).date().isoformat()
+    try:
+        data = read_artifact(root, root / "sinposmart" / (day + ".json"))
+    except (OSError, ValueError):
+        data = {}
+    failed = [0]
+    def tasks():
+        folder = root / "tasks"
+        if folder.resolve() != folder or not folder.is_dir():
+            failed[0] += 1
+            return
+        for path in folder.glob("*.json"):
+            try:
+                item = read_artifact(root, path)
+                if isinstance(item.get("task"), dict):
+                    yield item
+                else:
+                    failed[0] += 1
+            except (OSError, ValueError):
+                failed[0] += 1
+    sections = operations(end, data, tasks(), 0)
+    if failed[0]:
+        sections[-1] = ("待處理事項", [v for v in sections[-1][1] if v != "無紀錄"]
+                        + [f"案件來源無法核對 {failed[0]} 項，件數可能不完整"])
+    systems = [now.strftime("產報時 %m/%d %H:%M｜NAS 日報程序運作中")]
+    for filename, field, label in [("sinposmart", "workstations", "值班台"), ("worker", "workers", "救護 Worker")]:
+        try:
+            devices = read_artifact(root, root / "public_pc" / (filename + "_heartbeat.json")).get(field, {})
+            records = [v.get("gui", {}) if field == "workstations" else v for v in devices.values()]
+            latest = max(records, key=lambda r: epoch(r["received_at"]), default={})
+            systems.append(health(label, latest.get("received_at"), latest.get("app_version") or latest.get("package_version"), now))
+        except (OSError, ValueError, AttributeError, TypeError, KeyError):
+            systems.append(label + " 心跳未確認")
+    months = [end]
+    if end.day <= 5:
+        months.append(end.replace(day=1)-timedelta(days=1))
+    samples = {}
+    path = root / "overtime" / "audit.sqlite"
+    try:
+        if not path.is_file() or path.resolve() != path:
+            raise OSError()
+        audit = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)
+        try:
+            for dt in months:
+                month = f"{dt.year-1911}-{dt.month:02d}"
+                result = audit.execute("SELECT result FROM months WHERE month=? AND state='done'", (month,)).fetchone()
+                if result and result[0]:
+                    sample = json.loads(result[0])
+                    if isinstance(sample, dict) and sample.get("month") == month:
+                        samples[month] = sample
+            version, stamp = audit.execute("SELECT version,updated FROM query_worker WHERE id=1").fetchone()
+            systems.append(health("超勤 Worker", datetime.fromtimestamp(stamp, TAIPEI).isoformat(), version, now))
+        finally:
+            audit.close()
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
+        systems.append("超勤 Worker 心跳未確認")
+    updated = {}
+    for dt in months:
+        month = f"{dt.year-1911}-{dt.month:02d}"
+        rows, base = overtime(end, month, samples.get(month), bases.get(month))
+        sections.append(("超勤 " + month, rows))
+        if base:
+            updated[month] = base
+    sections.append(("系統狀態", systems))
+    return sections, updated
+
+
+def pages(end, sections):
+    title = (end-timedelta(days=1)).strftime("消防日報｜%Y/%m/%d 08:00") + end.strftime(" 至 %m/%d 08:00")
+    result, text = [], ""
+    for label, lines in sections:
+        header = "【" + label + "】"
+        if len(text) + len(header) + min(len(lines[0]), 1500) > 1700:
+            result.append(text)
+            text = ""
+        text += ("\n\n" if text else "") + header
+        for line in lines:
+            for pos in range(0, len(line), 1500):
+                chunk = line[pos:pos+1500]
+                if len(text)+len(chunk) > 1700:
+                    result.append(text)
+                    text = header + "（續）"
+                text += "\n" + chunk
+    result.append(text)
+    return [(title + f" · {i}/{len(result)}", part) for i, part in enumerate(result, 1)]
+
+
+def daily_tick(db, client, root, now, build=build_daily):
+    # One durable cursor. Freeze content and destination before posting the first page.
+    db.execute("""CREATE TABLE IF NOT EXISTS daily_report (
+        id INTEGER PRIMARY KEY, due TEXT, bases TEXT, pages TEXT,
+        channel TEXT, page INTEGER DEFAULT 0, attempted INTEGER)""")
+    today = now.replace(hour=8, minute=0, second=0, microsecond=0)
+    with db:
+        db.execute("INSERT OR IGNORE INTO daily_report(id,due,bases) VALUES(1,?,'{}')", (today.isoformat(),))
+    due, bases, frozen, channel, index, attempted = db.execute(
+        "SELECT due,bases,pages,channel,page,attempted FROM daily_report WHERE id=1").fetchone()
+    end = local_time(due)
+    if now < end:
+        return "waiting"
+    if not frozen:
+        sections, updated = build(root, end, json.loads(bases))
+        frozen = json.dumps(pages(end, sections), ensure_ascii=False)
+        with db:
+            db.execute("UPDATE daily_report SET pages=?,bases=?", (frozen, json.dumps(updated)))
+    if attempted and not 0 <= now.timestamp()-attempted < 120:
+        return "delivery_unconfirmed"
+    target = client.daily_channel()
+    embed = target.check()
+    if channel and channel != target.cfg["channel"]:
+        raise ValueError("destination")
+    parts = json.loads(frozen)
+    for i in range(index, len(parts)):
+        title, content = parts[i]
+        body = dict(allowed_mentions={"parse": []}, nonce=f"fire{end:%Y%m%d}-{i}", enforce_nonce=True)
+        if embed:
+            body["embeds"] = [dict(title=title, description=content, color=0x147D83)]
+        else:
+            body["content"] = title + "\n" + content
+        with db:
+            db.execute("UPDATE daily_report SET channel=?, attempted=COALESCE(attempted,?)",
+                       (target.cfg["channel"], int(now.timestamp())))
+        try:
+            response = target.api(target.channel + "/messages", body)
+        except HTTPError as exc:
+            if 400 <= exc.code < 500 and not attempted:
+                with db:
+                    db.execute("UPDATE daily_report SET attempted=NULL")
+            raise
+        if (response["author"]["id"] != target.cfg["app"] or response["channel_id"] != target.cfg["channel"]
+                or not response.get("id")):
+            raise ValueError("delivery")
+        with db:
+            db.execute("UPDATE daily_report SET page=?,attempted=NULL", (i+1,))
+        attempted = None
+    with db:
+        db.execute("UPDATE daily_report SET due=?,pages=NULL,channel=NULL,page=0", ((end+timedelta(days=1)).isoformat(),))
+    return "sent"
+
+
 def status(**values):
     path = HOME / "status.tmp"
     path.write_text(json.dumps(dict(values, pid=os.getpid(), updated=now_ms())), encoding="utf-8")
@@ -303,7 +775,19 @@ def cycle(db, start, client, root, cache):
     except (OSError, ValueError, KeyError, TypeError):
         state = "delivery_unconfirmed"
     sent = db.execute("SELECT COUNT(*) FROM alerts WHERE message IS NOT NULL").fetchone()[0]
-    status(state=state, started=start, pending=pending(db), sent=sent, **counts)
+    now = datetime.now(TAIPEI)
+    try:
+        daily = daily_tick(db, client, root, now)
+    except HTTPError as error:
+        daily = "discord_http_" + str(error.code)
+        if error.code == 429:
+            delay = max(delay, int(float(error.headers.get("Retry-After", 0))) + 1)
+    except Exception as error:
+        # Reporting must not suspend the existing real-time alert loop.
+        daily = "daily_" + type(error).__name__
+    if daily == "waiting" and state == "watching" and now.hour < 8:
+        delay = min(delay, max(1, (now.replace(hour=8, minute=0, second=0, microsecond=0)-now).total_seconds()))
+    status(state=state, started=start, pending=pending(db), sent=sent, daily=daily, **counts)
     return delay
 
 
