@@ -205,6 +205,10 @@ def claim_readback(db,folder,now,names,version):
                 if not attachment_target(result["people"][index],request.get("day")):
                     return None
                 command["day"]=request["day"]
+        elif request["action"]=="missing":
+            if prior["state"]!="done" or set(request)!={"source","action","version","expires"}:
+                return None
+            command.update(action="missing")
         elif request["action"]=="restSheet":
             command.update(action="restSheet")
         elif request["action"]=="query":

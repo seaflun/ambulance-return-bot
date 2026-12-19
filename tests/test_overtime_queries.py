@@ -10,6 +10,30 @@ from unittest import mock
 
 
 class OvertimeConcurrencyTests(unittest.TestCase):
+    def test_missing_readback_once_bound_to_completed_snapshot(self):
+        import sqlite3
+        from ambulance_bot import overtime_queue as queue
+        with tempfile.TemporaryDirectory() as folder, contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE months(month PRIMARY KEY,job,state,lease,updated,command,result,stamp,info)")
+            db.execute("INSERT INTO months VALUES('115-12','old','done','',1,'{}','saved',1,'')")
+            marker = Path(folder)/"readback.once"
+            def claim(**changes):
+                data = dict(action="missing",source="old",version="v",expires=120)
+                data.update(changes)
+                marker.write_text(json.dumps(data),encoding="utf8")
+                return queue.claim_readback(db,Path(folder),10,["甲"],"v")
+            with mock.patch.object(queue,"safe_result",side_effect=lambda r: r and r["result"]):
+                self.assertIsNone(claim(version="other"))
+                self.assertIsNone(claim(expires=9))
+                self.assertIsNone(claim(source="other"))
+                self.assertIsNone(claim(targets=[]))
+                row = claim()
+                self.assertEqual(json.loads(row["command"]),dict(action="missing",month="115-12"))
+                self.assertEqual(row["result"],"saved")
+                self.assertFalse(marker.exists())
+                self.assertIsNone(claim())
+
     def test_overtime_simultaneous_readers_keep_results_and_expire_jobs_once(self):
         from concurrent.futures import ThreadPoolExecutor
         from flask import Flask
