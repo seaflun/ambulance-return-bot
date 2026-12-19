@@ -116,8 +116,47 @@ def record_month_progress(db, row, data, now, job, phase):
                (now,"running" if phase=="progress" else "failed",info,job))
 
 
+def inspection_info(row, command, result):
+    codes = ("match","midnight24","midnight00","sameDay00","originalMismatch","formTimeout",
+             "controls","rowMismatch","reason","unavailable","button","networkBlocked","format",
+             "pending","readonly","noEdit","noDelete","wrongDay","disabled","hours","verify",
+             "date","time","buttonText","source","noRow")
+    if (not isinstance(result,dict) or set(result)!={"inspection"}
+            or not isinstance(result["inspection"],list) or len(result["inspection"])!=len(command["days"])):
+        abort(400)
+    original = safe_result(row)
+    index = command["index"]
+    if not original or type(index)!=int or not 0<=index<len(original["people"]):
+        abort(409)
+    person = original["people"][index]
+    number = str(person["number"])
+    if not person.get("personId") or person["role"]=="分隊長" or not re.fullmatch("[1-9][0-9]{0,2}",number):
+        abort(409)
+    parts = []
+    for day,entry in zip(command["days"],result["inspection"]):
+        if (not isinstance(entry,dict) or set(entry)-{"day","code","fields"}
+                or type(entry.get("day"))!=int or entry["day"]!=day or entry.get("code") not in codes):
+            abort(400)
+        text = f"{day} 日 {entry['code']}"
+        if "fields" in entry:
+            fields = entry["fields"]
+            if (not isinstance(fields,list) or len(fields)!=6
+                    or any(type(n)!=int or not -1<=n<=31 for n in fields)):
+                abort(400)
+            text += " ["+",".join(map(str,fields))+"]"
+        parts.append(text)
+    return f"唯讀診斷 {number} 番 · "+"、".join(parts)
+
+
 def finish_month_job(db, row, data, now, job, *, response):
     result = data.get("result")
+    command = json.loads(row["command"])
+    if command["action"]=="restInspect":
+        info = inspection_info(row,command,result)
+        if db.execute("UPDATE months SET state='done',lease='',updated=?,info=? "
+                      "WHERE job=? AND state='running' AND lease=?", (now,info,job,row["lease"])).rowcount!=1:
+            abort(409)
+        return response()
     sync = result.pop("statsSync",None) if isinstance(result,dict) else None
     if not valid_result(result,row["month"]):
         if isinstance(result, dict) and "people" in result:
@@ -129,9 +168,8 @@ def finish_month_job(db, row, data, now, job, *, response):
         prior = safe_result(row)
         if prior and "redDays" in prior:
             result["redDays"] = prior["redDays"]
-    if json.loads(row["command"])["action"] == "query":
+    if command["action"] == "query":
         db.execute("UPDATE timing SET elapsed=max(0,?-started) WHERE month=?", (now,row["month"]))
-    command = json.loads(row["command"])
     expected = command.get("rule") or annual_rule(db, row["month"])
     if expected and result["rule"] != expected:
         db.execute("UPDATE months SET updated=?,state='failed',lease='',info=? WHERE job=?",

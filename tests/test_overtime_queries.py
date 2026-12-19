@@ -147,6 +147,77 @@ class OvertimeQueryTests(unittest.TestCase):
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
 
+    def test_rest_inspection_is_scoped_to_one_completed_snapshot(self):
+        from ambulance_bot.overtime_worker_dispatch import claim_worker_job
+        version = "2026.12.20.0045"
+        db = self.db
+        person = dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(), [])
+        person.update(name="甲",role="隊員",number="28",personId="a"*32,top=["休2"]*28,
+                      lower=[""]*28,reports=[""]*3,details={})
+        db.execute("INSERT INTO months VALUES('115-02','old','done','',1,'{}','',7,'')")
+        folder = Path(self.folder)/"overtime"/"maintenance"
+        folder.mkdir(parents=True,exist_ok=True)
+        marker = folder/"readback.once"
+        def claim(*, state="done", people=None, worker=version, channel="independent", **changes):
+            result = dict(month="115-02",people=people or [person],queried="test",rule={})
+            db.execute("UPDATE months SET state=?,result=?", (state,json.dumps(result)))
+            db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,'waiting',10,'')",(worker,))
+            request = dict(action="restInspect",source="old",version=worker,expires=120,number="28",days=[20,22])
+            request.update(changes)
+            marker.write_text(json.dumps(request),encoding="utf8")
+            data = dict(channel=channel,pid=42,version=worker,personDuty=True,books=True)
+            before = dict(db.execute("SELECT * FROM months").fetchone())
+            task = claim_worker_job(db,data,10,None,book_root=folder,storage=lambda:Path(self.folder),
+                                    rest_edges=None,response=dict)["task"]
+            if task is None:
+                self.assertEqual(dict(db.execute("SELECT * FROM months").fetchone()),before)
+                self.assertTrue(marker.exists())
+            return task
+        for changes in (dict(channel="query"),dict(worker="2026.12.20.0044"),dict(worker="z"),dict(state="failed"),
+                        dict(version="wrong"),dict(source="stale"),dict(expires=10),dict(number=28),
+                        dict(number="29"),dict(extra="x"),dict(people=[dict(person,personId="")]),
+                        dict(people=[dict(person,role="分隊長")]),
+                        dict(people=[person,dict(person,name="乙",personId="b"*32)])):
+            self.assertIsNone(claim(**changes),changes)
+        for days in ([],[0],[29],[1,1],[1,2,3],[True],["1"],[2.5],["20",22]):
+            self.assertIsNone(claim(days=days),days)
+        task = claim()
+        self.assertIsNotNone(task)
+        self.assertFalse(marker.exists())
+        row = db.execute("SELECT * FROM months").fetchone()
+        self.assertEqual(json.loads(row["command"]),dict(action="restInspect",month="115-02",index=0,days=[20,22]))
+        self.assertEqual(row["state"],"running")
+
+        from ambulance_bot.overtime_worker_results import finish_month_job
+        from werkzeug.exceptions import BadRequest, Conflict
+        def finish(result):
+            return finish_month_job(db,row,dict(action="done",result=result),20,row["job"],response=dict)
+        entry = dict(day=20,code="midnight24",fields=[20,20,22,20,24,2])
+        other = dict(day=22,code="match")
+        expected = [entry,other]
+        for result in (None,task["previous"],dict(inspection=expected,statsSync={}),
+                       dict(inspection=[other,entry]),dict(inspection=[entry]),dict(inspection=[entry,other,other])):
+            with self.assertRaises(BadRequest):
+                finish(result)
+        for change in (dict(day=20.0),dict(code="private"),dict(code=[]),dict(reason="private"),
+                       dict(fields=None),dict(fields=["text"]*6),dict(fields=[1]*5),dict(fields=[True]*6),
+                       dict(fields=[-2]*6),dict(fields=[32]*6)):
+            with self.assertRaises(BadRequest):
+                finish(dict(inspection=[dict(entry,**change),other]))
+        self.assertEqual(dict(db.execute("SELECT * FROM months").fetchone()),dict(row))
+        finish(dict(inspection=expected))
+        after = db.execute("SELECT * FROM months").fetchone()
+        self.assertEqual((after["state"],after["lease"],after["updated"]),("done","",20))
+        self.assertEqual((after["result"],after["stamp"]),(row["result"],7))
+        for text in ("唯讀診斷","28","20","midnight24","22","match"):
+            self.assertIn(text,after["info"])
+        self.assertNotIn("甲",after["info"])
+        self.assertIn("[20,20,22,20,24,2]",after["info"])
+        with self.assertRaises(Conflict):
+            finish(dict(inspection=expected))
+        self.assertEqual(dict(db.execute("SELECT * FROM months").fetchone()),dict(after))
+        self.assertFalse(any("rest_corrections" in sql.lower() for sql in self.statements))
+
     def test_notice_status_skips_image_and_chunks_preserve_bytes_and_lease(self):
         import sqlite3
         from werkzeug.exceptions import BadRequest, Conflict

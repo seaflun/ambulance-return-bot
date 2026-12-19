@@ -205,6 +205,22 @@ def claim_readback(db,folder,now,names,version):
                 if not attachment_target(result["people"][index],request.get("day")):
                     return None
                 command["day"]=request["day"]
+        elif request["action"]=="restInspect":
+            if (set(request)!={"action","source","version","expires","number","days"}
+                    or prior["state"]!="done" or version<"2026.12.20.0045"
+                    or not re.fullmatch(r"20[0-9]{2}[.][0-9]{2}[.][0-9]{2}[.][0-9]{4}",version)
+                    or not re.fullmatch(r"[1-9][0-9]{0,2}",request["number"])):
+                return None
+            index, = [i for i,p in enumerate(result["people"]) if str(p["number"])==request["number"]]
+            person = result["people"][index]
+            days = request["days"]
+            if (not person.get("personId") or person["role"]=="分隊長"
+                    or sum(p["name"]==person["name"] for p in result["people"])!=1
+                    or not isinstance(days,list) or not 1<=len(days)<=2
+                    or any(type(day)!=int or not 1<=day<=len(person["top"]) for day in days)
+                    or len(set(days))!=len(days)):
+                return None
+            command.update(action="restInspect",index=index,days=days)
         elif request["action"]=="missing":
             if prior["state"]!="done" or set(request)!={"source","action","version","expires"}:
                 return None
