@@ -101,7 +101,18 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamHelp{font-size:14px;color:var(--muted)}
 #teamDialog{width:min(900px,94vw);max-height:90vh;overflow:auto}
 #teamDialog .row{justify-content:space-between}
-#teamMode{width:100%;min-width:0}
+#teamMode{width:100%;min-width:0;border:0;padding:0;margin:12px 0;display:grid;gap:8px}
+#teamMode>div{display:grid;grid-template-columns:88px repeat(3,minmax(0,1fr));align-items:center;gap:8px}
+#teamMode strong{font-size:14px;color:var(--muted)}
+#teamMode button{display:flex;align-items:center;justify-content:center;gap:6px;font-size:15px;min-height:40px;padding:6px;border-radius:9px}
+#teamMode button[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#teamMode span:not(:empty){font:600 13px/20px Consolas,monospace;min-width:20px;padding-inline:4px;color:var(--muted);border-radius:12px;background:var(--bg)}
+#teamMode .hasCandidates span{background:var(--wait);color:#231809}
+#teamDialog .teamActions{position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;border-top:1px solid var(--line);z-index:1}
+#teamDialog .teamActions button{min-height:42px}
+#teamDialog :is(#teamError,#teamSending,#teamState):empty{display:none}
+#teamDialog #teamTarget{margin:6px 0;overflow-wrap:anywhere}
+#teamMode small{grid-column:3/-1;color:var(--muted);padding-left:4px}
 #teamOutput{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:36vh;overflow:auto;padding:14px;background:var(--bg);border-radius:12px}
 #teamError{color:var(--amber)}
 #teamTarget{font-weight:600;color:var(--accent)}

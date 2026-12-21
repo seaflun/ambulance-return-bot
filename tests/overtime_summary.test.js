@@ -27,6 +27,33 @@ test("班表差異校正須勾選並確認指定日期，取消不送出",()=>{
   assert.deepEqual(calls,["confirm"]);
 });
 
+test("月初預排再次顯示月份、幹部與檔名，取消確認不送出",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={bookPick:{value:"測試勤務表.xlsm"}},calls=[],prompts=[];
+  const ctx={$:id=>nodes[id]??={},reviewed:"job",restSelection:null,
+    teamTarget:()=>({mode:"initial",month:"115-12",leader:"甲"}),teamRequest:a=>calls.push(a),
+    confirm:msg=>{prompts.push(msg);return prompts.length===2;}};
+  require("node:vm").runInNewContext(src.slice(src.indexOf('$("teamConfirm").onclick='),src.indexOf("function gate(")),ctx);
+  nodes.teamConfirm.onclick();
+  assert.deepEqual(calls,[]);
+  assert.match(prompts[0],/115-12.*甲\nExcel：測試勤務表.xlsm/);
+  nodes.teamConfirm.onclick();
+  assert.deepEqual(calls,["confirm"]);
+});
+
+test("切換分類清除選擇，只讀取狀態，執行中禁止切換",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[],option={getAttribute:()=>"false",setAttribute:(k,v)=>calls.push(v)};
+  const ctx={$:id=>nodes[id]??={querySelectorAll:()=>[option]},teamBusy:false,
+    resetTeam:()=>calls.push("clear"),teamRequest:a=>calls.push(a)};
+  require("node:vm").runInNewContext(src.slice(src.indexOf('$("teamMode").onclick='),src.indexOf('$("teamClose").onclick=')),ctx);
+  const click=()=>nodes.teamMode.onclick({target:{closest:()=>option}});
+  click();
+  ctx.teamBusy=true;
+  click();
+  assert.deepEqual(calls,["true","clear","read"]);
+});
+
 test("上方待勤務日確認卡沿用狀態篩選，查核結果的來源緊接日期",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const node=(tag,text)=>({tag,text,dataset:{},children:[],append(...a){this.children.push(...a);},

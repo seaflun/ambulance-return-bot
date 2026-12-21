@@ -769,7 +769,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
                 abort(409)
-            if action == "preview":
+            if action == "counts" and mode not in ("rest","rotation","schedule"):
+                abort(400)
+            if action in ("preview","counts"):
                 if row and row["state"] in ("queued","confirmed","previewing","writing"):
                     abort(409)
                 job = secrets.token_hex(16)
@@ -781,11 +783,18 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     filename, files, folder = book_list(db,month)
                     if filename not in files or filename!=payload.get("book"):
                         abort(409)
+                    if action=="counts":
+                        # Counts are advisory. Release the SQLite writer before parsing the workbook.
+                        db.rollback()
                     raw = book_bytes(folder,filename)
                     try:
-                        items = correction_items(saved["people"],book_roster(raw,month,with_hours=True),
-                                                 mode,int(month[:3]),saved.get("rule"),open_month=current_duty_month(month,now),
-                                                 closed=month<fire_month(now))
+                        plans = book_roster(raw,month,with_hours=True)
+                        def candidates(kind):
+                            return correction_items(saved["people"],plans,kind,int(month[:3]),saved.get("rule"),
+                                                    open_month=current_duty_month(month,now),closed=month<fire_month(now))
+                        if action=="counts":
+                            return response(counts={kind:len(candidates(kind)) for kind in ("rest","schedule","rotation")})
+                        items = candidates(mode)
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
                     members = {staff_key(p):p for p in saved["people"] if p.get("personId")}

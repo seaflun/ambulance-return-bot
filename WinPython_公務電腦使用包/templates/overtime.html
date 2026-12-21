@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.18.2210') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.21.1302') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.21.1241') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.1241') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.1302') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -90,15 +90,21 @@
       <p id="bookCaption"></p><ol id="bookMembers"></ol>
     </dialog>
     <dialog id="teamDialog" aria-labelledby="teamTitle">
-      <div class="row"><h2 id="teamTitle">全隊勤務基準表</h2><button class="plain" id="teamClose">關閉</button></div>
+      <div class="row"><h2 id="teamTitle">預排與校正</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
-      <label>作業方式<select id="teamMode">
-        <option value="initial">月初預排 · Excel 輪休基準表</option>
-        <option value="rest">休息時間校正 · Excel 勤務表</option>
-        <option value="schedule">班表差異校正 · 上班與輪休</option>
-        <option value="rotation">輪休錯誤修正 · 只刪誤登休息</option>
-        <option value="public">公假轉換 · 分段公假改連公（預覽）</option>
-      </select></label>
+      <fieldset id="teamMode" aria-label="作業方式">
+        <div><strong>月初預排</strong><button type="button" value="initial" aria-pressed="true">全隊班表預排</button><small>依 Excel 輪休基準表，只補空白</small></div>
+        <div><strong title="數字為預覽候選筆數，執行前仍須勾選確認">日常校正</strong>
+          <button type="button" value="rest">休息時間<span></span></button>
+          <button type="button" value="schedule">班表差異<span></span></button>
+          <button type="button" value="rotation">輪休誤登<span></span></button>
+        </div>
+        <div><strong>唯讀預覽</strong>
+          <button type="button" value="public">公假轉換</button>
+          <button type="button" value="history">歷史差異</button>
+          <button type="button" value="pending">差勤待確認</button>
+        </div>
+      </fieldset>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
       <pre id="teamOutput" tabindex="0" hidden></pre>
@@ -122,7 +128,7 @@
       <div id="cleanupList" role="group" aria-label="勾選要處理的休息紀錄"></div>
       <p id="teamError" role="alert"></p>
       <div id="teamSending" role="status"></div>
-      <div class="row"><button id="teamPreview">預覽全隊差異</button>
+      <div class="row teamActions"><button id="teamPreview" disabled>預覽全隊差異</button>
         <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
     </dialog>
     <div class="row" id="state"><span id="status" role="status"></span><button id="cancel" hidden>取消查詢</button></div>

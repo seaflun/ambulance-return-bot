@@ -198,7 +198,7 @@ async function officers(){
     else if(!prior&&names.length===1)select.value=names[0];
   }
   if($("teamDialog").open&&prior!==$("leader").value){
-    resetTeam();teamBusy=false;teamRequest("read");
+    resetTeam();teamBusy=false;teamRequest("read");loadTeamCounts();
   }
   queryState();
   officerTimer=setTimeout(officers,15000);
@@ -226,7 +226,25 @@ async function api(path, payload) {
   return r.json();
 }
 let teamTimer, teamSeq=0, reviewed=null, teamBusy=false;
-const teamTarget=()=>({month:month(),leader:$("leader").value,mode:$("teamMode").value});
+const teamTarget=()=>({month:month(),leader:$("leader").value,mode:$("teamMode").querySelector('[aria-pressed="true"]').value});
+let countSeq=0;
+function markCount(button,count){
+  button.querySelector("span").textContent=count==null?"":String(count);
+  button.classList.toggle("hasCandidates",count>0);
+}
+async function loadTeamCounts(){
+  const seq=++countSeq, target=teamTarget(), book=$("bookPick").value;
+  const buttons=$("teamMode").querySelectorAll("button:has(span)");
+  for(const button of buttons)markCount(button,null);
+  if(!target.leader||!book||!data()||!(current.state==="done"||current.canPreviewSaved))return;
+  try{
+    const {counts}=await api("team",{...target,mode:"rest",action:"counts",book});
+    if(seq!==countSeq||!$("teamDialog").open||month()!==target.month||$("bookPick").value!==book)return;
+    for(const button of buttons)markCount(button,counts[button.value]);
+  }catch{
+    // A count is optional. Only an explicit preview can enable confirmation.
+  }
+}
 function resetTeam(){
   clearTimeout(teamTimer);teamSeq++;reviewed=null;
   clearChoices();
@@ -239,7 +257,13 @@ function resetTeam(){
 function showTeamTarget(){
   const target=teamTarget();
   $("teamTarget").textContent=target.month.replace("-"," 年 ")+" 月　"+(target.leader||"請先選擇幹部");
-  $("teamConfirm").hidden=target.mode==="public";
+  $("teamConfirm").hidden=["public","history","pending"].includes(target.mode);
+  if(["history","pending"].includes(target.mode)){
+    const history=target.mode==="history";
+    $("teamPreview").textContent=history?"查看歷史差異":"查看待確認";
+    $("teamHelp").textContent=history?"依上次查核結果比對 Excel 與 GSheet 歷史紀錄。只供檢視，不會同步或修改資料。":"列出差勤尚待核對的日期。請先確認實際假別，這裡不會送出校正。";
+    return;
+  }
   if(target.mode==="public"){
     $("teamPreview").textContent="預覽公假轉換";
     $("teamHelp").textContent="只預覽分段公假接連補且超勤差額吻合的日期。核對通報工時與同日明細，不會刪除或登打。";
@@ -259,7 +283,7 @@ function showTeamTarget(){
   $("teamHelp").textContent=manual?
     "依 Excel 和異動表校正。先核對異動表填寫日，不符的凌晨時段再查前一勤務日。補回須有足額加休。本月可先校正，月休息不足仍會提示，結月後須達應休時數。確認後逐人校正並回查。":cleanup?
     "勾選後按一次確認即執行。只刪除 ○、⊙ 當天誤登的休息（含休 0），保留輪休及停休。逐筆回查後自動更新總表，資料變動就跳過。":
-    "只補空白。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
+    "依 Excel 輪休基準表預排全隊，只補空白，保留已登打紀錄。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
 let restSelection=null;
 function clearChoices(){
@@ -427,6 +451,22 @@ function previewPublic(action){
   if(!available)$("teamError").textContent="請先完成當月全隊查詢。";
   if(!available||action!=="preview")return;
   const rows=[];
+  const mode=teamTarget().mode;
+  if(mode!=="public"){
+    for(const {p,sourceDays,leaveInfo} of audits){
+      const prefix=p.number+" 番 "+p.name+" · ";
+      if(mode==="history"){
+        for(const [day,text] of sourceDays)rows.push(prefix+day+" 日　"+text);
+        for(const w of p.warnings)if(w.startsWith("歷史紀錄區")||w.startsWith("Excel輪休基準表月份"))rows.push(prefix+w);
+      }else{
+        for(const [day,info] of leaveInfo)if(info.title==="差勤待確認")rows.push(prefix+day+" 日　"+info.text);
+      }
+    }
+    $("teamState").textContent=(mode==="history"?"歷史差異":"差勤待確認")+" · "+rows.length+" 筆";
+    $("teamOutput").textContent=rows.join("\n")||"上次查核沒有列出相關紀錄。";
+    $("teamOutput").hidden=false;
+    return;
+  }
   for(const {p,suggestDays} of audits){
     for(const day of suggestDays){
       const hours=p.office.approvedHours?.[day];
@@ -449,6 +489,10 @@ async function teamRequest(action){
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
   clearTimeout(teamTimer);
   const selected=selectedIds();
+  if(action==="confirm"){
+    ++countSeq;
+    for(const button of $("teamMode").querySelectorAll("button:has(span)"))markCount(button,null);
+  }
   const selectable=["rotation","rest","schedule"].includes(target.mode);
   if(action==="confirm"&&selectable&&!selected.length)return;
   clearChoices();
@@ -457,7 +501,7 @@ async function teamRequest(action){
   $("teamError").textContent="";
   $("teamSending").textContent=action==="confirm"?"正在送出"+(selectable?" "+selected.length+" 筆":"")+"，請稍候…":"";
   showTeamTarget();
-  if(target.mode==="public"){
+  if(["public","history","pending"].includes(target.mode)){
     teamBusy=false;
     previewPublic(action);
     return;
@@ -485,9 +529,10 @@ async function teamRequest(action){
     const same=r.month===target.month&&r.leader===target.leader&&r.mode===target.mode;
     showTeamLive(r);
     $("teamSending").textContent="";
-    $("teamState").textContent=r.state==="empty"?"尚未預覽":teamLabel(r)+" · "+r.leader;
-    $("teamOutput").hidden=!r.info;
-    $("teamOutput").textContent=r.info||"";
+    $("teamState").textContent=(!same&&!busy)||r.state==="empty"?"尚未預覽":teamLabel(r)+" · "+r.leader;
+    $("teamOutput").hidden=!r.info||(!same&&!busy);
+    $("teamOutput").textContent=same||busy?r.info||"":"";
+    if(same&&selectable&&r.can_confirm)markCount($("teamMode").querySelector('[aria-pressed="true"]'),Object.keys(r.choices||{}).length);
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
     $("teamConfirm").disabled=!reviewed||selectable;
     if(reviewed&&target.mode==="rest"){
@@ -512,13 +557,23 @@ async function teamRequest(action){
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
 }
-$("teamOpen").onclick=()=>{$("teamDialog").showModal();teamRequest("read");};
-$("teamMode").onchange=()=>teamRequest("read");
+$("teamOpen").onclick=()=>{$("teamDialog").showModal();teamRequest("read");loadTeamCounts();};
+$("teamMode").onclick=event=>{
+  const button=event.target.closest("button");
+  if(!button||teamBusy||$("teamMode").disabled||button.getAttribute("aria-pressed")==="true")return;
+  for(const option of $("teamMode").querySelectorAll("button"))option.setAttribute("aria-pressed",String(option===button));
+  resetTeam();
+  teamRequest("read");
+};
 $("teamClose").onclick=()=>$("teamDialog").close();
-$("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
+$("teamDialog").onclose=()=>{countSeq++;resetTeam();teamBusy=false;};
 $("teamPreview").onclick=()=>teamRequest("preview");
 $("teamConfirm").onclick=()=>{
   if(!reviewed)return;
+  if(teamTarget().mode==="initial"){
+    const {month,leader}=teamTarget(), book=$("bookPick").value;
+    if(!book||!leader||!confirm(month+" 月初預排 · "+leader+"\nExcel："+book+"\n\n將依預覽逐人補登空白欄位，確定執行？"))return;
+  }
   if(teamTarget().mode==="schedule"){
     const changes=Array.from($("cleanupList").querySelectorAll("input:checked"),box=>box.parentElement.textContent);
     if(!changes.length||!confirm(teamTarget().month+" 班表差異校正 · "+changes.length+" 筆\n\n"+

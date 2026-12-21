@@ -4282,7 +4282,12 @@ process.stdout.write(JSON.stringify(states));
                 read=self.client.post("/admin/overtime/month",headers=browser,json=dict(action="read",month="115-12"))
                 self.assertEqual(read.json["state"],"cancelled")
                 self.assertTrue(read.json["canPreviewSaved"])
+            counts=team("counts").json["counts"]
+            self.assertEqual(counts["schedule" if schedule else "rest"],2)
+            self.assertEqual(team("read").json["state"],"empty")
             job=team("preview").json["job"]
+            self.assertEqual(team("counts").json["counts"],counts)
+            self.assertEqual(team("read").json["job"],job)
             renewed=self.client.post("/admin/overtime/access",headers=browser,json=dict(action="renew"))
             self.assertEqual(renewed.status_code,200)
             preview=team("read").json
