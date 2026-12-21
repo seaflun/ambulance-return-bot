@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.18.2210') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.21.0858') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.0959') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.21.1241') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.1241') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -93,7 +93,7 @@
       <div class="row"><h2 id="teamTitle">全隊勤務基準表</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
       <label>作業方式<select id="teamMode">
-        <option value="initial">月初預排 · Google 輪休基準表</option>
+        <option value="initial">月初預排 · Excel 輪休基準表</option>
         <option value="rest">休息時間校正 · Excel 勤務表</option>
         <option value="schedule">班表差異校正 · 上班與輪休</option>
         <option value="rotation">輪休錯誤修正 · 只刪誤登休息</option>

@@ -4268,7 +4268,7 @@ process.stdout.write(JSON.stringify(states));
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                 db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
             if schedule:
-                p.update(warnings=["歷史紀錄區與勤務系統整日假別不同：1、2 日（班表：上班、上班）"],
+                p.update(warnings=["Excel輪休基準表與勤務系統整日假別不同：1、2 日（班表：上班、上班）"],
                          top=["○","○"]+["休2"]*29,details={str(i):[["輪休","08–20","8",""]] for i in [1,2]})
                 with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                     db.execute("UPDATE months SET result=? WHERE month='115-12'",(json.dumps(saved),))

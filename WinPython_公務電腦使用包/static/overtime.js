@@ -249,7 +249,7 @@ function showTeamTarget(){
     $("teamPreview").textContent="預覽班表差異";
     $("teamConfirm").classList.toggle("destructive",true);
     $("teamConfirm").textContent="確認校正 0 筆";
-    $("teamHelp").textContent="依歷史班表校正勤務系統。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
+    $("teamHelp").textContent="以 Excel 輪休基準表校正勤務系統，GSheet 歷史僅供比對。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
     return;
   }
   const cleanup=target.mode==="rotation", manual=target.mode==="rest";
@@ -1624,11 +1624,11 @@ function showCorrections(cell,records){
   cell.append(list);
 }
 
-function showLeaveError(cell,text){
+function showLeaveError(cell,text,source=false){
   if(!text)return;
   if(cell.textContent==="—")cell.replaceChildren();
-  const flag=el("strong","整日假別登打錯誤");
-  flag.className="badge error";
+  const flag=el("strong",source?"班表來源差異":"整日假別登打錯誤");
+  flag.className=source?"badge review":"badge error";
   cell.prepend(flag,el("div",text));
 }
 
@@ -1747,6 +1747,14 @@ function render(){
     }
     if(["manual","confirmed"].includes(p.travel?.[d]))row.cells[5].append(travelButton(audit,d));
     if(p.corrections?.[d]?.length)showCorrections(row.cells[5],p.corrections[d]);
+    const info=audit.leaveInfo.get(d);
+    if(info){
+      const flag=el("strong",info.title);
+      flag.className=info.title==="臨時請假"?"badge future":"badge review";
+      if(row.cells[5].textContent==="—")row.cells[5].replaceChildren();
+      row.cells[5].prepend(flag,el("div",info.text));
+    }
+    showLeaveError(row.cells[5],audit.sourceDays.get(d),true);
     showLeaveError(row.cells[5],audit.leaveErrors.get(d));
     if(different&&!delayed)for(const i of split?[3]:[3,4])row.cells[i].className="different";
     return row;

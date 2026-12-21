@@ -557,7 +557,7 @@ class OvertimeRuleTests(unittest.TestCase):
 
     def test_schedule_preview(self):
         from ambulance_bot.overtime_corrections import correction_items
-        warning = "歷史紀錄區與勤務系統整日假別不同：26、27 日（班表：上班、輪休）"
+        warning = "Excel輪休基準表與勤務系統整日假別不同：26、27 日（班表：上班、輪休）"
         person = dict(name="甲",number="28",personId="a"*32,role="隊員",moves=[],warnings=[warning],
                       top=[""]*25+["○","休2"]+[""]*4,lower=[""]*31,
                       details={"26":[["輪休","08–20","8",""]],"27":[["休息","08–10","2",""]]})
@@ -571,6 +571,8 @@ class OvertimeRuleTests(unittest.TestCase):
         self.assertIn("08–10",items[1]["label"])
         self.assertEqual(preview(warnings=[warning.split("（")[0]]),[])
         self.assertEqual(preview(warnings=[warning,warning]),[])
+        self.assertEqual(preview(warnings=[warning.replace("Excel輪休基準表","歷史紀錄區")]),[])
+        self.assertEqual(len(preview(warnings=[warning,"歷史紀錄區未能核對，仍以 Excel 為準"])),2)
         self.assertEqual(preview(personId=""),[])
         self.assertEqual(preview(moves=[[26,27,2]]),[])
         self.assertEqual(preview({27:[8,9]}),[])

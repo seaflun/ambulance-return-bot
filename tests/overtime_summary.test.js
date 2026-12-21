@@ -323,10 +323,21 @@ test("overtime portal and page use the same name",()=>{
   assert.equal(page.match(/<h1>超勤管理<\/h1>/g)?.length,2);
   assert.doesNotMatch(page,/超勤業務/);
 });
-test("personal attendance uses the duty base heading without renaming the Google source",()=>{
+test("personal attendance keeps duty heading and identifies the Excel source",()=>{
   const page=require("node:fs").readFileSync(require("node:path").join(__dirname,"../WinPython_公務電腦使用包/templates/overtime.html"),"utf8");
   assert.match(page,/<th>日期<\/th><th>勤務基準表<\/th><th>差勤系統<\/th>/);
-  assert.match(page,/Google 輪休基準表/);
+  assert.match(page,/Excel 輪休基準表/);
+});
+test("差勤整日假別分開顯示符合、錯誤及未確認",()=>{
+  const ok=run({warnings:["1日臨時請假：Excel 上班，差勤與勤務均為補休"]});
+  assert.equal(ok.state,"done");
+  assert.equal(ok.leaveInfo.get(1).title,"臨時請假");
+  const err=run({warnings:["1日勤務登打錯誤：差勤為補休，勤務為上班"]});
+  assert.equal(err.state,"error");
+  assert.match(err.leaveErrors.get(1),/差勤為補休/);
+  const pending=run({warnings:["1日差勤待確認：原排補休，未見整日差勤紀錄"]});
+  assert.equal(pending.state,"review");
+  assert.equal(pending.leaveInfo.get(1).title,"差勤待確認");
 });
 test("已核對的整日假別登打錯誤逐日顯示，不因尚未到勤務日而降級",()=>{
   const top=Array(31).fill("休2");
@@ -334,10 +345,15 @@ test("已核對的整日假別登打錯誤逐日顯示，不因尚未到勤務�
   const lower=Array(31).fill("");
   const original="歷史紀錄區與勤務系統整日假別不同：26、27 日";
   const old=run({top,lower,warnings:[original]},21);
-  assert.equal(old.state,"error");
-  assert.equal(old.leaveErrors.get(26),"班表與勤務系統整日假別不同，勤務系統為輪休");
-  assert.equal(old.leaveErrors.get(27),"班表與勤務系統整日假別不同，勤務系統為上班（休2）");
-  const current=run({top,lower,warnings:[original+"（班表：上班、輪休）"]},21);
+  assert.equal(old.state,"review");
+  assert.equal(old.leaveErrors.size,0);
+  const warning=original.replace("歷史紀錄區","Excel輪休基準表")+"（班表：上班、輪休）";
+  const note="26日班表來源差異：Excel 上班，GSheet 輪休";
+  const only=run({top,lower,warnings:[note]},21);
+  assert.equal(only.state,"review");
+  assert.equal(only.leaveErrors.size,0);
+  assert.equal(only.sourceDays.get(26),"Excel 上班，GSheet 輪休");
+  const current=run({top,lower,warnings:[warning,note]},21);
   assert.equal(current.state,"error");
   assert.ok(current.issues.includes("26 日班表為上班，勤務系統為輪休"));
   assert.ok(current.issues.includes("27 日班表為輪休，勤務系統為上班（休2）"));
@@ -351,6 +367,9 @@ test("已核對的整日假別登打錯誤逐日顯示，不因尚未到勤務�
   assert.equal(cell.children[0].className,"badge error");
   assert.equal(cell.children[1].text,"班表為上班，勤務系統為輪休");
   assert.equal(cell.children[2],"既有通報");
+  ctx.showLeaveError(cell,current.sourceDays.get(26),true);
+  assert.equal(cell.children[0].className,"badge review");
+  assert.equal(cell.children[0].text,"班表來源差異");
   assert.equal(current.leaveErrors.size,2);
   assert.equal(top[25],"○");
   for(const warning of ["歷史紀錄區姓名或假別無法核對",original,original.replace("26、27","1、1")]){

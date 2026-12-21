@@ -805,7 +805,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                (job,json.dumps(choices,ensure_ascii=False)))
                     info = f"依 {saved['queried']} 查核結果及 {filename} 預覽，共 {len(items)} 筆候選。確認後逐筆核對，變動即跳過。"
                     if mode=="schedule" and not items:
-                        info += " 僅列有明確班表假別與單一休息時段的上班、輪休差異。若舊報告僅列日期，請先重新查核。"
+                        info += " 僅列有明確班表假別與單一休息時段的上班、輪休差異。若總表尚未依 Excel 輪休基準表查核，請先重新查詢全隊。"
                     db.execute("INSERT OR REPLACE INTO team VALUES(1,?,?,?,?,?,?,'',?,?)",
                                (job,"ready" if items else "done",month,leader,mode,owner,now,info))
                     return response(job=job)

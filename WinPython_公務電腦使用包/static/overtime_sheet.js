@@ -117,6 +117,7 @@ function verifiedDeparture(p,d){
 }
 
 function visibleWarning(warning){
+  if(/^\d+日臨時請假：/.test(warning))return false;
   if(warning==="沿用上次本人單，必要時重新補查")return false;
   return !/^公假核准區間 \d\d\/\d\d \d\d:\d\d～\d\d\/\d\d \d\d:\d\d(?:（(?:起日按消防日，)?依差勤每日時數核對分段）)?$/.test(warning);
 }
@@ -323,7 +324,9 @@ function restComparison(p,day,plan){
   const split=!!(segment&&actual?.includes(start)&&actual.some(h=>h<start));
   const included=split&&actual.includes(start-1)&&Array.isArray(expected)&&
     actual.join(",")===expected.join(",")&&actual.at(-1)===31;
-  const exempt=(travel&&!split)||hourlyDay(p,day)||expected==="公假";
+  const whole=p.top?.[day-1]?.trim().replace(/^連/,"").replace(/\ufe0f/g,"");
+  const confirmed=/^[補△公消喪❤]$/.test(whole)&&whole===p.lower?.[day-1]?.trim().replace(/\ufe0f/g,"");
+  const exempt=confirmed||(travel&&!split)||hourlyDay(p,day)||expected==="公假";
   const comparable=!exempt&&Array.isArray(expected)&&expected.length>0;
   const adjustment=changeTarget(p,day,plan);
   const ordinary=slots=>split?slots.filter(h=>h<start):slots;
@@ -434,8 +437,8 @@ function sameBusyReport(previous,next){
   return report(previous)===report(next);
 }
 
-function historyLeaveErrors(warning,top){
-  const match=warning.match(/^歷史紀錄區與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日(?:（班表：([^（）]+)）)?$/);
+function excelLeaveErrors(warning,top){
+  const match=warning.match(/^Excel輪休基準表與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日(?:（班表：([^（）]+)）)?$/);
   if(!match)return;
   const days=match[1].split("、").map(Number),expected=match[2]?.split("、");
   if(new Set(days).size!==days.length||days.some(d=>d<1||d>top.length)||
@@ -560,9 +563,31 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(body.includes("公假")&&/待補|待核/.test(body))when(day,"公假待補");
     if(body.includes("原因待補"))when(day,"遞補事由待補");
   }
-  const leaveErrors=new Map();
+  const leaveErrors=new Map(),sourceDays=new Map(),leaveInfo=new Map();
   for(const warning of p.warnings){
-    const mismatch=historyLeaveErrors(warning,p.top);
+    const attendance=warning.match(/^(\d{1,2})日(臨時請假|勤務登打錯誤|差勤待確認)：(.+)$/);
+    if(attendance&&+attendance[1]>=1&&+attendance[1]<=p.top.length){
+      const day=+attendance[1],title=attendance[2],text=attendance[3];
+      if(title==="勤務登打錯誤"){
+        errors.add(day+" 日"+text);
+        leaveErrors.set(day,text);
+      }else{
+        leaveInfo.set(day,{title,text});
+        if(title==="差勤待確認")issues.add(day+" 日"+title);
+      }
+      continue;
+    }
+    const source=warning.match(/^(\d{1,2})日班表來源差異：(Excel .+，GSheet .+)$/);
+    if(source&&+source[1]>=1&&+source[1]<=p.top.length){
+      sourceDays.set(+source[1],source[2]);
+      issues.add(source[1]+" 日班表來源差異");
+      continue;
+    }
+    if(warning.startsWith("歷史紀錄區與勤務系統整日假別不同")){
+      issues.add("舊查核結果，請依 Excel 重新查詢全隊");
+      continue;
+    }
+    const mismatch=excelLeaveErrors(warning,p.top);
     if(mismatch){
       for(const [day,text] of mismatch){
         leaveErrors.set(day,text);
@@ -577,7 +602,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,differences,
+  return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 

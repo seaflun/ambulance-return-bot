@@ -68,13 +68,13 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
 
 
 def schedule_items(p,no,plan,protected):
-    """Offer only explicit history mismatches with an unambiguous opposite duty record."""
+    """Offer only explicit Excel mismatches with an unambiguous opposite duty record."""
     warnings = p.get("warnings",[])
-    history = [w for w in warnings if w.startswith("歷史紀錄區")]
-    if (len(history)!=1 or not p.get("personId") or str(no)!=str(p["number"])
-            or any(w.startswith(("休息異動表","Excel","個人明細")) for w in warnings)):
+    excel = [w for w in warnings if w.startswith("Excel輪休基準表與勤務系統")]
+    if (len(excel)!=1 or not p.get("personId") or str(no)!=str(p["number"])
+            or any(w.startswith(("休息異動表","Excel","個人明細")) for w in warnings if w not in excel)):
         return
-    match = re.fullmatch(r"歷史紀錄區與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日（班表：([^（）]+)）",history[0])
+    match = re.fullmatch(r"Excel輪休基準表與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日（班表：([^（）]+)）",excel[0])
     if not match:
         return
     days,labels = list(map(int,match[1].split("、"))),match[2].split("、")
@@ -159,6 +159,8 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
             hours = plan.get(day,[])
             guard = {}
             if mode=="rotation":
+                if not re.fullmatch(r"(?:停\d+)*",lower):
+                    continue
                 if not re.fullmatch(r"連?[○⊙](?:停\d+)*休"+str(old)+r"(?:停\d+)*",top):
                     continue
                 label = f"{top} → {re.sub('休[0-9]+','',top)}（只刪休息）"
