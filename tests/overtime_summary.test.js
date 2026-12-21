@@ -304,6 +304,35 @@ test("personal attendance uses the duty base heading without renaming the Google
   assert.match(page,/<th>日期<\/th><th>勤務基準表<\/th><th>差勤系統<\/th>/);
   assert.match(page,/Google 輪休基準表/);
 });
+test("已核對的整日假別登打錯誤逐日顯示，不因尚未到勤務日而降級",()=>{
+  const top=Array(31).fill("休2");
+  top[25]="○";
+  const lower=Array(31).fill("");
+  const original="歷史紀錄區與勤務系統整日假別不同：26、27 日";
+  const old=run({top,lower,warnings:[original]},21);
+  assert.equal(old.state,"error");
+  assert.equal(old.leaveErrors.get(26),"班表與勤務系統整日假別不同，勤務系統為輪休");
+  assert.equal(old.leaveErrors.get(27),"班表與勤務系統整日假別不同，勤務系統為上班（休2）");
+  const current=run({top,lower,warnings:[original+"（班表：上班、輪休）"]},21);
+  assert.equal(current.state,"error");
+  assert.ok(current.issues.includes("26 日班表為上班，勤務系統為輪休"));
+  assert.ok(current.issues.includes("27 日班表為輪休，勤務系統為上班（休2）"));
+  assert.ok(!current.issues.includes("來源待核"));
+  assert.equal(current.rotationDays.size,0);
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={el:(tag,text)=>({tag,text})};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function showLeaveError"),src.indexOf("function render()")),ctx);
+  const cell={children:["既有通報"],prepend(...items){this.children.unshift(...items);}};
+  ctx.showLeaveError(cell,current.leaveErrors.get(26));
+  assert.equal(cell.children[0].className,"badge error");
+  assert.equal(cell.children[1].text,"班表為上班，勤務系統為輪休");
+  assert.equal(cell.children[2],"既有通報");
+  assert.equal(current.leaveErrors.size,2);
+  assert.equal(top[25],"○");
+  for(const warning of ["歷史紀錄區姓名或假別無法核對",original,original.replace("26、27","1、1")]){
+    assert.equal(run({warnings:[warning]}).state,"review");
+  }
+});
 test("complete, incomplete evidence and rotation error take precedence",()=>{
   assert.equal(run().state,"done");
   assert.equal(run({workdays:null}).state,"review");

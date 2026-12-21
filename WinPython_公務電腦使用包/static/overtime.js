@@ -1611,6 +1611,14 @@ function showCorrections(cell,records){
   cell.append(list);
 }
 
+function showLeaveError(cell,text){
+  if(!text)return;
+  if(cell.textContent==="—")cell.replaceChildren();
+  const flag=el("strong","整日假別登打錯誤");
+  flag.className="badge error";
+  cell.prepend(flag,el("div",text));
+}
+
 function render(){
   const p=person();
   for(const id of ["duty","verify"])$(id).hidden=p.role==="分隊長";
@@ -1726,6 +1734,7 @@ function render(){
     }
     if(["manual","confirmed"].includes(p.travel?.[d]))row.cells[5].append(travelButton(audit,d));
     if(p.corrections?.[d]?.length)showCorrections(row.cells[5],p.corrections[d]);
+    showLeaveError(row.cells[5],audit.leaveErrors.get(d));
     if(different&&!delayed)for(const i of split?[3]:[3,4])row.cells[i].className="different";
     return row;
   }));

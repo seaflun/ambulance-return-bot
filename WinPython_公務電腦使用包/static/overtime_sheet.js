@@ -434,6 +434,23 @@ function sameBusyReport(previous,next){
   return report(previous)===report(next);
 }
 
+function historyLeaveErrors(warning,top){
+  const match=warning.match(/^歷史紀錄區與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日(?:（班表：([^（）]+)）)?$/);
+  if(!match)return;
+  const days=match[1].split("、").map(Number),expected=match[2]?.split("、");
+  if(new Set(days).size!==days.length||days.some(d=>d<1||d>top.length)||
+     (expected&&expected.length!==days.length))return;
+  const result=new Map();
+  for(const [i,d] of days.entries()){
+    const raw=top[d-1].replace(/[\s\ufe0f]/g,"");
+    if(!raw)return;
+    const actual=/^(休\d+)+$/.test(raw)?"上班（"+raw+"）":({"○":"輪休","⊙":"月輪休"})[raw]||raw;
+    const label=expected?"班表為"+expected[i]:"班表與勤務系統整日假別不同";
+    result.set(d,label+"，勤務系統為"+actual);
+  }
+  return result;
+}
+
 function correctionChanged(record){
   return record.current!=null&&JSON.stringify(record.current)!==JSON.stringify(record.after);
 }
@@ -543,7 +560,16 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(body.includes("公假")&&/待補|待核/.test(body))when(day,"公假待補");
     if(body.includes("原因待補"))when(day,"遞補事由待補");
   }
+  const leaveErrors=new Map();
   for(const warning of p.warnings){
+    const mismatch=historyLeaveErrors(warning,p.top);
+    if(mismatch){
+      for(const [day,text] of mismatch){
+        leaveErrors.set(day,text);
+        errors.add(day+" 日"+text);
+      }
+      continue;
+    }
     if(!visibleWarning(warning))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);
@@ -551,7 +577,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,differences,
+  return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,differences,
     pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
 }
 
