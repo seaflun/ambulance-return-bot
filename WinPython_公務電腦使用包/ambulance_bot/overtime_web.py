@@ -764,7 +764,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 choices=choices, changeIds=change_ids, can_confirm=can_confirm)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
-                    or mode not in ("initial","correct","cleanup","manual","rest","rotation")):
+                    or mode not in ("initial","correct","cleanup","manual","rest","rotation","schedule")):
                 abort(400)
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
@@ -773,7 +773,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if row and row["state"] in ("queued","confirmed","previewing","writing"):
                     abort(409)
                 job = secrets.token_hex(16)
-                if mode in ("rest","rotation"):
+                if mode in ("rest","rotation","schedule"):
                     prior = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
                     saved = safe_result(prior)
                     if not saved or not correction_source(prior):
@@ -804,6 +804,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
                                (job,json.dumps(choices,ensure_ascii=False)))
                     info = f"依 {saved['queried']} 查核結果及 {filename} 預覽，共 {len(items)} 筆候選。確認後逐筆核對，變動即跳過。"
+                    if mode=="schedule" and not items:
+                        info += " 僅列有明確班表假別與單一休息時段的上班、輪休差異。若舊報告僅列日期，請先重新查核。"
                     db.execute("INSERT OR REPLACE INTO team VALUES(1,?,?,?,?,?,?,'',?,?)",
                                (job,"ready" if items else "done",month,leader,mode,owner,now,info))
                     return response(job=job)
@@ -815,11 +817,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if (not row or row["state"] != "ready" or row["owner"] != owner or
                     any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
                 abort(409)
-            if mode in ("rest","rotation"):
+            if mode in ("rest","rotation","schedule"):
                 review = db.execute("SELECT * FROM team_review WHERE job=?",(row["job"],)).fetchone()
                 if not review_current(db, month, review):
                     abort(409)
-            if mode in ("cleanup","manual","rest","rotation"):
+            if mode in ("cleanup","manual","rest","rotation","schedule"):
                 ids = payload.get("selected")
                 if (not selection or not isinstance(ids,list) or not ids or len(ids)>1240 or
                         not all(isinstance(k,str) for k in ids) or len(ids)!=len(set(ids)) or

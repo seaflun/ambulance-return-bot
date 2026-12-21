@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.21.0959">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.21.0959') }}</p>
+          <h3>超勤班表差異校正</h3>
+        </div>
+        <span class="update-card__versions">2026.12.21.0959</span>
+      </header>
+      <ul>
+        <li>依歷史班表逐日預覽上班與輪休差異，勾選並再次確認後才修改勤務系統。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。</li>
+        <li>登打前核對姓名、班表與勤務明細，修改後回查。來源不符或回查失敗即停止，避免重複送出。</li>
+      </ul>
+    </article>
+
     <article class="update-card" data-release-version="2026.12.21.0858">
       <header class="update-card__header">
         <div>

@@ -106,13 +106,16 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
-        managed = team["mode"] in ("initial","rest","rotation")
+        managed = team["mode"] in ("initial","rest","rotation","schedule")
+        if team["mode"]=="schedule" and (not independent or data.get("scheduleReview") is not True
+                                         or data.get("staffSupport") is not True):
+            return response(task=None)
         if channel=="query" or (independent and (not managed or data.get("team") is not True)):
             return response(task=None)
         if managed and not independent and db.execute("SELECT 1 FROM query_worker").fetchone():
             return response(task=None)
     if data.get("team") is True and team and team["state"] in ("queued","confirmed"):
-        direct = team["mode"] in ("rest","rotation")
+        direct = team["mode"] in ("rest","rotation","schedule")
         if direct and (channel not in ("desk","independent") or data.get("directReview") is not True or not mounted):
             return response(task=None)
         cleanup = team["mode"] in ("cleanup","rotation")
@@ -143,7 +146,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 items = json.loads(review["items"])
                 extra["review"] = [items[k] for k in extra["selected"]]
                 extra["digest"] = review["digest"]
-                if team["mode"]=="rest":
+                if team["mode"] in ("rest","schedule"):
                     source = storage() / "overtime" / "rest_sheet.txt"
                     if source.is_file():
                         extra["restSheet"] = source.read_text("utf-8-sig").strip()
@@ -173,6 +176,9 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         return response(task=None)
     if json.loads(row["command"])["action"]=="duty" and (
             channel not in ("query","independent") or data.get("personDuty") is not True):
+        return response(task=None)
+    if json.loads(row["command"]).get("scheduleRefresh") and (
+            not independent or data.get("scheduleReview") is not True or data.get("staffSupport") is not True):
         return response(task=None)
     if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
         return response(task=None)

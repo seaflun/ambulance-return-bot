@@ -3,6 +3,30 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
+test("班表差異校正須勾選並確認指定日期，取消不送出",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[],prompts=[],boxes=[];
+  const ctx={$:id=>nodes[id]??={classList:{toggle(){}},querySelectorAll:()=>boxes},reviewed:"job",
+    teamTarget:()=>({mode:"schedule",month:"115-12",leader:"甲"}),restSelection:null,
+    selectedIds:()=>boxes.map(b=>b.value),teamRequest:action=>calls.push(action),
+    confirm:msg=>{prompts.push(msg);return prompts.length===2;}};
+  const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
+  require("node:vm").runInNewContext(part("function showTeamTarget","let restSelection")+
+    part('$("cleanupList").onchange=',"function teamLabel")+
+    part('$("teamConfirm").onclick=',"function gate("),ctx);
+  ctx.showTeamTarget();
+  nodes.cleanupList.onchange();
+  assert.equal(nodes.teamConfirm.disabled,true);
+  boxes.push({value:"selected",parentElement:{textContent:"28 番 甲　26 日　輪休 → 上班（恢復休息 12–14）"}});
+  nodes.cleanupList.onchange();
+  assert.equal(nodes.teamConfirm.textContent,"確認校正 1 筆");
+  nodes.teamConfirm.onclick();
+  assert.equal(calls.length,0);
+  assert.match(prompts[0],/115-12.*[\s\S]*28 番 甲　26 日/);
+  nodes.teamConfirm.onclick();
+  assert.deepEqual(calls,["confirm"]);
+});
+
 test("上方待勤務日確認卡沿用狀態篩選，查核結果的來源緊接日期",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const node=(tag,text)=>({tag,text,dataset:{},children:[],append(...a){this.children.push(...a);},

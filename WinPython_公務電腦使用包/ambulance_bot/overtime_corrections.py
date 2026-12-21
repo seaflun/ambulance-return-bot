@@ -67,6 +67,44 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
                 workdays=p["workdays"],label=label)
 
 
+def schedule_items(p,no,plan,protected):
+    """Offer only explicit history mismatches with an unambiguous opposite duty record."""
+    warnings = p.get("warnings",[])
+    history = [w for w in warnings if w.startswith("歷史紀錄區")]
+    if (len(history)!=1 or not p.get("personId") or str(no)!=str(p["number"])
+            or any(w.startswith(("休息異動表","Excel","個人明細")) for w in warnings)):
+        return
+    match = re.fullmatch(r"歷史紀錄區與勤務系統整日假別不同：(\d{1,2}(?:、\d{1,2})*) 日（班表：([^（）]+)）",history[0])
+    if not match:
+        return
+    days,labels = list(map(int,match[1].split("、"))),match[2].split("、")
+    if len(days)!=len(labels) or len(set(days))!=len(days) or not all(1<=d<=len(p["top"]) for d in days):
+        return
+    for day,label in zip(days,labels):
+        rows = p["details"].get(str(day),[])
+        if (day in protected or p["lower"][day-1].strip() or len(rows)!=1 or len(rows[0])!=4
+                or rows[0][3].strip() or any(r[0]==day for r in p.get("rest_changes",[]))
+                or any(p.get(k,{}).get(str(day)) for k in ("notices","public_leave","hourly_leave"))):
+            continue
+        top = p["top"][day-1].strip()
+        hours = plan.get(day,[])
+        before = rest_signature(p,day)
+        if label=="上班" and top=="○" and rows[0][:3]==["輪休","08–20","8"]:
+            target,slots = "",hours
+        elif label=="輪休" and top in ("休2","休3","休4") and not hours and rows[0][0]=="休息":
+            target,slots = "○",before
+        else:
+            continue
+        if (not isinstance(slots,list) or len(slots) not in (2,3,4) or not 8<=slots[0]<=slots[-1]<32
+                or slots!=list(range(slots[0],slots[0]+len(slots)))):
+            continue
+        span = ("翌日" if slots[0]>=24 else "")+f"{slots[0]%24:02}–{(slots[-1]+1)%24:02}"
+        text = f"上班 → 輪休（移除休息 {span}）" if target else f"輪休 → 上班（恢復休息 {span}）"
+        yield dict(no=int(no),name=p["name"],personId=p["personId"],role=p["role"],day=day,
+                   top=top,lower="",target=target,hours=hours,before=before,
+                   label=f"{no} 番 {p['name']}　{day} 日　{text}")
+
+
 def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
@@ -86,6 +124,10 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
         protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
+        if mode=="schedule":
+            for item in schedule_items(p,no,plan,protected):
+                items[secrets.token_hex(16)] = item
+            continue
         base = (rule or {}).get("member" if p["role"]=="隊員" else "officer",
                                 4 if year>=116 and p["role"]!="隊員" else 2)
         extra = (rule or {}).get("extra",0 if year>=116 else 2)
@@ -202,7 +244,7 @@ def log_corrections(db,team,selected,verified,now):
     for item in selected:
         if (item["no"],item["day"]) not in confirmed or not item.get("personId") or item.get("before") is None:
             continue
-        target = "none" if team["mode"]=="rotation" else sorted(item["hours"])
+        target = "none" if team["mode"]=="rotation" or item.get("target")=="○" else sorted(item["hours"])
         db.execute("""INSERT OR IGNORE INTO rest_corrections
             (month,person,name,day,job,mode,confirmed,original,target) VALUES(?,?,?,?,?,?,?,?,?)""",
             (team["month"],item["personId"],item["name"],item["day"],team["job"],team["mode"],

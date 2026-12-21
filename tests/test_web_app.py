@@ -4233,7 +4233,10 @@ process.stdout.write(JSON.stringify(states));
     def test_interrupted_rest_browser_recovery(self):
         self._check_direct_refresh(False,"browser")
 
-    def _check_direct_refresh(self, cancelled, recovery=None):
+    def test_schedule_confirmation_queues_only_selected_days(self):
+        self._check_direct_refresh(False,schedule=True)
+
+    def _check_direct_refresh(self, cancelled, recovery=None, schedule=False):
         import sqlite3, json
         from contextlib import closing
         from pathlib import Path
@@ -4246,7 +4249,7 @@ process.stdout.write(JSON.stringify(states));
                              json=dict(action="setup",password="synthetic-test",admin="admin-test"))
         def team(action,**kw):
             return self.client.post("/admin/overtime/team",headers=browser,
-                json=dict(action=action,month="115-12",mode="rest",leader="甲",book="sample",**kw))
+                json=dict(action=action,month="115-12",mode="schedule" if schedule else "rest",leader="甲",book="sample",**kw))
         def worker(action="claim",**kw):
             return self.client.post("/api/sinposmart/overtime",headers={"X-Credential-Sync-Token":"gui-test"},
                 json=dict(action=action,team=True,books=True,leaders=["甲"],**kw)).json
@@ -4264,6 +4267,11 @@ process.stdout.write(JSON.stringify(states));
             saved=dict(month="115-12",people=[p],queried="test",rule={})
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                 db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
+            if schedule:
+                p.update(warnings=["歷史紀錄區與勤務系統整日假別不同：1、2 日（班表：上班、上班）"],
+                         top=["○","○"]+["休2"]*29,details={str(i):[["輪休","08–20","8",""]] for i in [1,2]})
+                with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
+                    db.execute("UPDATE months SET result=? WHERE month='115-12'",(json.dumps(saved),))
             if cancelled:
                 for state, action in [("cancelled","query"),("running","missing"),("cancelled","missing")]:
                     with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
@@ -4288,7 +4296,7 @@ process.stdout.write(JSON.stringify(states));
                 other=next(k for k in choices if k!=token)
                 items[other]["changes"]=[[2,[14],"missed","火警出勤","12/02",""]]
                 db.execute("UPDATE team_review SET items=? WHERE job=?",(json.dumps(items),job))
-            self.assertEqual(team("read").json["changeIds"],[other])
+            self.assertEqual(team("read").json["changeIds"],[] if schedule else [other])
             self.assertEqual(team("confirm",job=job,selected=["invalid"]).status_code,400)
             self.assertEqual(team("confirm",job=job,selected=[token]).status_code,200)
             self.assertEqual(team("read").json["count"], 1)
@@ -4297,9 +4305,20 @@ process.stdout.write(JSON.stringify(states));
             self.assertIsNone(worker(channel="desk",directReview=True)["task"])
             caps=dict(channel="independent",directReview=True,teamWriter=True,cleanup=True,**runner)
             self.assertIsNone(worker(**dict(caps,pid=999))["task"])
+            if schedule:
+                self.assertIsNone(worker(**caps)["task"])
+                caps.update(scheduleReview=True,staffSupport=True)
             task=worker(**caps)["task"]
             self.assertIsNone(worker(**caps)["task"])
             self.assertEqual([item["day"] for item in task["review"]],[1])
+            if schedule:
+                self.assertEqual(task["review"][0]["target"],"")
+                worker("team_result",job=job,lease=task["lease"],text="已回查",ready=False,verified=[[2,1]])
+                self.assertIsNone(worker(channel="query",teamRefresh=True)["task"])
+                refresh=worker(**caps,teamRefresh=True)["task"]
+                self.assertEqual(refresh["teamDays"],[[2,"甲",1]])
+                self.assertTrue(refresh["scheduleRefresh"])
+                return
             if recovery:
                 root=app_module.artifacts_dir/"overtime"
                 folder=root/"maintenance"

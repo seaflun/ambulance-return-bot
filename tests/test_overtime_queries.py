@@ -555,6 +555,29 @@ class OvertimeRuleTests(unittest.TestCase):
         p.update(workdays=3,lower=["公2","補8",""])
         self.assertEqual(candidates(),[])
 
+    def test_schedule_preview(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        warning = "歷史紀錄區與勤務系統整日假別不同：26、27 日（班表：上班、輪休）"
+        person = dict(name="甲",number="28",personId="a"*32,role="隊員",moves=[],warnings=[warning],
+                      top=[""]*25+["○","休2"]+[""]*4,lower=[""]*31,
+                      details={"26":[["輪休","08–20","8",""]],"27":[["休息","08–10","2",""]]})
+        def preview(plan=None,**changes):
+            plans = [(28,"甲",{26:[12,13]} if plan is None else plan)]
+            return list(correction_items([dict(person,**changes)],plans,"schedule",115).values())
+        items = preview()
+        self.assertEqual([(i["day"],i["target"],i["hours"]) for i in items],[(26,"",[12,13]),(27,"○",[])])
+        self.assertIn("輪休 → 上班",items[0]["label"])
+        self.assertIn("12–14",items[0]["label"])
+        self.assertIn("08–10",items[1]["label"])
+        self.assertEqual(preview(warnings=[warning.split("（")[0]]),[])
+        self.assertEqual(preview(warnings=[warning,warning]),[])
+        self.assertEqual(preview(personId=""),[])
+        self.assertEqual(preview(moves=[[26,27,2]]),[])
+        self.assertEqual(preview({27:[8,9]}),[])
+        self.assertEqual(preview(details={"26":[["輪休","08–20","8","註記"]],
+                                          "27":[["休息","08–10","2",""],["停休","10–12","2",""]]}),[])
+        self.assertEqual([i["day"] for i in preview(rest_changes=[[26,[12],"missed"]])],[27])
+
     def test_overtime_direct_preview(self):
         from ambulance_bot.overtime_web import correction_items
         person=dict(name="甲",number="2",role="隊員",moves=[[4,5,2]],top=["休2","○休0停2","休0","休2","休2"],

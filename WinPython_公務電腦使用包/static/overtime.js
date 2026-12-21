@@ -245,6 +245,13 @@ function showTeamTarget(){
     $("teamHelp").textContent="只預覽分段公假接連補且超勤差額吻合的日期。核對通報工時與同日明細，不會刪除或登打。";
     return;
   }
+  if(target.mode==="schedule"){
+    $("teamPreview").textContent="預覽班表差異";
+    $("teamConfirm").classList.toggle("destructive",true);
+    $("teamConfirm").textContent="確認校正 0 筆";
+    $("teamHelp").textContent="依歷史班表校正勤務系統。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
+    return;
+  }
   const cleanup=target.mode==="rotation", manual=target.mode==="rest";
   $("teamPreview").textContent=cleanup?"查找輪休錯誤":"預覽全隊差異";
   $("teamConfirm").classList.toggle("destructive",cleanup);
@@ -364,10 +371,10 @@ $("restNone").onclick=()=>setRest(restSelection.visible,false);
 $("cleanupList").onchange=()=>{
   const count=selectedIds().length;
   $("teamConfirm").disabled=!reviewed||!count;
-  $("teamConfirm").textContent=(teamTarget().mode==="rest"?"確認校正 ":"確認刪除 ")+count+" 筆";
+  $("teamConfirm").textContent=(["rest","schedule"].includes(teamTarget().mode)?"確認校正 ":"確認刪除 ")+count+" 筆";
 };
 function teamLabel(r){
-  const mode={initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正"}[r.mode]||"全隊校正";
+  const mode={initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
   const state={confirmed:"等待超勤 Worker 接單",queued:"等待預覽",previewing:"預覽中",
     ready:"預覽有效 10 分鐘",writing:"已接單，執行中",failed:"作業未完成",done:"作業已結束，請核對結果"}[r.state]||"";
   const time=r.updated?new Date(r.updated*1000).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"";
@@ -442,7 +449,7 @@ async function teamRequest(action){
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
   clearTimeout(teamTimer);
   const selected=selectedIds();
-  const selectable=["rotation","rest"].includes(target.mode);
+  const selectable=["rotation","rest","schedule"].includes(target.mode);
   if(action==="confirm"&&selectable&&!selected.length)return;
   clearChoices();
   reviewed=null;teamBusy=true;
@@ -512,6 +519,11 @@ $("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};
 $("teamPreview").onclick=()=>teamRequest("preview");
 $("teamConfirm").onclick=()=>{
   if(!reviewed)return;
+  if(teamTarget().mode==="schedule"){
+    const changes=Array.from($("cleanupList").querySelectorAll("input:checked"),box=>box.parentElement.textContent);
+    if(!changes.length||!confirm(teamTarget().month+" 班表差異校正 · "+changes.length+" 筆\n\n"+
+        changes.join("\n")+"\n\n將修改勤務系統並逐筆回查。確定送出？"))return;
+  }
   if(restSelection){
     const {ids,visible}=restSelection;
     const hidden=ids.size-visible.filter(id=>ids.has(id)).length;
@@ -1604,8 +1616,9 @@ function showCorrections(cell,records){
   const list=el("details");
   list.append(el("summary","校正紀錄（"+records.length+"）"));
   for(const record of records){
-    const mode=record.mode==="rotation"?"輪休錯誤修正":"休息時間校正";
-    list.append(el("div",record.at+" · "+mode),el("div",correctionLabel(record.before)+" → "+correctionLabel(record.after)));
+    const mode=record.mode==="schedule"?"班表差異校正":record.mode==="rotation"?"輪休錯誤修正":"休息時間校正";
+    const label=slots=>record.mode!=="schedule"?correctionLabel(slots):slots==="none"?"輪休":"上班 · "+correctionLabel(slots);
+    list.append(el("div",record.at+" · "+mode),el("div",label(record.before)+" → "+label(record.after)));
     if(record.checked)list.append(el("small",record.checked+" 查核 · "+correctionLabel(record.current)));
   }
   cell.append(list);

@@ -43,7 +43,7 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 abort(400)
             db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
                        (job,json.dumps(choices,ensure_ascii=False)))
-        if team["state"]=="writing" and team["mode"] in ("rest","rotation"):
+        if team["state"]=="writing" and team["mode"] in ("rest","rotation","schedule"):
             review = db.execute("SELECT * FROM team_review WHERE job=?",(job,)).fetchone()
             prior = db.execute("SELECT * FROM months WHERE month=?",(team["month"],)).fetchone()
             if review:
@@ -52,8 +52,10 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 log_corrections(db,team,[items[k] for k in ids],data.get("verified",[]),now)
             if review and correction_source(prior) and prior["job"]==review["source"]:
                 days = [[items[k]["no"],items[k]["name"],items[k]["day"]] for k in ids]
-                enqueue(db,dict(action="query",month=team["month"],leader=team["leader"],teamDays=days),
-                        now,secrets.token_hex(16))
+                refresh = dict(action="query",month=team["month"],leader=team["leader"],teamDays=days)
+                if team["mode"]=="schedule":
+                    refresh["scheduleRefresh"] = True
+                enqueue(db,refresh,now,secrets.token_hex(16))
                 text += "\n網站正在更新勾選日期，請以查詢完成後的總表為準。"
             else:
                 text += "\n總表已有其他任務，未覆蓋，請重查。"
