@@ -28,6 +28,20 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertIsNone(claim(expires=9))
                 self.assertIsNone(claim(source="other"))
                 self.assertIsNone(claim(targets=[]))
+                db.execute("CREATE TABLE books(month,name)")
+                db.execute("INSERT INTO books VALUES('115-12','book.xlsm')")
+                db.execute("CREATE TABLE team(state)")
+                request=dict(action="excelOnly",stamp=1,book="book.xlsm",digest="a"*64)
+                for invalid in (dict(stamp=2),dict(book="other"),dict(digest=""),dict(syncStats=True)):
+                    self.assertIsNone(claim(**dict(request,**invalid)))
+                db.execute("INSERT INTO team VALUES('ready')")
+                self.assertIsNone(claim(**request))
+                db.execute("UPDATE team SET state='done'")
+                excel=claim(**request)
+                self.assertEqual(json.loads(excel["command"]),dict(action="excelOnly",month="115-12",
+                                                                    book="book.xlsm",digest="a"*64))
+                self.assertEqual(excel["result"],"saved")
+                db.execute("UPDATE months SET state='done',job='old'")
                 row = claim()
                 self.assertEqual(json.loads(row["command"]),dict(action="missing",month="115-12"))
                 self.assertEqual(row["result"],"saved")
@@ -146,6 +160,34 @@ class OvertimeQueryTests(unittest.TestCase):
             pass
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
+
+    def test_excel_only(self):
+        from ambulance_bot.overtime_worker_results import finish_month_job
+        from ambulance_bot.overtime_rules import valid_result
+        from copy import deepcopy
+        from werkzeug.exceptions import Conflict
+        db=self.db
+        p=dict.fromkeys("stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(), [])
+        p.update(name="甲",role="隊員",number="4",personId="a"*32,top=["休2"]*28,
+                 lower=[""]*28,reports=[""]*3,details={},plan={},historyCodes={"1":"○"})
+        result=dict(month="115-02",people=[p],queried="old",rule={})
+        self.assertTrue(valid_result(result,"115-02"))
+        db.execute("INSERT INTO months VALUES('115-02','job','running','lease',1,?,?,7,'')",
+                   (json.dumps(dict(action="excelOnly")),json.dumps(result)))
+        row=db.execute("SELECT * FROM months").fetchone()
+        def finish(fresh):
+            finish_month_job(db,row,dict(result=fresh),10,"job",response=dict)
+        bad=deepcopy(result)
+        bad["people"][0]["top"][0]="○"
+        with self.assertRaises(Conflict):
+            finish(bad)
+        fresh=deepcopy(result)
+        fresh["people"][0]["plan"]={"1":2}
+        finish(fresh)
+        saved=db.execute("SELECT * FROM months").fetchone()
+        self.assertEqual(json.loads(saved["result"]),fresh)
+        self.assertIn("Excel",saved["info"])
+        self.assertIn("部分",saved["info"])
 
     def test_rest_inspection_is_scoped_to_one_completed_snapshot(self):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job

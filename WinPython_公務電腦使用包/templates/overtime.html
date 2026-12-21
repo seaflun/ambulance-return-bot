@@ -7,7 +7,7 @@
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.21.1302') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.21.1933') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.1933') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.2201') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -66,7 +66,9 @@
       <section class="panel" id="bookCard">
         <label for="bookPick"><strong>NAS 勤務表</strong></label>
         <select id="bookPick" disabled></select>
-        <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button>
+        <div class="row"><button type="button" id="excelOnly" class="primary" disabled><svg aria-hidden="true"><use href="#ot-refresh"/></svg>重新讀取 Excel</button>
+        <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button></div>
+        <small>只更新班表比對，沿用上次查詢的勤務、差勤與 GSheet 資料。</small>
       </section></details>
       <details id="schedule">
         <summary><svg aria-hidden="true"><use href="#ot-clock"/></svg>每日更新 <span id="dailyBadge"></span></summary>

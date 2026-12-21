@@ -634,18 +634,22 @@ def month_schedule(db, row, data, action, now, *, team_row, worker_release, resp
 
 
 def read_worker_book(db, data, team, job, lease, *, response):
+    command = {}
     if team and team["job"] == job and team["lease"] == lease and team["state"] in ("previewing","writing"):
         month = team["month"]
     else:
         item = db.execute("SELECT month,command FROM months WHERE job=? AND lease=? AND state='running'",
                           (job,lease)).fetchone()
-        if not item or json.loads(item["command"])["action"] not in ("query","duty","verify","missing","restSheet"):
+        command = json.loads(item["command"]) if item else {}
+        if command.get("action") not in ("query","duty","verify","missing","restSheet","excelOnly"):
             abort(409)
         month = item["month"]
     name, files, folder = book_list(db, month)
     if name not in files:
         abort(409)
     raw = book_bytes(folder, name)
+    if command.get("action")=="excelOnly" and (name!=command["book"] or hashlib.sha256(raw).hexdigest()!=command["digest"]):
+        abort(409)
     offset = data.get("offset")
     if type(offset) is not int or not 0 <= offset < len(raw):
         abort(400)
@@ -1004,9 +1008,25 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action=="excelOnly":
+                active = team_row(db,now)
+                if (not row or row["state"] not in ("done","failed","cancelled") or not safe_result(row)
+                        or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
+                        or (active and active["state"] in ("queued","previewing","confirmed","writing"))
+                        or not db.execute("SELECT 1 FROM query_worker WHERE id=1 AND updated>=? AND state IN ('idle','waiting','busy')",
+                                          (now-90,)).fetchone()):
+                    abort(409)
+                name,files,folder = book_list(db,month)
+                if name not in files or name!=data.get("book"):
+                    abort(409)
+                digest = hashlib.sha256(book_bytes(folder,name)).hexdigest()
+                if active and active["month"]==month and active["state"]=="ready":
+                    db.execute("UPDATE team SET state='done',info='Excel 重新讀取，請重新預覽' WHERE id=1")
+                enqueue(db,dict(action=action,month=month,book=name,digest=digest),now,secrets.token_hex(16))
+                return response()
             if action=="selectedRest":
                 record=db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?",(now-60,)).fetchone()
                 if not record or data.get("confirmed") is not True or not row or row["job"]!=data.get("job"):
@@ -1104,7 +1124,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if phase in ("progress","failed"):
                 record_month_progress(db, row, data, now, job, phase)
             elif phase == "done":
-                if json.loads(row["command"])["action"] in ("query","duty","restSheet","missing"):
+                command = json.loads(row["command"])
+                if command["action"]=="excelOnly":
+                    try:
+                        name,files,folder = book_list(db,row["month"])
+                        same = (name in files and name==command["book"] and
+                                hashlib.sha256(book_bytes(folder,name)).hexdigest()==command["digest"])
+                    except (WorkbookProblem,OSError,HTTPException):
+                        same = False
+                    if not same:
+                        db.execute("UPDATE months SET state='failed',lease='',updated=?,info=? WHERE job=?",
+                                   (now,"Excel 在比對期間變更或無法讀取，已保留原總表，請重新讀取",job))
+                        return response()
+                if command["action"] in ("query","duty","restSheet","missing"):
                     reason = book_block_reason(db,row["month"])
                     if reason:
                         db.execute("UPDATE months SET state='failed',lease='',updated=?,info=? WHERE job=?",

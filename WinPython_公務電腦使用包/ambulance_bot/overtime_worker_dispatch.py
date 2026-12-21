@@ -193,6 +193,13 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         if reason:
             db.execute("UPDATE months SET state='failed',updated=?,info=? WHERE job=?", (now,reason,row["job"]))
             return response(task=None)
+    if command["action"]=="excelOnly":
+        if not independent:
+            return response(task=None)
+        if not mounted or data.get("excelOnly") is not True:
+            db.execute("UPDATE months SET state='failed',updated=?,info=? WHERE job=?",
+                       (now,"請確認 NAS 勤務表與超勤 Worker 版本後再重新讀取 Excel",row["job"]))
+            return response(task=None)
     if command["action"] == "query":
         db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
                    "DO UPDATE SET started=excluded.started", (row["month"], now))

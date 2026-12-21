@@ -193,15 +193,19 @@ def valid_result(result, month):
     allowed = {"name","role","number","top","lower","plan","details","stats","approvals","moves","active",
                "warnings","workdays","rest_total","pending","summary","reports","gaps","capacity","notes"}
     days = calendar.monthrange(int(month[:3])+1911, int(month[-2:]))[1]
+    day_keys = {str(i) for i in range(1,days+1)}
     red = result.get("redDays",[])
     if not isinstance(red,list) or any(type(d)!=int or not 1<=d<=days for d in red) or red!=sorted(set(red)):
         return False
-    return all(isinstance(p,dict) and (set(p) - {"attendance_checked","personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
+    return all(isinstance(p,dict) and (set(p) - {"historyCodes","attendance_checked","personId","hourly_leave","duty_slots","rest_changes","rest_sheet","public_leave","notices","duty_hours","overtime_hours","basic_hours"} | {"active"}) == allowed and isinstance(p["name"],str)
                and re.fullmatch(r"[\u3400-\u9fff\U00020000-\U000323afA-Za-z·・]{1,30}", p["name"])
                and re.search(r"[\u3400-\u9fff\U00020000-\U000323af]", p["name"])
                and all(p.get(k) is None or (type(p[k]) in (int,float) and -999<=p[k]<=999)
                        for k in ("duty_hours","overtime_hours"))
                and (p.get("basic_hours") is None or (type(p["basic_hours"]) is int and 0<=p["basic_hours"]<=744))
+               and isinstance(p.get("historyCodes",{}),dict)
+               and all(d in day_keys and code in ("","○","⊙","△","補","公","消","喪","❤")
+                       for d,code in p.get("historyCodes",{}).items())
                and valid_notices(p.get("notices",{}),days)
                and isinstance(p.get("duty_slots",{}),dict)
                and all(str(d).isdigit() and 1<=int(d)<=days and isinstance(slots,list)

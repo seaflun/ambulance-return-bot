@@ -52,7 +52,7 @@ async function books(action="books"){
     bookProblem="";
     bookReady=!!result.selected||!result.mounted;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
-      result.selected?(action==="selectBook"?"已儲存當月勤務表，請重新查詢以更新結果。":""):
+      result.selected?(action==="selectBook"?"已儲存當月勤務表，請按「重新讀取 Excel」更新比對，或查詢全隊。":""):
       result.files.length?"找不到指定檔案，請選擇勤務表":"本月資料夾查無勤務表";
   }catch(e){
     if(seq!==bookSeq)return;
@@ -68,6 +68,12 @@ async function books(action="books"){
   }
 }
 $("bookRefresh").onclick=()=>books();
+$("excelOnly").onclick=()=>{
+  if($("excelOnly").disabled)return;
+  $("bookMenu").open=false;
+  $("bookState").textContent="";
+  submit("excelOnly",{book:$("bookPick").value,stamp:current.stamp});
+};
 $("bookPick").onchange=()=>books($("bookPick").value?"selectBook":"books");
 $("bookPreview").onclick=()=>books("roster");
 $("bookClose").onclick=()=>$("bookDialog").close();
@@ -122,6 +128,8 @@ function queryState(){
   $("leader").disabled=busy||working||!$("leader").options.length;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
+  $("excelOnly").disabled=workerPaused||busy||working||bookBusy||!bookReady||!data()||
+    !$("bookPick").value||!["done","failed","cancelled"].includes(current.state);
   $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
   $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||!bookReady;
@@ -231,6 +239,7 @@ async function api(path, payload) {
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
+    if(r.status===409&&payload.action==="excelOnly")throw new Error("請核對所選勤務表、超勤 Worker 與總表狀態，並先結束預排或校正。");
     if(r.status===422){
       const {bookProblem:problem}=await r.json().catch(()=>({}));
       if(problem){
@@ -792,7 +801,7 @@ async function reload(poll=false){
       timer=setTimeout(()=>reload(true),2500);
       return;
     }
-    if(current.job!==next.job)restCache=null;
+    if(current.job!==next.job||current.stamp!==next.stamp)restCache=null;
     const focus=current.result?.people?.[selected];
     if(focus?.personId&&next.result){
       const index=next.result.people.findIndex(p=>p.personId===focus.personId&&p.name===focus.name);

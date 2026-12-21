@@ -178,6 +178,26 @@ def finish_month_job(db, row, data, now, job, *, response):
                    (now, "年度規則不符，請確認值班台版本後重查", job))
         return response(), 409
     info = "每日更新完成" if command.get("scheduled") else "核對完成"
+    if command["action"]=="excelOnly":
+        original = safe_result(row)
+        if (not original or result["queried"]!=original["queried"] or result["rule"]!=original["rule"]
+                or len(original["people"])!=len(result["people"])):
+            abort(409)
+        partial = False
+        for prior,fresh in zip(original["people"],result["people"]):
+            if any(prior.get(k)!=fresh.get(k) for k in ("name","number","personId","role","top","lower")):
+                abort(409)
+            codes = fresh.get("historyCodes",{})
+            if prior.get("historyCodes") and prior["historyCodes"]!=codes:
+                abort(409)
+            partial |= len(codes)!=len(prior["top"])
+            for key in ("plan","duty_slots","warnings","gaps","capacity","notes","summary","reports","historyCodes"):
+                if key in fresh:
+                    prior[key]=fresh[key]
+        result=original
+        info="Excel 已重新比對，保留原勤務、差勤及 GSheet 查詢結果"
+        if partial:
+            info+="。部分日期缺少歷史快照，僅比對已保存的 GSheet 假別"
     if command["action"]=="restSheet":
         original = safe_result(row)
         if not original or len(result["people"])!=len(original["people"]):

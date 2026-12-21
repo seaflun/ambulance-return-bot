@@ -4543,6 +4543,39 @@ process.stdout.write(JSON.stringify(states));
             self.assertIsNone(worker("claim",leaders=["甲"],books=True).json["task"])
             self.assertEqual(web("read").json["result"]["queried"],"before")
 
+            (folder/copy).write_bytes(raw)
+            runner=dict(pid=42,version="2026.12.21.1933")
+            worker("worker",state="idle",**runner)
+            def refresh():
+                saved=web("read").json
+                fields=dict(book=copy,job=saved["job"],stamp=saved["stamp"])
+                self.assertEqual(web("excelOnly",**dict(fields,stamp=-1)).status_code,409)
+                self.assertEqual(web("excelOnly",**dict(fields,book=main)).status_code,409)
+                self.assertEqual(web("excelOnly",**fields).status_code,200)
+                self.assertEqual(web("excelOnly",**fields).status_code,409)
+                task=worker("claim",books=True,excelOnly=True,channel="independent",**runner).json["task"]
+                self.assertEqual(task["action"],"excelOnly")
+                self.assertNotIn("syncStats",task)
+                self.assertNotIn("leader",task)
+                token=dict(job=task["job"],lease=task["lease"])
+                self.assertEqual(worker("book",offset=0,**token).json["digest"],hashlib.sha256(raw).hexdigest())
+                return token
+            token=refresh()
+            self.assertEqual(team("read").json["state"],"done")
+            (folder/copy).write_bytes(raw+b"changed")
+            self.assertEqual(worker("book",offset=0,**token).status_code,409)
+            self.assertEqual(worker("done",result=saved,**token).status_code,200)
+            self.assertEqual(web("read").json["state"],"failed")
+            self.assertEqual(web("read").json["stamp"],123)
+            (folder/copy).write_bytes(raw)
+            token=refresh()
+            saved["people"][0]["plan"]={"1":6}
+            self.assertEqual(worker("done",result=saved,**token).status_code,200)
+            fresh=web("read").json
+            self.assertEqual(fresh["state"],"done")
+            self.assertEqual(fresh["result"]["queried"],"before")
+            self.assertEqual(fresh["result"]["people"][0]["plan"],{"1":6})
+
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months
         def stamp(day, hour, minute=0):

@@ -221,6 +221,15 @@ def claim_readback(db,folder,now,names,version):
                     or len(set(days))!=len(days)):
                 return None
             command.update(action="restInspect",index=index,days=days)
+        elif request["action"]=="excelOnly":
+            if (set(request)!={"source","action","version","expires","stamp","book","digest"}
+                    or prior["state"]!="done" or type(request["stamp"]) is not int or request["stamp"]!=prior["stamp"]
+                    or not isinstance(request["book"],str) or not isinstance(request["digest"],str)
+                    or not re.fullmatch("[a-f0-9]{64}",request["digest"])
+                    or not db.execute("SELECT 1 FROM books WHERE month=? AND name=?",(prior["month"],request["book"])).fetchone()
+                    or db.execute("SELECT 1 FROM team WHERE state IN ('ready','queued','previewing','confirmed','writing')").fetchone()):
+                return None
+            command.update(action="excelOnly",book=request["book"],digest=request["digest"])
         elif request["action"]=="missing":
             if prior["state"]!="done" or set(request)!={"source","action","version","expires"}:
                 return None
