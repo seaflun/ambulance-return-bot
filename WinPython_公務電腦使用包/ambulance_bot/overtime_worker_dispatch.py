@@ -52,7 +52,7 @@ def record_worker_state(db, data, now, team, hold, *, worker_release, response):
     return response(restart=restart,release=worker_release())
 
 
-def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response):
+def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None):
     channel = data.get("channel","legacy")
     if channel not in ("desk","query","legacy","independent"):
         abort(400)
@@ -121,6 +121,11 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         cleanup = team["mode"] in ("cleanup","rotation")
         if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
             return response(task=None)
+        if mounted and book_block_reason:
+            reason = book_block_reason(db,team["month"])
+            if reason:
+                db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?", (now,reason,team["job"]))
+                return response(task=None)
         preview = team["state"] == "queued"
         extra = dict(nasBook=mounted)
         manual = team["mode"]=="manual"
@@ -182,7 +187,13 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         return response(task=None)
     if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
         return response(task=None)
-    if json.loads(row["command"])["action"] == "query":
+    command = json.loads(row["command"])
+    if mounted and book_block_reason and command["action"] in ("query","duty","missing","restSheet"):
+        reason = book_block_reason(db,row["month"])
+        if reason:
+            db.execute("UPDATE months SET state='failed',updated=?,info=? WHERE job=?", (now,reason,row["job"]))
+            return response(task=None)
+    if command["action"] == "query":
         db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
                    "DO UPDATE SET started=excluded.started", (row["month"], now))
     lease = secrets.token_hex(24)
@@ -190,7 +201,6 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                (now,lease,row["month"]))
     db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
                (row["month"],row["job"],now,now,"claimed"))
-    command = json.loads(row["command"])
     command.setdefault("rule", annual_rule(db, row["month"]))
     if command["action"] in ("query","restSheet") and not command.get("teamDays"):
         command["readCalendar"] = command["action"]=="query"

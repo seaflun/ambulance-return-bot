@@ -27,6 +27,29 @@ test("班表差異校正須勾選並確認指定日期，取消不送出",()=>{
   assert.deepEqual(calls,["confirm"]);
 });
 
+test("勤務表公式異常暫停查詢與校正，保留舊結果及換檔入口，重讀正常後恢復",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},saved={queried:"before"};
+  const $=id=>nodes[id]??={value:"",options:[],selectedOptions:[],replaceChildren(...a){this.options=a;}};
+  $("leader").options=[{}];$("leader").value="甲";
+  const result={mounted:true,selected:"測試.xlsm",files:[{name:"測試.xlsm",mtime:1}],
+    bookProblem:"輪休基準表 AH6 人數公式錯誤（#NAME?）"};
+  const ctx={$,month:()=>"115-12",dailyState(){},overview(){},Option:class{},current:{state:"done",result:saved},
+    data:()=>saved,workerPaused:false,working:false,api:async()=>result};
+  const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
+  require("node:vm").runInNewContext(part("let restCache=",'$("bookRefresh").onclick=')+
+    part("function queryState()", "if(!consoleEntry)"),ctx);
+  await ctx.books();
+  for(const id of ["query","teamOpen","duty","missing"])assert.equal($(id).disabled,true);
+  for(const id of ["bookPick","bookRefresh"])assert.equal($(id).disabled,false);
+  assert.match($("bookState").textContent,/AH6.*#NAME\?.*保留.*重新搜尋/);
+  assert.equal(ctx.current.result,saved);
+  result.bookProblem="";
+  await ctx.books();
+  for(const id of ["query","teamOpen","duty","missing"])assert.equal($(id).disabled,false);
+  assert.equal($("bookState").textContent,"");
+});
+
 test("月初預排再次顯示月份、幹部與檔名，取消確認不送出",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={bookPick:{value:"測試勤務表.xlsm"}},calls=[],prompts=[];

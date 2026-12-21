@@ -9,10 +9,17 @@ const el = (tag, value) => {
 let current = {}, selected = 0, lastReport = "1", tab = "1", filter = "all", editing, setup, configured;
 let timer, expiry, version = 0, working = false, officerTimer, rosterVersion=0, exportText="";
 let restCache=null;
-let bookSeq=0, bookBusy=false, bookReady=false;
+let bookSeq=0, bookBusy=false, bookReady=false, bookProblem="";
+function blockBook(problem){
+  bookReady=false;
+  restCache=null;
+  bookProblem=problem+"。已暫停全隊查詢、預排與校正，保留既有查核結果。請確認 Excel 公式已正常計算並儲存，再按「重新搜尋」。";
+  $("bookState").textContent=bookProblem;
+  queryState();
+}
 function clearBooks(){
   ++bookSeq;restCache=null;
-  bookBusy=bookReady=false;
+  bookBusy=bookReady=false;bookProblem="";
   $("bookDialog").close();
   for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
   $("bookRefresh").disabled=false;
@@ -41,12 +48,15 @@ async function books(action="books"){
     $("bookPick").replaceChildren(...options);
     $("bookPick").value=result.selected;
     $("bookPick").title=$("bookPick").selectedOptions[0]?.text||"";
+    if(result.bookProblem)return blockBook(result.bookProblem);
+    bookProblem="";
     bookReady=!!result.selected||!result.mounted;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
       result.selected?(action==="selectBook"?"已儲存當月勤務表，請重新查詢以更新結果。":""):
       result.files.length?"找不到指定檔案，請選擇勤務表":"本月資料夾查無勤務表";
   }catch(e){
     if(seq!==bookSeq)return;
+    if(e.bookProblem)return blockBook(e.bookProblem);
     bookReady=false;
     $("bookPick").replaceChildren();
     $("bookState").textContent=e.message+" 請重新搜尋。";
@@ -112,7 +122,8 @@ function queryState(){
   $("leader").disabled=busy||working||!$("leader").options.length;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
-  $("bookPreview").disabled=bookBusy||!$("bookPick").value;
+  $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
+  $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||!bookReady;
   $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
@@ -220,7 +231,14 @@ async function api(path, payload) {
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
-    if(r.status===422)throw new Error("勤務表月份、天數或名冊格式不符。");
+    if(r.status===422){
+      const {bookProblem:problem}=await r.json().catch(()=>({}));
+      if(problem){
+        if(payload.month===month()&&(!payload.name||payload.name===$("bookPick").value))blockBook(problem);
+        throw Object.assign(new Error(problem+"，請檢查勤務表後重新搜尋。"),{bookProblem:problem});
+      }
+      throw new Error("勤務表月份、天數或名冊格式不符。");
+    }
     throw new Error(code[r.status] || "無法連線至超勤服務，請稍後再試。");
   }
   return r.json();
@@ -552,7 +570,7 @@ async function teamRequest(action){
   }catch(e){
     if(seq===teamSeq){
       $("teamSending").textContent="";
-      $("teamError").textContent=e.message+" 請關閉後重新查看狀態，勿重複送出。";
+      $("teamError").textContent=e.bookProblem?bookProblem:e.message+" 請關閉後重新查看狀態，勿重複送出。";
       $("teamMode").disabled=false;
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
@@ -789,7 +807,7 @@ async function reload(poll=false){
     $("state").classList.toggle("busy",busy);
     $("cancel").hidden=!busy;
     queryState();
-    for(const id of ["missing","transfer"])$(id).disabled=busy||!data();
+    $("transfer").disabled=busy||!data();
     $("empty").hidden=!!data()||busy;
     $("results").hidden=!data();placeTools();
     if(data()){
@@ -1644,7 +1662,7 @@ function personPlan(p){
 }
 function loadRest(){
   const name=$("bookPick").value;
-  if(!name||bookBusy||restCache)return;
+  if(!name||bookBusy||!bookReady||restCache)return;
   const cache=restCache={name};
   api("month",{action:"restPlan",name,month:month()}).then(result=>{
     cache.plans=result.plans;

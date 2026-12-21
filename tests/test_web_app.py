@@ -4406,6 +4406,34 @@ process.stdout.write(JSON.stringify(states));
             task = worker(channel="desk",manualExcel=True)["task"]
             self.assertEqual(task["selected"],[b])
 
+    def test_overtime_formula_guard(self):
+        import io, openpyxl
+        from ambulance_bot.overtime_web import formula_problem
+
+        book = openpyxl.Workbook()
+        sheet = book.active
+        sheet.title = "輪休基準表"
+        day = book.create_sheet("1號")
+        day["G5"] = "休息"
+        def check():
+            out = io.BytesIO()
+            book.save(out)
+            return formula_problem(out.getvalue())
+        self.assertFalse(check())
+        sheet["AH6"] = "#NAME?"
+        self.assertIn("AH6",check())
+        sheet["AH6"] = "2+7"
+        day["AS6"] = "#REF!"
+        self.assertIn("1號",check())
+        day["AS6"] = "2+7"
+        day["G10"] = "#VALUE!"
+        self.assertIn("G10",check())
+        for row in range(10,34):
+            day[f"G{row}"] = f'=IF(BE{row}="","",BE{row})'
+        self.assertIn("休息",check())
+        day["G10"] = "2"
+        self.assertFalse(check())
+
     def test_overtime_workbook(self):
         import tempfile, openpyxl, base64, hashlib
         from pathlib import Path
@@ -4451,6 +4479,32 @@ process.stdout.write(JSON.stringify(states));
             self.assertFalse(web("books", "115-11").json["selected"])
             self.assertEqual(web("roster", name=copy).json["members"], [[2,"甲","A班"],[3,"乙","實習生"]])
             worker("claim", leaders=["甲"])
+            def team(action,mode="initial",**fields):
+                return self.client.post("/admin/overtime/team", headers={"X-Sinpo-Overtime":"1"},
+                                        json=dict(action=action,mode=mode,month="115-12",leader="甲",book=copy,**fields))
+            ws["AH6"] = "#NAME?"
+            wb.save(folder/copy)
+            bad = (folder/copy).read_bytes()
+            self.assertIn("AH6",web("books").json["bookProblem"])
+            for reply in [web("query",leader="甲"),web("restPlan",name=copy),
+                          team("preview"),team("preview","rest"),team("preview","schedule"),team("preview","rotation")]:
+                self.assertEqual(reply.status_code,422)
+                self.assertIn("AH6",reply.json["bookProblem"])
+            self.assertEqual(web("read").json["state"],"empty")
+            self.assertEqual(team("read").json["state"],"empty")
+            self.assertEqual((folder/copy).read_bytes(),bad)
+            ws["AH6"] = "2+7"
+            wb.save(folder/copy)
+            self.assertFalse(web("books").json["bookProblem"])
+            job = team("preview").json["job"]
+            preview = worker("claim",leaders=["甲"],books=True,team=True).json["task"]
+            worker("team_result",job=job,lease=preview["lease"],text="預覽",ready=True)
+            ws["AH6"] = "#NAME?"
+            wb.save(folder/copy)
+            self.assertEqual(team("confirm",job=job).status_code,422)
+            self.assertEqual(team("read").json["state"],"ready")
+            ws["AH6"] = "2+7"
+            wb.save(folder/copy)
             self.assertEqual(web("query", leader="甲").status_code,200)
             self.assertIsNone(worker("claim", leaders=["甲"]).json["task"])
             task = worker("claim", leaders=["甲"], books=True).json["task"]
@@ -4462,6 +4516,32 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(result["digest"], hashlib.sha256(raw).hexdigest())
             (folder/copy).rename(folder/"changed.xlsm")
             self.assertEqual(worker("book", **ticket).status_code,409)
+
+            # A workbook may break after dispatch. Never replace the last good report.
+            import sqlite3, json
+            from contextlib import closing
+            p = dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
+            p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["○"]*31,
+                     lower=[""]*31,reports=[""]*3,details={})
+            saved = dict(month="115-12",people=[p],queried="before",rule={})
+            with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
+                db.execute("UPDATE months SET result=?,stamp=123 WHERE month='115-12'",(json.dumps(saved),))
+            (folder/copy).write_bytes(bad)
+            self.assertEqual(worker("book", **ticket).status_code,422)
+            done = worker("done",job=task["job"],lease=task["lease"],result=dict(saved,queried="after"))
+            self.assertEqual(done.status_code,200)
+            previous = web("read").json
+            self.assertEqual(previous["state"],"failed")
+            self.assertIn("AH6",previous["info"])
+            self.assertEqual(previous["stamp"],123)
+            self.assertEqual(previous["result"]["queried"],"before")
+            self.assertEqual(web("query",job=previous["job"],leader="甲").status_code,422)
+            self.assertEqual(web("read").json["result"]["queried"],"before")
+            (folder/copy).write_bytes(raw)
+            self.assertEqual(web("query",job=previous["job"],leader="甲").status_code,200)
+            (folder/copy).write_bytes(bad)
+            self.assertIsNone(worker("claim",leaders=["甲"],books=True).json["task"])
+            self.assertEqual(web("read").json["result"]["queried"],"before")
 
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months

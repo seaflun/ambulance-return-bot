@@ -14,6 +14,7 @@ import sqlite3
 import time
 
 from flask import abort, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -112,15 +113,102 @@ def book_list(db, month):
     return selected, files, folder
 
 
+class WorkbookProblem(Exception):
+    """Saved Excel results cannot be used for an overtime query or correction."""
+
+
+def formula_problem(raw):
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+
+    book = openpyxl.load_workbook(io.BytesIO(raw),read_only=True,data_only=True,keep_links=False)
+    empty = []
+    try:
+        for sheet in book:
+            if "輪休" in sheet.title:
+                for cell, in sheet.iter_rows(min_row=6,max_row=36,min_col=34,max_col=34):
+                    if cell.data_type=="e":
+                        return f"輪休基準表 {cell.coordinate} 人數公式錯誤（{cell.value}）"
+        for sheet in book:
+            if not re.fullmatch(r"(?:[1-9]|[12]\d|3[01])號",sheet.title):
+                continue
+            rows = list(sheet.iter_rows(min_row=5,max_row=33,max_col=max(45,sheet.max_column or 0)))
+            if len(rows)<2:
+                continue
+            if rows[1][44].data_type=="e":
+                return f"{sheet.title} AS6 班別公式錯誤（{rows[1][44].value}）"
+            col = next((i for row in rows[:3] for i,c in enumerate(row) if "休息" in str(c.value or "")),None)
+            if col is None:
+                continue
+            slots = [r[col] for r in rows[5:]]
+            for c in slots:
+                if c.data_type=="e":
+                    return f"{sheet.title} {c.coordinate} 休息公式錯誤（{c.value}）"
+            if len(slots)==24 and all(c.value in (None,"") for c in slots):
+                empty.append((sheet.title,col+1))
+    finally:
+        book.close()
+    if empty:
+        # Blank cells alone are not proof of a failed formula.
+        formulas = openpyxl.load_workbook(io.BytesIO(raw),read_only=True,data_only=False,keep_links=False)
+        try:
+            for title,col in empty:
+                rows = list(formulas[title].iter_rows(min_row=10,max_row=33,min_col=col,max_col=col))
+                if len(rows)==24 and all(c.data_type=="f" for c, in rows):
+                    return f"{title} {get_column_letter(col)}10 至 {get_column_letter(col)}33 休息公式結果整欄空白"
+        finally:
+            formulas.close()
+    return ""
+
+
+_last_book_check = None
+
+
 def book_bytes(folder, name):
+    global _last_book_check
     path = folder / name
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16*1024*1024:
         abort(409)
-    before = path.stat()
-    raw = path.read_bytes()
-    if not raw or len(raw) != before.st_size or before.st_mtime_ns != path.stat().st_mtime_ns:
-        abort(409)
+    try:
+        before = path.stat()
+        raw = path.read_bytes()
+        after = path.stat()
+    except OSError:
+        raise WorkbookProblem("Excel 勤務表暫時無法讀取") from None
+    if not raw or len(raw) != before.st_size or before.st_mtime_ns != after.st_mtime_ns:
+        raise WorkbookProblem("Excel 勤務表讀取期間有變動或內容不完整")
+    # Retain only a verdict keyed by content, never workbook bytes or a filename.
+    digest = hashlib.sha256(raw).digest()
+    cached = _last_book_check
+    if cached is None or cached[0]!=digest:
+        try:
+            problem = formula_problem(raw)
+        except Exception:
+            raise WorkbookProblem("Excel 勤務表無法解析") from None
+        _last_book_check = digest,problem
+    else:
+        problem = cached[1]
+    if problem:
+        raise WorkbookProblem(problem)
     return raw
+
+
+def check_selected_book(db,month):
+    selected,files,folder = book_list(db,month)
+    if selected in files:
+        book_bytes(folder,selected)
+    elif folder.is_dir() or db.execute("SELECT 1 FROM books WHERE month=?",(month,)).fetchone():
+        raise WorkbookProblem("找不到已選擇的 Excel 勤務表")
+
+
+def book_block_reason(db,month):
+    try:
+        check_selected_book(db,month)
+    except WorkbookProblem as exc:
+        return str(exc)+"，停止更新，請檢查勤務表後重查。"
+    except (OSError,HTTPException):
+        return "勤務表無法讀取或正在變更，請稍後重查。"
+    return ""
 
 
 def rest_plans(book, members, days, only_day=None):
@@ -217,7 +305,6 @@ def make_plan_reader():
 
 def rest_edges(db,month):
     """Read the last duty day and next month repayment evidence from the selected books."""
-    from werkzeug.exceptions import HTTPException
     from zipfile import BadZipFile
     year,number = map(int,month.split("-"))
     first = datetime(year+1911,number,1)
@@ -233,7 +320,7 @@ def rest_edges(db,month):
             for day in ([date.day] if prior else range(1,calendar.monthrange(date.year,date.month)[1]+1)):
                 stamp = date.replace(day=day).date().isoformat()
                 edges[stamp] = {person:days.get(day,[]) for _,person,days in plans}
-        except (HTTPException,OSError,ValueError,TypeError,KeyError,IndexError,BadZipFile):
+        except (WorkbookProblem,HTTPException,OSError,ValueError,TypeError,KeyError,IndexError,BadZipFile):
             continue
     return edges
 
@@ -489,6 +576,8 @@ def month_books(db, month, row, data, action, now, *, team_row, response):
             abort(400)
         try:
             members = book_roster(book_bytes(folder, name), month)
+        except WorkbookProblem:
+            raise
         except Exception:
             abort(422)
         if action == "roster":
@@ -502,7 +591,13 @@ def month_books(db, month, row, data, action, now, *, team_row, response):
             db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
         selected = name
         db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
-    return response(files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
+    problem = ""
+    if action=="books" and selected in files:
+        try:
+            book_bytes(folder,selected)
+        except WorkbookProblem as exc:
+            problem = str(exc)
+    return response(bookProblem=problem,files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
                     selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
 
 
@@ -564,6 +659,10 @@ def read_worker_book(db, data, team, job, lease, *, response):
 
 
 def install_overtime(app, storage, admin_secret, gui_authorized):
+    @app.errorhandler(WorkbookProblem)
+    def invalid_book(exc):
+        return jsonify(ok=False,bookProblem=str(exc)),422
+
     read_plan = make_plan_reader()
     try:
         maintain_audit((storage()/"overtime").resolve())
@@ -774,12 +873,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action in ("preview","counts"):
                 if row and row["state"] in ("queued","confirmed","previewing","writing"):
                     abort(409)
+                if mode not in ("rest","rotation","schedule"):
+                    check_selected_book(db,month)
                 job = secrets.token_hex(16)
                 if mode in ("rest","rotation","schedule"):
                     prior = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
-                    saved = safe_result(prior)
-                    if not saved or not correction_source(prior):
-                        abort(409)
                     filename, files, folder = book_list(db,month)
                     if filename not in files or filename!=payload.get("book"):
                         abort(409)
@@ -787,6 +885,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         # Counts are advisory. Release the SQLite writer before parsing the workbook.
                         db.rollback()
                     raw = book_bytes(folder,filename)
+                    saved = safe_result(prior)
+                    if not saved or not correction_source(prior):
+                        abort(409)
                     try:
                         plans = book_roster(raw,month,with_hours=True)
                         def candidates(kind):
@@ -826,6 +927,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if (not row or row["state"] != "ready" or row["owner"] != owner or
                     any(row[k] != payload.get(k) for k in ("job","month","leader","mode"))):
                 abort(409)
+            check_selected_book(db,month)
             if mode in ("rest","rotation","schedule"):
                 review = db.execute("SELECT * FROM team_review WHERE job=?",(row["job"],)).fetchone()
                 if not review_current(db, month, review):
@@ -958,6 +1060,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
                 db.execute("UPDATE months SET state='cancelled',lease='',info='已取消' WHERE month=?", (month,))
                 return response()
+            if action in ("query","duty","restSheet","missing"):
+                check_selected_book(db,month)
             return queue_month_command(db, month, row, data, action, now, response=response)
 
     @app.post("/api/sinposmart/overtime")
@@ -984,7 +1088,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if data.get("action") == "claim":
                 return claim_worker_job(
                     db, data, now, team, book_root=BOOK_ROOT, storage=storage,
-                    rest_edges=rest_edges, response=response,
+                    rest_edges=rest_edges, response=response, book_block_reason=book_block_reason,
                 )
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
@@ -1000,6 +1104,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if phase in ("progress","failed"):
                 record_month_progress(db, row, data, now, job, phase)
             elif phase == "done":
+                if json.loads(row["command"])["action"] in ("query","duty","restSheet","missing"):
+                    reason = book_block_reason(db,row["month"])
+                    if reason:
+                        db.execute("UPDATE months SET state='failed',lease='',updated=?,info=? WHERE job=?",
+                                   (now,reason,job))
+                        return response()
                 return finish_month_job(db, row, data, now, job, response=response)
             else:
                 abort(400)
