@@ -3887,6 +3887,104 @@ process.stdout.write(JSON.stringify(states));
         self.assertFalse(check(top=["公5"]))
         self.assertEqual(check(notices={"1":[dict(state="通報衝突")]})["1"][0]["state"],"通報衝突")
 
+    def test_overtime_training_management(self):
+        import sqlite3, json
+        from contextlib import closing
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        def post(action,month="115-12",**kw):
+            return self.client.post("/admin/overtime/month",headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,month=month,**kw))
+        self.assertEqual(post("trainingSave").status_code,403)
+        self.client.post("/admin/overtime/access",headers={"X-Sinpo-Overtime":"1"},
+                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+        p=dict.fromkeys("stats approvals moves warnings pending summary".split(),[])
+        p.update(name="甲",role="隊員",number="22",personId="a"*32,details={},plan={},notes={},capacity={},gaps={},
+                 workdays=0,rest_total=0,reports=[""]*3,top=["連公"]*18+["連○"]*2+["連△"]*4+["連○"]*3+["○","⊙","○","⊙"],lower=[""]*31)
+        db=sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")
+        self.addCleanup(db.close)
+        old=[]
+        for month in ("115-12","115-11"):
+            person=p if month=="115-12" else dict(p,number="6",top=["休2"]*28+["連公"]*2,lower=[""]*30)
+            saved=json.dumps(dict(month=month,people=[person,dict(person,name="乙",number="23",personId="b"*32)],
+                                  queried="test",rule={},redDays=[19,20,25,26,27]))
+            old.append(saved)
+            db.execute("INSERT INTO months VALUES(?, 'job','done','',1,'{}',?,7,'')",(month,saved))
+        db.commit()
+        db.close()
+        fields=dict(job="job",stamp=7,title="TP訓",start="2026-11-29",end="2026-12-18",
+                    members=["a"*32],reference="核准通報第1號",hours=None,rests=["2026-12-19"],
+                    restricted=True,checks={"a"*32:dict(dates=["2026-12-21"],reason="救護科申請，已查證")})
+        for bad in (dict(start="2026-12-31"),dict(members=["c"*32]),dict(hours=0),dict(checks={"a"*32:{"dates":["2026-12-21"],"reason":""}}),dict(stamp=6)):
+            self.assertIn(post("trainingSave",**dict(fields,**bad)).status_code,(400,409))
+        self.assertEqual(post("trainingSave",**fields).status_code,200)
+        self.assertEqual(post("trainingSave",**fields).status_code,409)
+        result=post("read").json["result"]
+        rec,=result["trainings"]
+        a,b=result["people"]
+        self.assertTrue(a["training"]["19"]["rest"])
+        self.assertNotIn("training",b)
+        self.assertNotIn("21",a["office"]["pending"])
+        self.assertIn("22",a["office"]["pending"])
+        self.assertNotIn("28",a["training"])
+        self.assertEqual(post("read","115-11").json["result"]["people"][0]["training"]["29"]["title"],"TP訓")
+        edit=dict(fields,id=rec["id"],revision=rec["revision"],members=["a"*32,"b"*32])
+        self.assertEqual(post("trainingSave",**edit).status_code,200)
+        self.assertEqual(post("trainingSave",**edit).status_code,409)
+        a,b=post("read").json["result"]["people"]
+        self.assertIn("training",b)
+        self.assertIn("21",b["office"]["pending"])
+        self.assertNotIn("21",a["office"]["pending"])
+        from ambulance_bot.overtime_attendance import attach_training
+        fresh=dict(p,lower=[""]*20+["補8"]+[""]*10)
+        attach_training({"people":[fresh]},[rec],"115-12")
+        self.assertNotIn("21",fresh["training"])
+        changed=dict(p,top=p["top"][:20]+["連補"]+p["top"][21:])
+        attach_training({"people":[changed]},[rec],"115-12")
+        self.assertNotIn("21",changed["training"])
+        self.assertEqual(post("trainingArchive",job="job",stamp=7,id=rec["id"],revision=2).status_code,200)
+        self.assertNotIn("training",post("read").json["result"]["people"][0])
+        with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
+            self.assertCountEqual(old,[r[0] for r in db.execute("SELECT result FROM months")])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM team").fetchone()[0],0)
+
+    def test_overtime_training_audit(self):
+        from ambulance_bot.overtime_web import office_leave
+        def check(top, red=(), low=None, training=None):
+            p=dict(top=top,lower=low or [""]*len(top),details={},training=training or {})
+            return office_leave(p,"115-12",red,None,None)
+        for code in ["⊙","消","連消","月補","消防節假"]:
+            report=check(["請","○","請",code,"請","○","請"],[5,6])
+            self.assertEqual(report["ranges"],[dict(span="12/01～12/07",days=7)])
+            self.assertIn("不可夾",report["errors"][4])
+            self.assertIn("連○",report["errors"][6])
+            self.assertIn("連△",report["errors"][1])
+            self.assertFalse(check(["請","○","請","○","請","○",code])["days"])
+        self.assertEqual(check(["○","請","○","請","○","請","○"])["days"],[])
+        self.assertEqual(check(["請","○","請","休2","請","○","請"])["days"],[])
+        self.assertIn(2,check(["請","○","請","○","請","○","請"])["errors"])
+        self.assertIn(1,check(["請"]*7,None)["pending"])
+        self.assertIn(4,check(["連△"]*3+["補"]+["連△"]*3,low=["△"]*3+["補8"]+["△"]*3)["errors"])
+        self.assertFalse(check(["連△"]*3+["連補"]+["連△"]*3,low=["△"]*3+["補8"]+["△"]*3)["errors"])
+        tp=["連公"]*18+["連○"]*2+["連△"]*4+["連○"]*3+["○","⊙","○","⊙"]
+        result=check(tp,[19,20,25,26,27])
+        self.assertEqual(result["days"],list(range(1,28)))
+        self.assertFalse(result["errors"])
+        self.assertIn(21,result["pending"])
+        self.assertIn(3,check(["公"]*7,[3])["errors"])
+        self.assertIn(1,check(["公"]*7)["errors"])
+        self.assertIn(1,check(["公4休20"]*7,training={str(d):{"public":True,"hours":None} for d in range(1,8)})["days"])
+        self.assertIn(1,check(["公4休20"],training={"1":{"public":True,"hours":8}})["errors"])
+        self.assertIn(1,check(["休2"],training={"1":{"rest":True}})["errors"])
+        self.assertIn(1,check(["休2"],training={"1":{"during":True,"public":False}})["pending"])
+        self.assertIn(2,check(["連△"]*7,red=[2],low=["△"]*7)["errors"])
+        self.assertIn(4,check(["連△"]*3+["連消"]+["連△"]*3)["errors"])
+        self.assertIn(1,check(["連公"]*7,training={"1":{"public":True,"restricted":True}})["pending"])
+        self.assertIn(4,check(["連△"]*3+["○"]+["連補"]*3,low=["△"]*3+[""]+["補8"]*3)["errors"])
+        special={"6":{"rest":True,"title":"示範班"}}
+        self.assertFalse(check(["連公"]*5+["連○","連補"],training=special)["pending"].get(6))
+        self.assertIn(6,check(["連公"]*5+["○","連補"],training=special)["errors"])
+        self.assertFalse(check(["公"]*5+["○","○"],[6,7])["days"])
+
     def test_overtime_continuous_leave(self):
         from ambulance_bot.overtime_web import office_leave,correction_items
         def check(top,lower,red=(19,20),previous=None):

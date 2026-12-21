@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='2026.12.21.1302') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='2026.12.21.1933') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='2026.12.21.2201') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='training-1') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='training-1') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='training-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -83,7 +83,7 @@
       <section id="teamCard">
         <button id="teamOpen" title="全隊勤務基準表"><svg aria-hidden="true"><use href="#ot-edit"/></svg>預排與校正</button>
       </section>
-      <button id="noticeOpen" type="button">全隊公假通報</button>
+      <button id="noticeOpen" type="button">公假與訓練管理</button>
     </div>
     <div id="teamLive" class="panel" role="status" hidden></div>
     <div id="bookState" role="status"></div>
@@ -213,6 +213,36 @@
 </dialog>
 <dialog id="noticeDialog" aria-labelledby="noticeTitle">
   <div class="row"><h2 id="noticeTitle"></h2><button class="primary" id="addNotice">＋ 補充通報</button><button id="printNotices">列印通報摘要</button><button id="closeNotices" class="plain">關閉</button></div>
+  <div class="segments" id="noticeModes" aria-label="管理類別">
+    <button id="noticeTab" aria-pressed="true">公假通報</button>
+    <button id="trainingTab" aria-pressed="false">訓練管理</button>
+  </div>
+  <section id="trainingPanel" hidden>
+    <div class="row"><strong id="trainingCount"></strong><button class="primary" id="newTraining">＋ 新增訓練</button></div>
+    <p id="trainingMessage" role="status"></p>
+    <div id="trainingList"></div>
+    <form id="trainingForm" hidden>
+      <h3 id="trainingHeading"></h3>
+      <div class="trainingGrid">
+        <label>訓練名稱<input id="trainingName" maxlength="100" required placeholder="例如 TP 訓"></label>
+        <label>通報或核准依據<input id="trainingRef" maxlength="180" required placeholder="輸入核准文號，或從公假通報帶入"></label>
+        <label>訓練開始日<input id="trainingStart" type="date" required></label>
+        <label>訓練結束日<input id="trainingEnd" type="date" required></label>
+        <label>每日核准工時<input id="trainingHours" type="number" min="1" max="24" placeholder="未載明或每日不同請留空"></label>
+        <label>指定或補給輪休日期<input id="trainingRests" placeholder="2026-12-19、2026-12-20"></label>
+      </div>
+      <fieldset><legend>參訓人員 · 可複選</legend><div id="trainingMembers"></div></fieldset>
+      <label class="row"><input id="trainingRestricted" type="checkbox">跨單位受訓，部分差勤可能無法查閱</label>
+      <section id="trainingProof" hidden>
+        <small>僅填已向原單位核實的本月空白差勤。假別改變或差勤紀錄出現時，系統會重新核對。</small>
+        <div id="trainingChecks"></div>
+      </section>
+      <p id="trainingError" role="alert"></p>
+      <div class="row"><small>只保存至超勤管理，異常僅提示。日期請用西元年，以頓號分隔。</small>
+        <button type="button" id="trainingCancel">取消</button><button class="primary" id="trainingSave">確認儲存</button>
+      </div>
+    </form>
+  </section>
   <p id="noticeCount"></p>
   <div id="noticeContent"></div>
 </dialog>

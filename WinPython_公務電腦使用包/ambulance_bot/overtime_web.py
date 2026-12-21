@@ -29,7 +29,7 @@ from .overtime_attendance import (
     travel_review,
     approved_public_hours,
     keep_public_notice,
-    office_leave,
+    office_leave, training_records, save_training, attach_training,
 )
 from .overtime_corrections import (
     change_review,
@@ -411,6 +411,7 @@ def _report_snapshot(db, month, row, now, folder, seconds, limits, annual):
         ("SELECT * FROM rest_reasons WHERE month=?", (month,)),
         ("SELECT * FROM public_reasons WHERE month IN (?,?,?)", (month, *adjacent)),
         ("SELECT * FROM notice_links WHERE month IN (?,?,?)", (month, *adjacent)),
+        ("SELECT id,revision FROM training_periods WHERE active=1", ()),
     ):
         include([tuple(item) for item in db.execute(query, args)])
     sources = {}
@@ -455,7 +456,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review'
+        'travel_review','training_periods'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -463,9 +464,10 @@ _SCHEMA_CHECK = """
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    # 24 tables and two small indexes containing only queued / unsaved screenshots.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 26:
+    # 25 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 27:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS training_periods (id INTEGER PRIMARY KEY, revision INTEGER, active INTEGER, info TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
                "secret TEXT, failures INTEGER, retry INTEGER)")
     db.execute("CREATE TABLE IF NOT EXISTS months (month TEXT PRIMARY KEY, job TEXT, state TEXT, "
@@ -1008,9 +1010,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action in ("trainingSave","trainingArchive"):
+                save_training(db,row,data,safe_result(row))
+                return response()
             if action=="excelOnly":
                 active = team_row(db,now)
                 if (not row or row["state"] not in ("done","failed","cancelled") or not safe_result(row)
@@ -1151,11 +1156,14 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     y,m = map(int,month.split("-"))
     first = datetime(y+1911,m,1)
+    records = training_records(db)
+    attach_training(result,records,month)
     def adjacent(date):
         key = f"{date.year-1911}-{date.month:02}"
         saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
         if saved:
             attach_manual_notices(db,saved)
+            attach_training(saved,records,key)
             for index,reasons in day_reasons(db,key,saved,public=True).items():
                 saved["people"][int(index)]["publicReasons"] = reasons
         members = {}
@@ -1185,18 +1193,22 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     after = adjacent(first+timedelta(days=31))
     red = result.get("redDays") or None
     source = "輪休基準表"
+    try:
+        raw = calendar_file.read_text("utf8") if sources is None else sources["office_calendar.json"]
+        official = json.loads(raw).get(month) if raw is not None else None
+        if not isinstance(official,list) or not all(type(d)==int and 1<=d<=31 for d in official):
+            official = None
+    except (OSError,ValueError,AttributeError):
+        official = None
+    conflicts = set(red)^set(official) if red and official else set()
     if not red:
-        try:
-            raw = calendar_file.read_text("utf8") if sources is None else sources["office_calendar.json"]
-            red = json.loads(raw).get(month) if raw is not None else None
-        except (OSError,ValueError,AttributeError):
-            red = None
+        red = official or None
         source = "人事行政總處辦公日曆" if red else "待查"
     limits = hour_limits(db,month)
     reasons = day_reasons(db,month,result,public=True)
     for index,p in enumerate(result["people"]):
         key = staff_key(p)
-        person = dict(p,publicReasons=reasons.get(str(index),{}))
+        person = dict(p,publicReasons=reasons.get(str(index),{}),calendarConflicts=conflicts)
         info = office_leave(person,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):

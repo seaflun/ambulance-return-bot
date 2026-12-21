@@ -124,6 +124,22 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("訓練登記只取代缺少來源的提醒，保留衝突、未確認差勤與原始資料",()=>{
+  const x={top:["⊙","連公","⊙"],lower:["","",""],details:{2:[["連休(公假)","08–20","8",""]]},
+    training:{2:{public:true,title:"TP訓",hours:null,reference:"通報一",restricted:true}},
+    warnings:["2日差勤待確認：原排公假，未見整日差勤紀錄"]};
+  const copy=structuredClone(x), r=run(x);
+  assert.deepEqual(x,copy);
+  assert.ok(!r.issues.includes("公假通報待確認")&&!r.issues.includes("公假待補"));
+  assert.ok(r.leaveInfo.has(2));
+  assert.equal(r.evidence[0].ref.state,"訓練已登記");
+  assert.ok(run({...x,notices:{2:[{state:"工時不符"}]}}).issues.includes("通報工時不符"));
+  assert.ok(run({...x,notices:{2:[{state:"通報衝突"}]}}).issues.includes("公假通報待確認"));
+  const manual={2:{...x.training[2],confirmed:true,reason:"已向原單位核實"}};
+  assert.ok(!run({...x,training:manual}).leaveInfo.has(2));
+  assert.ok(run({...x,training:manual,lower:["","補",""]}).leaveInfo.has(2));
+  assert.ok(run({...x,training:manual,warnings:["2日勤務登打錯誤：差勤為補休，勤務為公假"]}).leaveErrors.has(2));
+});
 test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>{
   const {sameBusyReport}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   const source=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");

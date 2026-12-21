@@ -253,6 +253,135 @@ def keep_public_notice(previous, result):
                 p.setdefault("notices",{})[key] = refs
 
 
+def training_records(db):
+    return [dict(json.loads(info),id=key,revision=revision) for key,revision,info in
+            db.execute("SELECT id,revision,info FROM training_periods WHERE active=1 ORDER BY id DESC")]
+
+
+def save_training(db,row,data,result):
+    """Website-only settings, serialized with the month transaction and never sent to a Worker."""
+    if (not result or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
+            or row["state"] in ("queued","running")):
+        abort(409)
+    records = training_records(db)
+    key = data.get("id")
+    previous = next((r for r in records if r["id"]==key),None)
+    if key is not None and (type(key)!=int or not previous or previous["revision"]!=data.get("revision")):
+        abort(409)
+    if data["action"]=="trainingArchive":
+        if not previous:
+            abort(409)
+        db.execute("UPDATE training_periods SET active=0,revision=revision+1 WHERE id=?",(key,))
+        return
+    def field(k,limit):
+        value=data.get(k,"")
+        if not isinstance(value,str) or len(value)>limit or not value.strip():
+            abort(400)
+        return value.strip()
+
+    def date(value):
+        if not isinstance(value,str) or not re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}",value):
+            abort(400)
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            abort(400)
+
+    start,end=date(data.get("start")),date(data.get("end"))
+    if start>end:
+        abort(400)
+    ids=data.get("members")
+    people={p["personId"]:p["name"] for p in result["people"] if p.get("personId")}
+    if (not isinstance(ids,list) or not ids or not all(isinstance(k,str) and k in people for k in ids)
+            or len(ids)!=len(set(ids))):
+        abort(400)
+    if previous and any(people.get(k)!=name for k,name in previous["members"].items()):
+        abort(409)
+    hours,restricted=data.get("hours"),data.get("restricted")
+    if type(restricted)!=bool or hours is not None and (type(hours)!=int or not 1<=hours<=24):
+        abort(400)
+    def dates(values):
+        if not isinstance(values,list) or any(date(v)<start for v in values):
+            abort(400)
+        return sorted(set(values))
+
+    rests=dates(data.get("rests",[]))
+    requested=data.get("checks",{})
+    if not isinstance(requested,dict) or requested and (not restricted or not set(requested)<=set(ids)):
+        abort(400)
+    checks={}
+    for member,entry in requested.items():
+        if not isinstance(entry,dict):
+            abort(400)
+        reason=entry.get("reason")
+        selected=dates(entry.get("dates"))
+        if not selected or set(selected)&set(rests) or not isinstance(reason,str) or not 1<=len(reason.strip())<=120:
+            abort(400)
+        person=next(p for p in result["people"] if p.get("personId")==member)
+        prior=previous["checks"].get(member,{}) if previous else {}
+        tops={}
+        for value in selected:
+            if value in prior.get("tops",{}):
+                tops[value]=prior["tops"][value]
+                continue
+            when=date(value)
+            i=when.day-1
+            if (f"{when.year-1911}-{when.month:02}"!=row["month"] or person["lower"][i].strip()
+                    or not re.search("[公△請補病事榮喪產婚特生家娩流陪安原器災疫❤]",person["top"][i])):
+                abort(400)
+            tops[value]=person["top"][i]
+        checks[member]=dict(tops=tops,reason=reason.strip())
+    info=dict(title=field("title",100),reference=field("reference",180),start=data["start"],end=data["end"],
+              members={k:people[k] for k in ids},hours=hours,rests=rests,restricted=restricted,checks=checks)
+
+    def extra(record,member):
+        return set(record["rests"]).union(record["checks"].get(member,{}).get("tops",{}))
+
+    for other in records:
+        if other["id"]==key:
+            continue
+        for member in set(ids).intersection(other["members"]):
+            a,b=extra(info,member),extra(other,member)
+            if (info["start"]<=other["end"] and other["start"]<=info["end"] or a&b
+                    or any(other["start"]<=v<=other["end"] for v in a)
+                    or any(info["start"]<=v<=info["end"] for v in b)):
+                abort(409)
+    encoded=json.dumps(info,ensure_ascii=False)
+    if previous:
+        db.execute("UPDATE training_periods SET info=?,revision=revision+1 WHERE id=?",(encoded,key))
+    else:
+        db.execute("INSERT INTO training_periods(revision,active,info) VALUES(1,1,?)",(encoded,))
+
+
+def attach_training(result,records,month):
+    y,m=map(int,month.split("-"))
+    prefix=f"{y+1911}-{m:02}-"
+    relevant=[]
+    for record in records:
+        if not (record["start"]<=prefix+"31" and record["end"]>=prefix+"01" or
+                any(v.startswith(prefix) for v in record["rests"]) or
+                any(v.startswith(prefix) for check in record["checks"].values() for v in check["tops"])):
+            continue
+        relevant.append(record)
+        for person in result["people"]:
+            if record["members"].get(person.get("personId"))!=person["name"]:
+                continue
+            for d,top in enumerate(person["top"],1):
+                date=prefix+f"{d:02}"
+                during=record["start"]<=date<=record["end"]
+                rest=date in record["rests"]
+                check=record["checks"].get(person["personId"],{})
+                confirmed=check.get("tops",{}).get(date)==top and not person["lower"][d-1].strip()
+                if not (during or rest or confirmed):
+                    continue
+                public=during and not rest and "公" in top and not person.get("travel",{}).get(str(d))
+                person.setdefault("training",{})[str(d)]=dict(title=record["title"],during=during,rest=rest,public=public,
+                    restricted=record["restricted"],confirmed=confirmed,reason=check["reason"] if confirmed else "",
+                    hours=record["hours"],reference=record["reference"])
+    if relevant:
+        result["trainings"]=relevant
+
+
 def office_leave(person, month, red, previous, following, minimum=7, public_min=8):
     """Only explicit consecutive rotations may extend the leave endpoints."""
     year, number = map(int,month.split("-"))
@@ -265,7 +394,12 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
     def finish():
         while run and not run[-1][2] and run[-1][1]!="連○":
             run.pop()
-        if len(run)<minimum or not any(r[2] for r in run):
+        # Ordinary rotations and excluded codes cannot establish the endpoints.
+        # Keep explicit 連○ at the edges for already converted leave and its notes.
+        anchors = [i for i,r in enumerate(run) if r[2]]
+        converted = all(r[1].startswith("連") for r in run)
+        if (not anchors or len(run)<minimum or
+                (anchors[-1]-anchors[0]+1<minimum and not converted)):
             run.clear()
             return
         local = [r for r in run if r[0].month==number]
@@ -279,10 +413,21 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
         for date,top,kind,partial,reason,raw in local:
             d = date.day
             out["days"].append(d)
-            if "⊙" in top:
+            training = person.get("training",{}).get(str(d),{})
+            if "⊙" in top or "⊙" in raw:
                 flag(out["errors"],d,"內勤連休不可夾月輪休")
                 continue
+            if "消" in top or "消" in raw:
+                flag(out["errors"],d,"內勤連休不可夾消防節假")
+                continue
+            if d in person.get("calendarConflicts",()):
+                flag(out["pending"],d,"公務日曆與輪休基準表紅字不同，請核對")
+                continue
             if uncertain or red is None:
+                continue
+            if training.get("rest"):
+                if top!="連○":
+                    flag(out["errors"],d,"訓練指定輪休應登連○")
                 continue
             registered = [r for r in person["details"].get(str(d),[]) if len(r)>=3 and str(r[0]).startswith("連休")]
             if kind and kind!="公" and registered and sum(int(r[2]) for r in registered if str(r[2]).isdigit())!=8:
@@ -291,21 +436,29 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 flag(out["pending"],d,"非紅字連休，請核對訓練指定輪休")
                 continue
             if kind=="公" and ("公" in top or "□" in top):
-                # Training hours remain subject to the notice check.
+                # Retain the separate check for hourly training duty on workdays.
+                if d in red:
+                    flag(out["errors"],d,"內勤紅字日應登連○")
+                elif top=="公":
+                    flag(out["errors"],d,"內勤應登連公")
                 continue
             expected = "連○" if d in red else "連"+kind if kind else ""
             if not expected:
-                flag(out["errors"],d,"內勤上班日缺假別")
+                flag(out["errors"],d,"內勤上班日缺假別，應核對連請或連補")
             elif top!=expected:
                 flag(out["errors"],d,"內勤應登"+expected)
             if d not in red and kind:
                 if not raw:
-                    flag(out["pending"],d,"內勤差勤假別待查")
+                    if not training.get("confirmed"):
+                        flag(out["pending"],d,"跨單位差勤待確認" if training.get("restricted") else "內勤差勤假別待查")
                 elif kind=="補" and raw!="補8":
                     flag(out["errors"],d,"內勤補休應請8小時")
                 elif kind!="補" and raw not in (kind,kind+"8"):
                     flag(out["errors"],d,"內勤應請8小時")
-        if not uncertain and red is not None and not out["errors"].keys() & {r[0].day for r in local}:
+        invalid = any(r[0].day in out["errors"] for r in local)
+        if invalid and not uncertain:
+            out.setdefault("ranges",[]).append(dict(span=f"{start:%m/%d}～{end:%m/%d}",days=len(run)))
+        if not uncertain and red is not None and not invalid:
             # Link only public days and subsequent compensatory leave in the same spell.
             days = [date.day for date,top,kind,_,_,_ in local
                     if date.day not in red and kind=="公" and re.fullmatch(r"(?:公\d+|休\d+)+",top)
@@ -341,13 +494,19 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
             leave = re.fullmatch(r"連?([△補病事公榮喪產婚特生家娩流陪安原器災疫消❤])(\d*)",raw or top)
             kind = leave[1] if leave else ""
             partial = False
-            if re.search(r"[公□]\d",top) or top in ("公","連公"):
+            top = top.replace("月補","⊙").replace("消防節假","消")
+            raw = raw.replace("月補","⊙").replace("消防節假","消")
+            excluded = any(re.fullmatch(r"連?[⊙消](?:8|12)?",v) for v in (top,raw))
+            if excluded:
+                kind = ""
+            elif re.search(r"[公□]\d",top) or top in ("公","連公"):
                 recognized = 8 if top in ("公","連公") else sum(map(int,re.findall(r"[公□](\d+)",top)))
                 refs = p.get("notices",{}).get(str(i+1),[])
                 approved = approved_public_hours(refs)
                 if len(refs)==1 and refs[0].get("manual"):
                     approved = sum(b-a for a,b in map(notice_span,refs[0]["hours"]))
-                if (approved if approved is not None else recognized) < max(8,public_min):
+                training = p.get("training",{}).get(str(i+1),{})
+                if not training.get("public") and (approved if approved is not None else recognized) < max(8,public_min):
                     finish()
                     continue
                 kind = "公"
@@ -360,10 +519,10 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 kind = "補"
             elif kind:
                 partial = bool(leave[2] and leave[2] not in ("8","12") or
-                               re.search(r"[△補]\d+休",top) or kind=="補" and raw=="補8" and top!="連補")
+                               re.search(r"[△補]\d+休",top))
             elif re.match(r"[補△]\d",raw):
                 kind,partial = raw[0],True
-            if not kind and top not in ("○","⊙","連○","連⊙"):
+            if not kind and not excluded and top not in ("○","連○"):
                 finish()
             elif run or kind or top=="連○":
                 reason = p.get("publicReasons",{}).get(str(i+1),"") if top=="連公" else ""
@@ -371,6 +530,25 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 run.append((date,top,kind,partial,reason,raw))
     finish()
     for day,top in enumerate(person["top"],1):
+        training = person.get("training",{}).get(str(day),{})
+        lower = person["lower"][day-1].strip()
+        if training.get("rest") and day not in out["days"] and top.strip() not in ("○","連○"):
+            flag(out["errors"],day,"訓練指定輪休與勤務不符")
+        if (training.get("during") and not training.get("public") and not training.get("rest")
+                and top.strip() not in ("○","連○") and not person.get("travel",{}).get(str(day))):
+            flag(out["pending"],day,"訓練期間未見公假，請核對勤務或訓練日期")
+        if training.get("public"):
+            if training.get("restricted") and not lower and not training.get("confirmed"):
+                flag(out["pending"],day,"跨單位差勤待確認")
+            hours = training.get("hours")
+            if hours is not None:
+                rows = [r for r in person["details"].get(str(day),[]) if len(r)>=3 and "公假" in r[0]]
+                actual = sum(int(r[2]) for r in rows if str(r[2]).isdigit()) if rows else sum(
+                    int(h) for h in re.findall(r"[公□](\d+)",top))
+                if not actual or any(not str(r[2]).isdigit() for r in rows):
+                    flag(out["pending"],day,"訓練公假登打工時待核")
+                elif actual!=hours:
+                    flag(out["errors"],day,f"訓練公假核准 {hours} 小時，勤務登打 {actual} 小時")
         if "連" in top and day not in out["days"]:
             edge = (day<minimum and previous is None) or (day>len(person["top"])-minimum+1 and following is None)
             flag(out["pending"] if edge else out["errors"],day,

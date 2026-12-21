@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.22.0005">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.22.0005') }}</p>
+          <h3>超勤公假與訓練管理、內勤請假自動查核</h3>
+        </div>
+        <span class="update-card__versions">2026.12.22.0005</span>
+      </header>
+      <ul>
+        <li>從公假通報建立多人跨月訓練，記錄指定輪休與個別跨單位查證依據，工時未固定可留空。</li>
+        <li>自動查核連續請假天數、紅字日及夾入的月補或消防節假。僅提示異常和待確認日期，不自動校正或寫入 GSheet。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.21.2201">
       <header class="update-card__header">
         <div>

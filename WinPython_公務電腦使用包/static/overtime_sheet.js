@@ -187,7 +187,8 @@ function monthlyEvents(p,month,plan,reasons,through){
   }
   p.top.forEach((upper,i)=>{
     const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
-    const entered=upper.trim()==="連公"&&p.publicReasons?.[d];
+    const entered=(upper.trim()==="連公"&&p.publicReasons?.[d])||
+      (p.training?.[d]?.public&&p.training[d].title);
     const sources=(p.notices?.[d]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
     const leaveNote=why=>sources.length?"公假 "+(entered||clean(why)||
       [...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補"):undefined;
@@ -242,7 +243,11 @@ function noticeEvidence(p){
   p.top.forEach((upper,i)=>{
     const d=i+1, entries=(p.details[d]||[]).filter(([kind])=>kind.includes("公假"));
     if(!entries.length&&!/[公□●路]/.test(upper+p.lower[i]))return;
-    const refs=p.notices?.[d]||[{state:"尚未查閱"}];
+    const training=p.training?.[d];
+    let refs=p.notices?.[d]||[{state:"尚未查閱"}];
+    if(training?.public&&!p.travel?.[d]&&refs.length===1&&["尚未查閱","查無通報"].includes(refs[0].state)){
+      refs=[{state:"訓練已登記",training,title:training.title}];
+    }
     const reason=(upper.trim()==="連公"&&p.publicReasons?.[d])||[...new Set(entries.map(e=>e[3]).filter(Boolean))].join("、")||"公假";
     for(const ref of refs){
       const travel=travelPassed(p,d);
@@ -506,7 +511,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(p.travel?.[d]==="mismatch")errors.add(d+" 日路程假與登打不符");
     else if(ref.state==="差勤待核")when(d,"公假差勤待核");
     else if(ref.state==="工時不符")when(d,"通報工時不符");
-    else if(ref.state!=="符合")when(d,"公假通報待確認");
+    else if(!["符合","訓練已登記"].includes(ref.state))when(d,"公假通報待確認");
     if(ref.state!=="差勤待核"&&/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
   }
   for(const [d,msg] of Object.entries(p.office?.errors||{}))errors.add(d+" 日"+msg);
@@ -591,7 +596,11 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(body.includes("原因待補"))when(day,"遞補事由待補");
   }
   const leaveErrors=new Map(),sourceDays=new Map(),leaveInfo=new Map();
-  const warnings=p.warnings.filter(w=>!verifiedPublicWarning(p,w));
+  const warnings=p.warnings.filter(w=>{
+    const day=/^(\d+)日差勤待確認：/.exec(w)?.[1];
+    if(day&&p.training?.[day]?.confirmed&&!p.lower[day-1]?.trim())return false;
+    return !verifiedPublicWarning(p,w);
+  });
   for(const warning of warnings){
     const attendance=warning.match(/^(\d{1,2})日(臨時請假|勤務登打錯誤|差勤待確認)：(.+)$/);
     if(attendance&&+attendance[1]>=1&&+attendance[1]<=p.top.length){

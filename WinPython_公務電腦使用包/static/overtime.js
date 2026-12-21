@@ -239,6 +239,10 @@ async function api(path, payload) {
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
+    if(payload.action?.startsWith("training")){
+      if(r.status===409)throw new Error("同一人訓練日期重疊，或資料已變更。請重新核對訓練與名冊。");
+      if(r.status===400)throw new Error("請核對日期、參訓人員及確認依據。人工確認限本月有請假且差勤空白的日期，不含指定輪休。");
+    }
     if(r.status===409&&payload.action==="excelOnly")throw new Error("請核對所選勤務表、超勤 Worker 與總表狀態，並先結束預排或校正。");
     if(r.status===422){
       const {bookProblem:problem}=await r.json().catch(()=>({}));
@@ -865,7 +869,7 @@ function futureNotes(row){
 }
 const business={
   all:["全部業務",()=>true],public:["公假紀錄",r=>r.leave.length],
-  notices:["公假通報待確認",r=>r.evidence.some(e=>e.ref.state!=="符合")],
+  notices:["公假通報待確認",r=>r.evidence.some(e=>!["符合","訓練已登記"].includes(e.ref.state))],
   stops:["停休紀錄",r=>r.stops.length],pending:["停休用途待查",r=>r.pending],
   gaps:["休息時數不足",r=>r.restIssue],monthly:["月輪休異常",r=>r.monthIssue&&(!r.open||r.monthly>r.quota)]
 };
@@ -990,6 +994,7 @@ function noticeLink(ref){
   return a;
 }
 function noticeStatus(ref){
+  if(ref.training)return ref.title+" · "+(ref.training.hours==null?"工時未固定":"每日核准 "+ref.training.hours+" 小時");
   if(ref.state==="差勤待核")return (ref.linkedDay?"通報與路程登打相符":"通報與勤務相符")+" · 差勤待核";
   if(ref.linkedDay)return ref.travel?"路程假符合":"路程登打待確認";
   if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
@@ -1038,19 +1043,148 @@ function noticeLine(ref,compact=false){
   }
   return line;
 }
+let trainingBusy=false,trainingDraft=null;
+function noticeMode(training){
+  $("trainingPanel").hidden=!training;
+  for(const id of ["noticeCount","noticeContent","printNotices","addNotice"])$(id).hidden=training;
+  $("noticeTab").setAttribute("aria-pressed",String(!training));
+  $("trainingTab").setAttribute("aria-pressed",String(training));
+  if(training)trainingList();
+}
+function trainingList(message=""){
+  trainingDraft=null;
+  $("trainingForm").hidden=true;
+  $("trainingList").hidden=$("newTraining").hidden=false;
+  const records=data()?.trainings||[];
+  $("trainingCount").textContent=month()+" · "+records.length+" 筆訓練";
+  $("trainingMessage").textContent=message||"訓練可跨月。未列每日工時時，只核對假別與日期，不推算工時。";
+  const list=$("trainingList");
+  list.replaceChildren();
+  if(!records.length)list.append(el("p","本月尚無訓練。可新增，或從公假通報帶入人員與通報資料。"));
+  const roster=new Map(data().people.map(p=>[p.personId,p.name]));
+  for(const record of records){
+    const card=el("article"),body=el("div"),edit=el("button","編輯"),archive=el("button","停用");
+    body.append(el("strong",record.title),el("p",record.start+" ～ "+record.end+"　"+Object.values(record.members).join("、")),
+      el("small",record.reference+" · "+(record.hours==null?"工時未固定":"每日 "+record.hours+" 小時")+(record.restricted?" · 跨單位":"")));
+    if(record.rests.length)body.append(el("small","指定輪休 "+record.rests.join("、")));
+    for(const [id,check] of Object.entries(record.checks))
+      body.append(el("small",record.members[id]+" 人工確認 "+Object.keys(check.tops).join("、")+" · "+check.reason));
+    if(Object.entries(record.members).some(([id,name])=>roster.get(id)!==name)){
+      edit.disabled=true;
+      body.append(el("small","本月名冊無法完整對應，請回原月份編輯。"));
+    }
+    edit.onclick=()=>editTraining(record);
+    archive.onclick=()=>{
+      if(confirm("停用「"+record.title+"」？各月份將停止套用，原勤務、差勤與通報不變。"))
+        saveTraining("trainingArchive",{id:record.id,revision:record.revision});
+    };
+    card.append(body,edit,archive);list.append(card);
+  }
+}
+function editTraining(record={}){
+  noticeMode(true);
+  trainingDraft={id:record.id,revision:record.revision,job:current.job,stamp:current.stamp,month:month()};
+  $("trainingForm").reset();
+  $("trainingForm").hidden=false;
+  $("trainingList").hidden=$("newTraining").hidden=true;
+  $("trainingHeading").textContent=record.id?"編輯訓練":"新增訓練";
+  $("trainingMessage").textContent=record.prefill?"已依通報列出人員與本月相關日期，請核對實際訓練起迄日再儲存。":"";
+  $("trainingError").textContent="";
+  for(const [suffix,value] of Object.entries({Name:record.title,Ref:record.reference,Start:record.start,
+    End:record.end,Hours:record.hours,Rests:record.rests?.join("、")}))
+    $("training"+suffix).value=value??"";
+  $("trainingRestricted").checked=!!record.restricted;
+  $("trainingProof").hidden=!record.restricted;
+  $("trainingChecks").replaceChildren();
+  $("trainingMembers").replaceChildren(...data().people.map(p=>{
+    const label=el("label"),box=el("input");
+    box.type="checkbox";box.disabled=!p.personId;box.value=p.personId||"";
+    box.checked=!!p.personId&&record.members?.[p.personId]===p.name;
+    if(p.personId){
+      const row=el("div"),days=el("input"),reason=el("input"),check=record.checks?.[p.personId];
+      row.dataset.member=p.personId;
+      days.placeholder="核實日期，例如 2026-12-21";reason.placeholder="人工確認依據";reason.maxLength=120;
+      days.setAttribute("aria-label",p.name+" 核實日期");reason.setAttribute("aria-label",p.name+" 確認依據");
+      days.value=check?Object.keys(check.tops).join("、"):"";
+      reason.value=check?.reason||"";
+      row.hidden=!box.checked;
+      row.append(el("strong",p.number+" 番 "+p.name),days,reason);
+      $("trainingChecks").append(row);
+      box.onchange=()=>{row.hidden=!box.checked;};
+    }
+    label.append(box,(p.number||"—")+" "+p.name+(p.personId?"":"（身分待核）"));
+    return label;
+  }));
+  $("trainingName").focus();
+}
+function trainingFromNotice(ref,rows){
+  const targets=rows.filter(e=>!e.ref.linkedDay&&!e.ref.travel);
+  const dates=targets.map(e=>String(1911+Number($("year").value))+"-"+$("month").value+"-"+String(e.d).padStart(2,"0")).sort();
+  const source=ref.sheet||ref;
+  const location=source.month&&source.tab&&source.row?source.month+" "+source.tab+" 日第 "+source.row+" 列 · ":"補充通報 · ";
+  editTraining({prefill:true,title:ref.title.slice(0,100),reference:(location+ref.title).slice(0,180),
+    start:dates[0],end:dates.at(-1),members:Object.fromEntries(targets.map(({p})=>[p.personId,p.name]))});
+}
+async function saveTraining(action,fields){
+  if(trainingBusy)return;
+  const target=action==="trainingSave"?$("trainingError"):$("trainingMessage");
+  const key=month();
+  if(working||["queued","running"].includes(current.state)){
+    target.textContent="請等待查詢完成再儲存。";return;
+  }
+  trainingBusy=true;$("trainingSave").disabled=true;
+  try{
+    await api("month",{action,month:key,job:current.job,stamp:current.stamp,...fields});
+    if(month()!==key)return;
+    await reload();
+    if($("noticeDialog").open&&data()&&month()===key){
+      showNotices();noticeMode(true);
+      trainingList(action==="trainingSave"?"已儲存，查核提示已更新。":"已停用訓練。");
+    }
+  }catch(e){target.textContent=e.message;}
+  finally{trainingBusy=false;$("trainingSave").disabled=false;}
+}
+$("trainingForm").onsubmit=e=>{
+  e.preventDefault();
+  if(!trainingDraft||trainingDraft.month!==month())return;
+  const val=id=>$("training"+id).value.trim(),restricted=$("trainingRestricted").checked;
+  const dates=value=>[...new Set(value.split(/[、,，\s]+/).filter(Boolean))];
+  const members=[...$("trainingMembers").querySelectorAll("input:checked")].map(b=>b.value);
+  const checks={};
+  let problem="";
+  if(restricted)for(const row of $("trainingChecks").children){
+    if(row.hidden)continue;
+    const [days,reason]=row.querySelectorAll("input");
+    const selected=dates(days.value);
+    if(selected.length!==0&&reason.value.trim())checks[row.dataset.member]={dates:selected,reason:reason.value.trim()};
+    else if(selected.length||reason.value.trim())problem="請逐人填寫核實日期與確認依據，或兩欄均留空。";
+  }
+  if(!members.length)problem="請選擇參訓人員。";
+  else if(val("Start")>val("End"))problem="結束日不得早於開始日。";
+  $("trainingError").textContent=problem;
+  if(problem)return;
+  saveTraining("trainingSave",{...trainingDraft,title:val("Name"),reference:val("Ref"),members,
+    start:val("Start"),end:val("End"),hours:val("Hours")?Number(val("Hours")):null,rests:dates(val("Rests")),restricted,checks});
+};
+$("trainingRestricted").onchange=()=>{$("trainingProof").hidden=!$("trainingRestricted").checked;};
+$("noticeTab").onclick=()=>noticeMode(false);
+$("trainingTab").onclick=()=>noticeMode(true);
+$("newTraining").onclick=()=>editTraining();
+$("trainingCancel").onclick=()=>trainingList();
 function showNotices(focusToken){
+  noticeMode(false);
   const panel=$("noticeContent");
   panel.replaceChildren();
   const all=audits.flatMap(r=>r.evidence.map(e=>({...e,p:r.p})));
-  const pending=({ref})=>!ref.source||ref.state!=="符合";
+  const pending=({ref})=>!ref.training&&(!ref.source||ref.state!=="符合");
   const grouped=new Map();
   for(const entry of all){
     const {ref}=entry;
-    const key=ref.source?[ref.source,ref.tab,ref.row].join("/"):"missing";
+    const key=ref.training?"training/"+ref.training.reference+"/"+ref.title:ref.source?[ref.source,ref.tab,ref.row].join("/"):"missing";
     if(!grouped.has(key))grouped.set(key,[]);
     grouped.get(key).push(entry);
   }
-  $("noticeTitle").textContent=month()+" 全隊公假通報";
+  $("noticeTitle").textContent=month()+" 公假與訓練管理";
   const dutyOnly=rows=>rows.filter(e=>e.ref.state==="差勤待核").length;
   const awaiting=dutyOnly(all);
   $("noticeCount").textContent=all.length+" 筆公假紀錄 · 通報待確認 "+(all.filter(pending).length-awaiting)+
@@ -1062,17 +1196,17 @@ function showNotices(focusToken){
     const ref=(rows.find(e=>!e.ref.linkedDay)||rows[0]).ref, block=el("details"),summary=el("summary");
     const names=[...new Set(rows.map(({p})=>p.number+" 番 "+p.name))];
     const count=rows.filter(pending).length;
-    const badge=el("span",count?(count===dutyOnly(rows)?"差勤待核 ":"待確認 ")+count+" 筆":"已核對");
+    const badge=el("span",count?(count===dutyOnly(rows)?"差勤待核 ":"待確認 ")+count+" 筆":ref.training?"訓練已登記":"已核對");
     badge.className="badge "+(count?"review":"done");
     const title=el("div");
-    title.append(el("strong",ref.source?ref.title:"缺少通報來源"),el("small",names.join("、")));
+    title.append(el("strong",ref.source||ref.training?ref.title:"缺少通報來源"),el("small",names.join("、")));
     summary.append(title,badge);
     block.append(summary);
     const table=el("table"),head=table.createTHead().insertRow(),body=table.createTBody();
     for(const label of ["日期","人員","事由","差勤","工時","檢核結果"])head.append(el("th",label));
     for(const {p,d,reason,ref:item} of rows.sort((a,b)=>a.d-b.d)){
       const period=p.public_leave?.[d]?.join("、")||"待核";
-      const hours=item.travel||item.linkedDay?"—":item.hours?.join("、")||"待確認";
+      const hours=item.training?(item.training.hours??"未載明"):item.travel||item.linkedDay?"—":item.hours?.join("、")||"待確認";
       const tr=body.insertRow();
       for(const value of [d+" 日",p.number+" 番 "+p.name,item.linkedDay?"路程假":reason,period,hours,noticeStatus(item)])
         tr.insertCell().textContent=value;
@@ -1114,7 +1248,12 @@ function showNotices(focusToken){
       const links=el("div");
       links.className="row";links.append(link,sheet);
       block.append(el("p",ref.excerpt||"通報未列工時計算，請查看原文及附件。"),links);
-    }else block.append(el("p","請補齊通報後再送件。"));
+    }else if(ref.training)block.append(el("p","訓練依據 · "+ref.training.reference));
+    else block.append(el("p","請補齊通報後再送件。"));
+    if(ref.source&&rows.some(e=>!e.ref.linkedDay&&!e.ref.travel)){
+      const add=el("button","從通報建立訓練");
+      add.type="button";add.onclick=()=>trainingFromNotice(ref,rows);block.append(add);
+    }
     panel.append(block);
   }
   if(!$("noticeDialog").open)$("noticeDialog").showModal();
@@ -1122,7 +1261,11 @@ function showNotices(focusToken){
 }
 $("noticeOpen").onclick=showNotices;
 $("closeNotices").onclick=()=>$("noticeDialog").close();
-$("noticeDialog").onclose=()=>$("noticeContent").replaceChildren();
+$("noticeDialog").onclose=()=>{
+  trainingDraft=null;
+  for(const id of ["noticeContent","trainingList","trainingMembers","trainingChecks"])$(id).replaceChildren();
+  $("trainingForm").reset();
+};
 let supplement=null, sheetSearch=null;
 function sourceMode(sheet){
   $("imageMode").setAttribute("aria-pressed",String(!sheet));
@@ -1727,6 +1870,8 @@ function render(){
   if(audit.moves.length&&!audit.gap)$("summary").append("　遞補已完成");
   if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
   $("warnings").replaceChildren(...audit.warnings.filter(visibleWarning).map(v=>el("p",v)));
+  for(const range of p.office?.ranges||[])
+    $("warnings").append(el("p",`${range.span} 連續 ${range.days} 天，應使用內勤請法，請核對下方標示日期。`));
   for(const [,slots,,why,from] of p.priorRest||[])
     $("warnings").append(el("p",from+" "+why+" 未休 "+slots.length+" 小時，跨月待補（依上月查核）"));
   loadRest();
@@ -1738,6 +1883,10 @@ function render(){
     const d=i+1, row=el("tr"), msg=[];
     if(!upper.trim())msg.push("基準表空白");
     else if(!/[○⊙]/.test(upper)&&!/休\s*\d/.test(upper)&&/[公△補●]\s*\d/.test(upper))msg.push("缺休息紀錄");
+    const training=p.training?.[d];
+    if(training?.rest)msg.push(training.title+" · 訓練指定輪休");
+    if(training?.confirmed)msg.push("跨單位人工確認 · "+training.reason);
+    else if(training?.restricted&&training.public&&!p.lower[i])msg.push("跨單位差勤未見紀錄");
     const office=p.office;
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
