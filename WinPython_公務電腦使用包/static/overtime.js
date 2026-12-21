@@ -1717,7 +1717,7 @@ function render(){
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天"].join("　")+"　",hours);
   if(audit.moves.length&&!audit.gap)$("summary").append("　遞補已完成");
   if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
-  $("warnings").replaceChildren(...p.warnings.filter(visibleWarning).map(v=>el("p",v)));
+  $("warnings").replaceChildren(...audit.warnings.filter(visibleWarning).map(v=>el("p",v)));
   for(const [,slots,,why,from] of p.priorRest||[])
     $("warnings").append(el("p",from+" "+why+" 未休 "+slots.length+" 小時，跨月待補（依上月查核）"));
   loadRest();

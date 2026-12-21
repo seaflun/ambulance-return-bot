@@ -378,6 +378,52 @@ test("personal attendance keeps duty heading and identifies the Excel source",()
   assert.match(page,/<th>日期<\/th><th>勤務基準表<\/th><th>差勤系統<\/th>/);
   assert.match(page,/Excel 輪休基準表/);
 });
+test("已核實的路程假不重複列為差勤待確認，保留原始資料及同日其他警示",()=>{
+  const warning="2日差勤待確認：差勤為分段或未確認紀錄";
+  for(const [top,lower,period,travel,state] of [
+    ["休2","公1","翌日 07-08","auto","符合"],
+    ["休14","公14","18-翌日 08","auto","路程待確認"],
+    ["○","公2","翌日 06-08","confirmed","路程待確認"]
+  ]){
+    const x={top:["⊙",top,"⊙"],lower:["",lower,""],public_leave:{2:[period]},travel:{2:travel},
+      notices:{2:[{source:"notice",state}]},warnings:[warning]};
+    const result=run(x);
+    assert.equal(result.leaveInfo.has(2),false);
+    assert.deepEqual(result.warnings,[]);
+    assert.deepEqual(x.warnings,[warning]);
+    assert.ok(!result.issues.includes("2 日差勤待確認"));
+    const other="2日班表來源差異：Excel 上班，GSheet 輪休";
+    const combined=run({...x,warnings:[warning,other]});
+    assert.deepEqual(combined.warnings,[other]);
+    assert.ok(combined.sourceDays.has(2));
+    for(const change of [{travel:{2:"manual"}},{travel:{2:"provisional"}},{travel:{2:"mismatch"}},
+        {public_leave:{}},{notices:{}},{notices:{2:[{source:"notice",state:"工時不符"}]}}]){
+      assert.ok(run({...x,...change}).leaveInfo.has(2));
+    }
+  }
+});
+
+test("連公須有唯一相符通報且核准區間涵蓋工時，缺件、時數矛盾與其他假別仍待核",()=>{
+  const warning="2日差勤待確認：差勤為分段或未確認紀錄";
+  const ref={state:"符合",source:"notice",hours:["09-12","13-18"]};
+  const x={top:["⊙","連公","⊙"],lower:["","公11",""],notices:{2:[ref]},public_leave:{2:["08-19"]},
+    details:{2:[["連休(公假)","08–20","8",""]]},warnings:[warning]};
+  const ok=run(x);
+  assert.equal(ok.leaveInfo.size,0);
+  assert.deepEqual(ok.warnings,[]);
+  assert.ok(!ok.issues.includes("2 日差勤待確認"));
+  for(const change of [{notices:{}},{notices:{2:[ref,ref]}},{notices:{2:[{...ref,state:"工時不符"}]}},
+      {notices:{2:[{...ref,state:"差勤待核"}]}},{notices:{2:[{...ref,source:""}]}},
+      {public_leave:{}},{public_leave:{2:["08-17"]}},{public_leave:{2:["08-12","11-18"]}},
+      {lower:["","公10",""]},{lower:["","補11",""]},{top:["⊙","休2","⊙"]},
+      {warnings:["2日差勤待確認：原排公假，未見整日差勤紀錄"]}]){
+    const pending=run({...x,...change});
+    assert.ok(pending.leaveInfo.has(2),JSON.stringify(change));
+    assert.ok(pending.issues.includes("2 日差勤待確認"));
+  }
+  assert.ok(run({...x,warnings:["2日勤務登打錯誤：差勤為公假，勤務為補休"]}).leaveErrors.has(2));
+});
+
 test("差勤整日假別分開顯示符合、錯誤及未確認",()=>{
   const ok=run({warnings:["1日臨時請假：Excel 上班，差勤與勤務均為補休"]});
   assert.equal(ok.state,"done");
