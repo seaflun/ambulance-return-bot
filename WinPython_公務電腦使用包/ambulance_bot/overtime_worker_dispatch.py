@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+from time import monotonic
 
 from flask import abort
 
@@ -52,6 +53,27 @@ def record_worker_state(db, data, now, team, hold, *, worker_release, response):
     return response(restart=restart,release=worker_release())
 
 
+def _recover_unacknowledged_query(db,now,runner,names):
+    # The client must post fetch with its lease before reading any book or logging in.
+    row = db.execute("SELECT m.* FROM months m JOIN query_progress p ON m.job=p.job AND m.month=p.month "
+                     "WHERE m.state='running' AND p.code='claimed' AND p.changed<=? AND m.updated=p.started "
+                     "AND m.updated<? LIMIT 1",(now-45,runner["updated"])).fetchone()
+    if not row:
+        return
+    command = json.loads(row["command"])
+    if command.get("action")!="query" or command.get("leader") not in names:
+        return
+    if command.get("teamDays"):
+        return
+    if command.get("_reclaimed") or set(command)-{"action","leader","month","_reclaimed"}:
+        db.execute("UPDATE months SET state='failed',lease='',info='接單後未收到進度，已保留原總表，請重新查詢' "
+                   "WHERE job=?",(row["job"],))
+        return
+    command["_reclaimed"] = True
+    db.execute("UPDATE months SET state='queued',lease='',updated=?,command=?,info='未收到接單確認，等待重新接收' "
+               "WHERE job=?",(now,json.dumps(command,ensure_ascii=False),row["job"]))
+
+
 def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None):
     channel = data.get("channel","legacy")
     if channel not in ("desk","query","legacy","independent"):
@@ -77,6 +99,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         abort(400)
     if names or not independent:
         db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
+    if independent and runner["state"]=="idle":
+        _recover_unacknowledged_query(db,now,runner,names)
     if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
         return response(task=None)
     if team and team["state"] in ("previewing","writing"):
@@ -188,6 +212,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
         return response(task=None)
     command = json.loads(row["command"])
+    command.pop("_reclaimed",None)
+    started = monotonic()
     if mounted and book_block_reason and command["action"] in ("query","duty","missing","restSheet"):
         reason = book_block_reason(db,row["month"])
         if reason:
@@ -200,14 +226,6 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             db.execute("UPDATE months SET state='failed',updated=?,info=? WHERE job=?",
                        (now,"請確認 NAS 勤務表與超勤 Worker 版本後再重新讀取 Excel",row["job"]))
             return response(task=None)
-    if command["action"] == "query":
-        db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
-                   "DO UPDATE SET started=excluded.started", (row["month"], now))
-    lease = secrets.token_hex(24)
-    db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
-               (now,lease,row["month"]))
-    db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
-               (row["month"],row["job"],now,now,"claimed"))
     command.setdefault("rule", annual_rule(db, row["month"]))
     if command["action"] in ("query","restSheet") and not command.get("teamDays"):
         command["readCalendar"] = command["action"]=="query"
@@ -217,5 +235,17 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             if re.fullmatch(r"[\w-]{20,128}",key):
                 command["restSheet"] = key
                 command["restEdges"] = rest_edges(db,row["month"])
+    if command["action"] == "query":
+        # Warm expensive workbook checks without issuing a lease that may never reach the client.
+        if independent and monotonic()-started>=4:
+            db.execute("UPDATE months SET info='勤務表已檢查，等待公務機接收' WHERE job=?",(row["job"],))
+            return response(task=None)
+        db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
+                   "DO UPDATE SET started=excluded.started", (row["month"], now))
+    lease = secrets.token_hex(24)
+    db.execute("UPDATE months SET state='running',updated=?,lease=?,info='公務機查核中' WHERE month=?",
+               (now,lease,row["month"]))
+    db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
+               (row["month"],row["job"],now,now,"claimed"))
     return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                               previous=safe_result(row)))

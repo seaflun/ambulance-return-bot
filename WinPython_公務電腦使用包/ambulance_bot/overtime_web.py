@@ -117,7 +117,7 @@ class WorkbookProblem(Exception):
     """Saved Excel results cannot be used for an overtime query or correction."""
 
 
-def formula_problem(raw):
+def formula_problem(raw,days=31):
     import openpyxl
     from openpyxl.utils import get_column_letter
 
@@ -131,6 +131,8 @@ def formula_problem(raw):
                         return f"輪休基準表 {cell.coordinate} 人數公式錯誤（{cell.value}）"
         for sheet in book:
             if not re.fullmatch(r"(?:[1-9]|[12]\d|3[01])號",sheet.title):
+                continue
+            if int(sheet.title[:-1])>days:
                 continue
             rows = list(sheet.iter_rows(min_row=5,max_row=33,max_col=max(45,sheet.max_column or 0)))
             if len(rows)<2:
@@ -161,11 +163,11 @@ def formula_problem(raw):
     return ""
 
 
-_last_book_check = None
+_book_checks = ()
 
 
 def book_bytes(folder, name):
-    global _last_book_check
+    global _book_checks
     path = folder / name
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16*1024*1024:
         abort(409)
@@ -179,15 +181,20 @@ def book_bytes(folder, name):
         raise WorkbookProblem("Excel 勤務表讀取期間有變動或內容不完整")
     # Retain only a verdict keyed by content, never workbook bytes or a filename.
     digest = hashlib.sha256(raw).digest()
-    cached = _last_book_check
-    if cached is None or cached[0]!=digest:
+    days = 31
+    if re.fullmatch(r"1[0-9]{2}",folder.parent.name) and re.fullmatch(r"(?:[1-9]|1[0-2])月",folder.name):
+        days = calendar.monthrange(int(folder.parent.name)+1911,int(folder.name[:-1]))[1]
+    key = digest,days
+    for saved,problem in _book_checks:
+        if saved==key:
+            break
+    else:
         try:
-            problem = formula_problem(raw)
+            problem = formula_problem(raw,days)
         except Exception:
             raise WorkbookProblem("Excel 勤務表無法解析") from None
-        _last_book_check = digest,problem
-    else:
-        problem = cached[1]
+        # Immutable snapshot. Adjacent months must not evict this month's check on every claim.
+        _book_checks = ((key,problem),)+_book_checks[:3]
     if problem:
         raise WorkbookProblem(problem)
     return raw
@@ -291,16 +298,19 @@ def make_plan_reader():
     from copy import deepcopy
     cached = None
 
-    def read(raw, month):
+    def read(raw, month, only_day=None):
         nonlocal cached
-        key = (month, hashlib.sha256(raw).digest())
+        key = (month, only_day, hashlib.sha256(raw).digest())
         entry = cached
         if entry is not None and entry[0] == key:
             return deepcopy(entry[1])
-        plan = book_roster(raw, month, with_hours=True)
+        plan = book_roster(raw, month, with_hours=True, only_day=only_day)
         cached = (key, deepcopy(plan))
         return plan
     return read
+
+
+_edge_readers = {True:make_plan_reader(),False:make_plan_reader()}
 
 
 def rest_edges(db,month):
@@ -316,7 +326,7 @@ def rest_edges(db,month):
             if name not in files:
                 continue
             prior = date<first
-            plans = book_roster(book_bytes(folder,name),key,with_hours=True,only_day=date.day if prior else None)
+            plans = _edge_readers[prior](book_bytes(folder,name),key,only_day=date.day if prior else None)
             for day in ([date.day] if prior else range(1,calendar.monthrange(date.year,date.month)[1]+1)):
                 stamp = date.replace(day=day).date().isoformat()
                 edges[stamp] = {person:days.get(day,[]) for _,person,days in plans}

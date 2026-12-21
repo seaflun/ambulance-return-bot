@@ -189,6 +189,44 @@ class OvertimeQueryTests(unittest.TestCase):
         self.assertIn("Excel",saved["info"])
         self.assertIn("部分",saved["info"])
 
+    def test_claim_guard(self):
+        from ambulance_bot.overtime_worker_dispatch import claim_worker_job
+        from ambulance_bot.overtime_queue import enqueue
+        from unittest.mock import patch
+        db=self.db
+        data=dict(channel="independent",books=True,pid=42,version="2026.12.21.2201",leaders=["甲"])
+        def claim(now,state="idle"):
+            db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,?,?,'')",(data["version"],state,now))
+            return claim_worker_job(db,data,now,None,book_root=Path(self.folder),storage=lambda:Path(self.folder),
+                                    response=dict,rest_edges=lambda *_:{},book_block_reason=lambda *_:"")["task"]
+        def start(**extra):
+            enqueue(db,dict(action="query",month="115-12",leader="甲",**extra),1,"job")
+        def status():
+            return db.execute("SELECT state FROM months").fetchone()[0]
+        start()
+        with patch("ambulance_bot.overtime_worker_dispatch.monotonic",side_effect=[0,6]):
+            self.assertIsNone(claim(2))
+        self.assertEqual(status(),"queued")
+        first=claim(10)
+        self.assertIsNone(claim(54))
+        self.assertIsNone(claim(55,"busy"))
+        second=claim(56)
+        self.assertNotEqual(first["lease"],second["lease"])
+        self.assertEqual(first["job"],second["job"])
+        self.assertNotIn("_reclaimed",second)
+        self.assertIsNone(claim(102))
+        self.assertEqual(status(),"failed")
+        for extra in (dict(syncStats=True),dict(teamDays=[["1","甲",[1]]]),dict(scheduled=True)):
+            start(**extra)
+            data["teamRefresh"]=True
+            self.assertTrue(claim(10))
+            self.assertIsNone(claim(60))
+        start()
+        self.assertTrue(claim(10))
+        db.execute("UPDATE query_progress SET code='fetch'")
+        self.assertIsNone(claim(60))
+        self.assertEqual(status(),"running")
+
     def test_rest_inspection_is_scoped_to_one_completed_snapshot(self):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job
         version = "2026.12.20.0045"

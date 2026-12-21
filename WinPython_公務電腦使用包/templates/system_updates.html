@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.22.0034">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.22.0034') }}</p>
+          <h3>超勤全隊查詢接單與跨月勤務表檢查</h3>
+        </div>
+        <span class="update-card__versions">2026.12.22.0034</span>
+      </header>
+      <ul>
+        <li>先完成勤務表檢查，再派發全隊查詢。純查詢接單後若未收到第一筆進度，確認閒置後最多重新接單一次。不重送校正、登打或同步。</li>
+        <li>依月份實際天數檢查 Excel，略過範本中不存在的日期。保留有效日期的公式檢查，重複讀取會重新核對檔案內容。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.22.0005">
       <header class="update-card__header">
         <div>

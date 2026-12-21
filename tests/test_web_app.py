@@ -4531,6 +4531,17 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn("休息",check())
         day["G10"] = "2"
         self.assertFalse(check())
+        day.title = "31號"
+        day["G10"] = "#VALUE!"
+        out = io.BytesIO()
+        book.save(out)
+        self.assertFalse(formula_problem(out.getvalue(),30))
+        self.assertIn("31號",formula_problem(out.getvalue(),31))
+        day.title = "29號"
+        out = io.BytesIO()
+        book.save(out)
+        self.assertFalse(formula_problem(out.getvalue(),28))
+        self.assertIn("29號",formula_problem(out.getvalue(),29))
 
     def test_overtime_workbook(self):
         import tempfile, openpyxl, base64, hashlib
