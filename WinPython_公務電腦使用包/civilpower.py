@@ -15,7 +15,7 @@ from uuid import uuid4
 import ddddocr
 from PIL import Image
 from selenium import webdriver
-from selenium.common.exceptions import NoAlertPresentException, NoSuchElementException, StaleElementReferenceException, TimeoutException, WebDriverException
+from selenium.common.exceptions import ElementClickInterceptedException, NoAlertPresentException, NoSuchElementException, StaleElementReferenceException, TimeoutException, WebDriverException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -1797,6 +1797,17 @@ def _open_selection_dialog(
             options["title_text"] = dialog_title
         return _visible_dialog(driver, active_wait, **options)
 
+    if selector == "#btn_CaseSlt" and dialog_title == "案件選取":
+        # A late case picker can cover its own trigger. Never click through it.
+        try:
+            _click_selection_trigger(driver, wait, selector, label)
+        except ElementClickInterceptedException:
+            pass
+        try:
+            return visible_dialog(wait)
+        except TimeoutException as exc:
+            raise TimeoutException("案件代入未確認新的案件選取視窗，已停止代入。") from exc
+
     _click_selection_trigger(driver, wait, selector, label)
     try:
         return visible_dialog(wait)
@@ -1888,6 +1899,8 @@ def _visible_dialog(
             visible = newly_opened
         if expected_title:
             titled = [candidate for candidate in visible if _dialog_has_title(candidate, expected_title)]
+            if expected_title == "案件選取":
+                return titled[0] if len(titled) == 1 else False
             return titled[-1] if titled else False
         return visible[-1] if visible else False
 
@@ -1929,6 +1942,11 @@ def _dialog_has_title(dialog, expected_title: str) -> bool:
                 return True
         except Exception:
             continue
+    if expected_title == "案件選取" and not headers:
+        try:
+            return dialog.text.strip().splitlines()[:1] == [expected_title]
+        except StaleElementReferenceException:
+            return False
     return False
 
 

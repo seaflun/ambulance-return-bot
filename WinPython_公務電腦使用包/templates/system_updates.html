@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.22.1358">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.22.1358') }}</p>
+          <h3>民力工作紀錄改善案件代入按鈕被遮擋的處理</h3>
+        </div>
+        <span class="update-card__versions">2026.12.22.1358</span>
+      </header>
+      <ul>
+        <li>案件代入後改為等待唯一新開的「案件選取」視窗，也能辨識純文字標題，避免重複點擊被視窗擋住的按鈕。</li>
+        <li>若無法確認選取視窗，停止在案件代入階段，不會自動重送出入登記或工作紀錄。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.22.0917">
       <header class="update-card__header">
         <div>
