@@ -3947,6 +3947,38 @@ process.stdout.write(JSON.stringify(states));
             self.assertCountEqual(old,[r[0] for r in db.execute("SELECT result FROM months")])
             self.assertEqual(db.execute("SELECT COUNT(*) FROM team").fetchone()[0],0)
 
+        # A verified roster name is sufficient for training, never for personal login.
+        with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
+            def replace_people(**extra):
+                for raw in old:
+                    data=json.loads(raw)
+                    member=data["people"][0]
+                    member.update(personId="",historyCodes={str(i+1):"" for i in range(len(member["top"]))},
+                                  warnings=["固定身分待核，已略過本人補查"])
+                    member.update(extra)
+                    db.execute("UPDATE months SET result=? WHERE month=?",(json.dumps(data),data["month"]))
+                db.commit()
+            replace_people()
+            member=post("read").json["result"]["people"][0]
+            self.assertFalse(member["personId"])
+            self.assertEqual(member["warnings"],["未連結差勤帳號，已略過本人補查"])
+            key=member["trainingId"]
+            named=dict(fields,members=[key],checks={key:fields["checks"]["a"*32]})
+            self.assertEqual(post("trainingSave",**named).status_code,200)
+            member=post("read").json["result"]["people"][0]
+            self.assertTrue(member["training"]["21"]["confirmed"])
+            self.assertEqual(member["office"]["notes"][0][1],"11/29-12/27")
+            self.assertIn("29",post("read","115-11").json["result"]["people"][0]["training"])
+            replace_people(personId="c"*32)
+            self.assertTrue(post("read").json["result"]["people"][0]["training"]["21"]["confirmed"])
+            for invalid in (dict(name="乙"),dict(historyCodes={})):
+                replace_people(**invalid)
+                member=post("read").json["result"]["people"][0]
+                self.assertFalse(member.get("trainingId"))
+                self.assertNotIn("training",member)
+                self.assertNotEqual(post("trainingSave",**named).status_code,200)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM team").fetchone()[0],0)
+
     def test_overtime_training_audit(self):
         from ambulance_bot.overtime_web import office_leave
         def check(top, red=(), low=None, training=None):

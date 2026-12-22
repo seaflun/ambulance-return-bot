@@ -258,6 +258,30 @@ def training_records(db):
             db.execute("SELECT id,revision,info FROM training_periods WHERE active=1 ORDER BY id DESC")]
 
 
+def training_roster(result,records):
+    """Resolve report-only keys without changing the account identity used for writes."""
+    from collections import Counter
+    people=result["people"]
+    names=Counter("".join(p["name"].split()) for p in people)
+    registered={k for record in records for k in record["members"] if k.startswith("name:")}
+    roster={}
+    for p in people:
+        p.pop("trainingId",None)
+        name="".join(p["name"].split())
+        key=p.get("personId")
+        alias="name:"+name
+        if name and names[name]==1:
+            # A complete history is produced only after matching the Excel and GSheet rows.
+            matched=(bool(p["top"]) and set(p.get("historyCodes",{}))=={str(i+1) for i in range(len(p["top"]))}
+                     and not any(w.startswith(("Excel輪休基準表","歷史紀錄區姓名")) for w in p.get("warnings",[])))
+            if (not key and matched) or (key and alias in registered):
+                key=alias
+                p["trainingId"]=key
+        if key:
+            roster[key]=p
+    return roster
+
+
 def save_training(db,row,data,result):
     """Website-only settings, serialized with the month transaction and never sent to a Worker."""
     if (not result or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
@@ -291,7 +315,8 @@ def save_training(db,row,data,result):
     if start>end:
         abort(400)
     ids=data.get("members")
-    people={p["personId"]:p["name"] for p in result["people"] if p.get("personId")}
+    roster=training_roster(result,records)
+    people={k:p["name"] for k,p in roster.items()}
     if (not isinstance(ids,list) or not ids or not all(isinstance(k,str) and k in people for k in ids)
             or len(ids)!=len(set(ids))):
         abort(400)
@@ -317,7 +342,7 @@ def save_training(db,row,data,result):
         selected=dates(entry.get("dates"))
         if not selected or set(selected)&set(rests) or not isinstance(reason,str) or not 1<=len(reason.strip())<=120:
             abort(400)
-        person=next(p for p in result["people"] if p.get("personId")==member)
+        person=roster[member]
         prior=previous["checks"].get(member,{}) if previous else {}
         tops={}
         for value in selected:
@@ -354,6 +379,7 @@ def save_training(db,row,data,result):
 
 
 def attach_training(result,records,month):
+    roster=training_roster(result,records)
     y,m=map(int,month.split("-"))
     prefix=f"{y+1911}-{m:02}-"
     relevant=[]
@@ -363,14 +389,14 @@ def attach_training(result,records,month):
                 any(v.startswith(prefix) for check in record["checks"].values() for v in check["tops"])):
             continue
         relevant.append(record)
-        for person in result["people"]:
-            if record["members"].get(person.get("personId"))!=person["name"]:
+        for member,person in roster.items():
+            if record["members"].get(member)!=person["name"]:
                 continue
             for d,top in enumerate(person["top"],1):
                 date=prefix+f"{d:02}"
                 during=record["start"]<=date<=record["end"]
                 rest=date in record["rests"]
-                check=record["checks"].get(person["personId"],{})
+                check=record["checks"].get(member,{})
                 confirmed=check.get("tops",{}).get(date)==top and not person["lower"][d-1].strip()
                 if not (during or rest or confirmed):
                     continue

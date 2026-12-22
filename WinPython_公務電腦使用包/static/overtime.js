@@ -1061,7 +1061,7 @@ function trainingList(message=""){
   const list=$("trainingList");
   list.replaceChildren();
   if(!records.length)list.append(el("p","本月尚無訓練。可新增，或從公假通報帶入人員與通報資料。"));
-  const roster=new Map(data().people.map(p=>[p.personId,p.name]));
+  const roster=new Map(data().people.map(p=>[p.trainingId||p.personId,p.name]));
   for(const record of records){
     const card=el("article"),body=el("div"),edit=el("button","編輯"),archive=el("button","停用");
     body.append(el("strong",record.title),el("p",record.start+" ～ "+record.end+"　"+Object.values(record.members).join("、")),
@@ -1098,11 +1098,12 @@ function editTraining(record={}){
   $("trainingChecks").replaceChildren();
   $("trainingMembers").replaceChildren(...data().people.map(p=>{
     const label=el("label"),box=el("input");
-    box.type="checkbox";box.disabled=!p.personId;box.value=p.personId||"";
-    box.checked=!!p.personId&&record.members?.[p.personId]===p.name;
-    if(p.personId){
-      const row=el("div"),days=el("input"),reason=el("input"),check=record.checks?.[p.personId];
-      row.dataset.member=p.personId;
+    const id=p.trainingId||p.personId;
+    box.type="checkbox";box.disabled=!id;box.value=id||"";
+    box.checked=!!id&&record.members?.[id]===p.name;
+    if(id){
+      const row=el("div"),days=el("input"),reason=el("input"),check=record.checks?.[id];
+      row.dataset.member=id;
       days.placeholder="核實日期，例如 2026-12-21";reason.placeholder="人工確認依據";reason.maxLength=120;
       days.setAttribute("aria-label",p.name+" 核實日期");reason.setAttribute("aria-label",p.name+" 確認依據");
       days.value=check?Object.keys(check.tops).join("、"):"";
@@ -1112,7 +1113,7 @@ function editTraining(record={}){
       $("trainingChecks").append(row);
       box.onchange=()=>{row.hidden=!box.checked;};
     }
-    label.append(box,(p.number||"—")+" "+p.name+(p.personId?"":"（身分待核）"));
+    label.append(box,(p.number||"—")+" "+p.name+(p.personId?"":id?"（姓名核對）":"（身分待核）"));
     return label;
   }));
   $("trainingName").focus();
@@ -1123,7 +1124,7 @@ function trainingFromNotice(ref,rows){
   const source=ref.sheet||ref;
   const location=source.month&&source.tab&&source.row?source.month+" "+source.tab+" 日第 "+source.row+" 列 · ":"補充通報 · ";
   editTraining({prefill:true,title:ref.title.slice(0,100),reference:(location+ref.title).slice(0,180),
-    start:dates[0],end:dates.at(-1),members:Object.fromEntries(targets.map(({p})=>[p.personId,p.name]))});
+    start:dates[0],end:dates.at(-1),members:Object.fromEntries(targets.map(({p})=>[p.trainingId||p.personId,p.name]))});
 }
 async function saveTraining(action,fields){
   if(trainingBusy)return;

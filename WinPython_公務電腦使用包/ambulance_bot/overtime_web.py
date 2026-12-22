@@ -1168,6 +1168,14 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     first = datetime(y+1911,m,1)
     records = training_records(db)
     attach_training(result,records,month)
+    for p in result["people"]:
+        if p.get("trainingId") and not p.get("personId"):
+            p["warnings"]=["未連結差勤帳號，已略過本人補查" if w=="固定身分待核，已略過本人補查" else w
+                           for w in p.get("warnings",[]) if w!="固定身分待核，未連結跨月資料"]
+
+    def report_key(p):
+        return staff_key(p) if p.get("personId") else (p["name"],p["trainingId"]) if p.get("trainingId") else None
+
     def adjacent(date):
         key = f"{date.year-1911}-{date.month:02}"
         saved = safe_result(db.execute("SELECT month,result FROM months WHERE month=?",(key,)).fetchone())
@@ -1177,16 +1185,26 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
             for index,reasons in day_reasons(db,key,saved,public=True).items():
                 saved["people"][int(index)]["publicReasons"] = reasons
         members = {}
-        for p in saved["people"] if saved else []:
-            identity = staff_key(p)
-            if identity and p.get("personId"):
-                members[identity] = p if identity not in members else None
+        if not saved:
+            return members
+        for p in result["people"]:
+            identity = report_key(p)
+            if not identity:
+                continue
+            matches = [q for q in saved["people"] if q["name"]==p["name"] and report_key(q)]
+            exact = [q for q in matches if report_key(q)==identity]
+            if len(exact)==1:
+                members[identity] = exact[0]
+            elif (len(matches)==1 and not (p.get("personId") and matches[0].get("personId"))
+                  and sum(q["name"]==p["name"] for q in result["people"])==1
+                  and sum(q["name"]==p["name"] for q in saved["people"])==1):
+                members[identity] = matches[0]
         return members
     previous = first-timedelta(days=1)
     before = adjacent(previous)
     if f"{previous.year-1911:03}-{previous.month:02}" < fire_month(time.time() if now is None else now):
         for p in result["people"]:
-            prior = before.get(staff_key(p))
+            prior = before.get(report_key(p))
             if prior:
                 returned = [(r[4],r[3],len(r[1])) for r in p.get("rest_changes",[]) if r[2]=="return"]
                 pending = []
@@ -1217,7 +1235,7 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     limits = hour_limits(db,month)
     reasons = day_reasons(db,month,result,public=True)
     for index,p in enumerate(result["people"]):
-        key = staff_key(p)
+        key = report_key(p)
         person = dict(p,publicReasons=reasons.get(str(index),{}),calendarConflicts=conflicts)
         info = office_leave(person,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
