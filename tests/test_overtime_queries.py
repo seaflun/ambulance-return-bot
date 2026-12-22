@@ -573,6 +573,44 @@ class OvertimeRuleTests(unittest.TestCase):
             self.assertEqual(p["notices"]["2"][0]["state"],"工時不符")
             self.assertNotIn("1",p["notices"])
 
+    def test_rest_preview_settled_and_name(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        missed=[1,[30,31],"missed","火警","2026-12-02","2026-12-09"]
+        paid=[9,[26,27],"paid","火警",*missed[4:]]
+        p=dict(name="甲",number="4",role="小隊長",personId="a"*32,top=["○"]*31,lower=[""]*31,
+               details={"1":[["休息","06–06","0"]],"9":[["休息","00–04","4"]],"23":[["休息","08–10","2"]]},
+               moves=[],rest_changes=[missed,paid],rest_sheet=[[1,2,"火警",9]],warnings=[])
+        p["top"][0],p["top"][8],p["top"][22]="休0","休4","休2"
+        plan={1:[30,31],9:[24,25,26,27],23:[11,12,13,14]}
+        def review(person,slots,mode="rest"):
+            reasons=[]
+            items=correction_items([person],[(int(person["number"]),person["name"],slots)],mode,115,blocked=reasons)
+            return list(items.values()),reasons
+        items,reasons=review(p,plan)
+        self.assertEqual([i["day"] for i in items],[23])
+        self.assertEqual(items[0]["settled"][0]["paid"],paid)
+        for changed in (dict(rest_changes=[missed]),dict(rest_sheet=[]),dict(lower=["補"]*31),
+                        dict(details={**p["details"],"9":[["休息","01–05","4"]]})):
+            items,reasons=review(dict(p,**changed),plan)
+            self.assertFalse(items)
+            self.assertTrue(reasons)
+        member=dict(p,number="20",role="隊員",personId="",top=["○"]*24+["休2","休2"]+["○"]*5,
+                    rest_changes=[],rest_sheet=[],details={d:[["休息","08–10","2"]] for d in ("25","26")},
+                    historyCodes={str(d):"" for d in range(1,32)})
+        slots={25:[8,9,10,11],26:[30,31]}
+        items,reasons=review(member,slots)
+        self.assertEqual([i["day"] for i in items],[25,26])
+        self.assertTrue(all(i["byName"] and not i.get("personId") for i in items))
+        self.assertFalse(review(member,slots,"rotation")[0])
+        self.assertFalse(review(dict(member,historyCodes={}),slots)[0])
+        self.assertTrue(review(dict(member,historyCodes={}),slots)[1])
+        duplicate=correction_items([member,dict(member,number="21")],[(20,"甲",slots)],"rest",115)
+        self.assertFalse(duplicate)
+        public=dict(member,number="22",top=["公4休1公4休2公13"]+["○"]*30,details={})
+        items,reasons=review(public,{1:"公假"})
+        self.assertFalse(items)
+        self.assertIn("公假","".join(reasons))
+
     def test_one_hour_missed_rest(self):
         from ambulance_bot.overtime_web import missed_rest
         p=dict(top=["休1","休10","休1","休1","休1"],details={

@@ -55,6 +55,8 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 refresh = dict(action="query",month=team["month"],leader=team["leader"],teamDays=days)
                 if team["mode"]=="schedule":
                     refresh["scheduleRefresh"] = True
+                if team["mode"]=="rest" and any(items[k].get("byName") for k in ids):
+                    refresh["restNames"]=sorted({items[k]["name"] for k in ids if items[k].get("byName")})
                 enqueue(db,refresh,now,secrets.token_hex(16))
                 text += "\n網站正在更新勾選日期，請以查詢完成後的總表為準。"
             else:

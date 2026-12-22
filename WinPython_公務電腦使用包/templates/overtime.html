@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='training-1') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='training-1') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='training-2') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='rest-guard-1') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='rest-guard-1') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='rest-guard-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -110,6 +110,11 @@
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
       <pre id="teamOutput" tabindex="0" hidden></pre>
+      <details id="restBlocked" hidden>
+        <summary>無法校正 <span id="restBlockedCount"></span></summary>
+        <p>以下紀錄僅供核對，不會列入送出清單。</p>
+        <ul id="restBlockedList"></ul>
+      </details>
       <div id="restTools" hidden>
         <div class="row">
           <div class="segments" role="group" aria-label="分組方式">

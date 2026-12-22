@@ -538,6 +538,13 @@ test("verified travel keeps the separate ordinary rest under review until the ro
   assert.equal(check([8,9,31]).state,"done");
   assert.equal(check([8,9]).hours,3);
 });
+test("training-only public rests do not require ordinary Excel slots",()=>{
+  const member={...p,plan:{},top:["公4休1公4休2公13","○","⊙"],workdays:1};
+  const missing=(plan,person=member)=>auditRow(person,rule,12,3,plan).issues.includes("缺 Excel 原排");
+  assert.equal(missing({1:"公假"}),false);
+  assert.equal(missing({}),true);
+  assert.equal(missing({1:"公假"},{...member,top:["公4休1公4休2公13","休2","⊙"],workdays:2}),true);
+});
 test("different rest slots prevent completion even with equal duration",()=>{
   const person={...p,details:{2:[["休息","08–10","2",""]]}};
   const check=(through,plan,extra={})=>auditRow({...person,...extra},rule,12,through,{2:plan});

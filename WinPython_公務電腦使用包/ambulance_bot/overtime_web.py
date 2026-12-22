@@ -875,7 +875,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     review = db.execute("SELECT items FROM team_review WHERE job=?", (row["job"],)).fetchone()
                     if review:
                         change_ids = [k for k,v in json.loads(review[0]).items() if k in choices and v.get("changes")]
-                return response(**team_status(db), job=row["job"], leader=row["leader"],
+                status=team_status(db)
+                if row["mode"]=="rest" and row["state"] in ("ready","done"):
+                    info,_,excluded=status["info"].partition("\n\n無法校正\n")
+                    if excluded:
+                        status.update(info=info,blocked=excluded.splitlines())
+                return response(**status, job=row["job"], leader=row["leader"],
                                 choices=choices, changeIds=change_ids, can_confirm=can_confirm)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
@@ -906,22 +911,24 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         abort(409)
                     try:
                         plans = book_roster(raw,month,with_hours=True)
+                        excluded=[]
                         def candidates(kind):
                             return correction_items(saved["people"],plans,kind,int(month[:3]),saved.get("rule"),
-                                                    open_month=current_duty_month(month,now),closed=month<fire_month(now))
+                                                    open_month=current_duty_month(month,now),closed=month<fire_month(now),
+                                                    blocked=excluded if kind=="rest" and action=="preview" else None)
                         if action=="counts":
                             return response(counts={kind:len(candidates(kind)) for kind in ("rest","schedule","rotation")})
                         items = candidates(mode)
                     except (ValueError,KeyError,TypeError,IndexError):
                         abort(422)
-                    members = {staff_key(p):p for p in saved["people"] if p.get("personId")}
-                    histories = correction_histories(db,month,members.values())
+                    members = {(p["name"],p.get("personId")):p for p in saved["people"]}
+                    histories = correction_histories(db,month,saved["people"])
                     for item in items.values():
-                        key = (item["name"],item.get("personId"))
+                        key = (item["name"],item.get("personId","") if item.get("byName") else item.get("personId"))
                         if key not in members:
                             continue
                         item["before"] = rest_signature(members[key],item["day"])
-                        records = histories[key].get(str(item["day"]))
+                        records = histories.get(key,{}).get(str(item["day"]))
                         if records and item["before"] is not None and item["before"]!=records[0]["after"]:
                             item["label"] += "（校正後再次異動）"
                     choices = {k:v["label"] for k,v in items.items()}
@@ -930,6 +937,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     db.execute("INSERT OR REPLACE INTO team_selection VALUES(1,?,?,NULL)",
                                (job,json.dumps(choices,ensure_ascii=False)))
                     info = f"依 {saved['queried']} 查核結果及 {filename} 預覽，共 {len(items)} 筆候選。確認後逐筆核對，變動即跳過。"
+                    if excluded:
+                        info+="\n\n無法校正\n"+"\n".join(excluded)
                     if mode=="schedule" and not items:
                         info += " 僅列有明確班表假別與單一休息時段的上班、輪休差異。若總表尚未依 Excel 輪休基準表查核，請先重新查詢全隊。"
                     db.execute("INSERT OR REPLACE INTO team VALUES(1,?,?,?,?,?,?,'',?,?)",

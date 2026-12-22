@@ -159,17 +159,26 @@ def interrupted_readback(db,prior,ref,names):
     if not keys or len(set(keys))!=len(keys):
         return None
     days=[]
+    named=set()
     for key in keys:
         item=items.get(key)
-        if not item or not item.get("personId"):
+        if not item or not (item.get("personId") or item.get("byName")):
             return None
-        matches=[p for p in result["people"] if p.get("personId")==item["personId"] and
+        if item.get("byName"):
+            from .overtime_corrections import correction_keys
+            if item.get("personId") or (item["name"],"") not in correction_keys(result["people"]):
+                return None
+            named.add(item["name"])
+        matches=[p for p in result["people"] if p.get("personId")==item.get("personId","") and
                  p["name"]==item["name"] and str(p["number"])==str(item["no"])]
         day=item["day"]
         if len(matches)!=1 or type(day)!=int or not 1<=day<=len(matches[0]["top"]):
             return None
         days.append([item["no"],item["name"],day])
-    return dict(action="query",month=team["month"],leader=team["leader"],teamDays=days,recoveryRef=ref)
+    command=dict(action="query",month=team["month"],leader=team["leader"],teamDays=days,recoveryRef=ref)
+    if named:
+        command["restNames"]=sorted(named)
+    return command
 
 
 def claim_readback(db,folder,now,names,version):

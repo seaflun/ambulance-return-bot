@@ -584,7 +584,10 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     errors.add("統計與核准單不符");
   if(p.summary.includes("休息總時數不符"))errors.add("休息總時數不符");
   if(p.summary.includes("職稱待核")||!p.number)issues.add("名冊待核");
-  if(!Object.keys(p.plan).length&&p.workdays!==0)issues.add("缺 Excel 原排");
+  const publicRests=p.top.filter((cell,i)=>plan?.[i+1]==="公假"&&/公/.test(cell)&&/休\d/.test(cell));
+  if(!Object.keys(p.plan).length&&p.workdays!==0&&
+     !(publicRests.length===p.workdays&&p.top.every((cell,i)=>!cell.includes("休")||
+       (plan?.[i+1]==="公假"&&cell.includes("公")))))issues.add("缺 Excel 原排");
   const unresolved=new Set(p.pending);
   for(const s of stops){
     if(s.use.includes("待核"))unresolved.add(s.day);

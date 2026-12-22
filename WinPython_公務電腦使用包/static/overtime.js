@@ -318,6 +318,8 @@ function showTeamTarget(){
 }
 let restSelection=null;
 function clearChoices(){
+  $("restBlocked").hidden=true;
+  $("restBlockedList").replaceChildren();
   restSelection=null;
   $("restTools").hidden=true;
   $("cleanupList").replaceChildren();
@@ -563,6 +565,12 @@ async function teamRequest(action){
     $("teamState").textContent=(!same&&!busy)||r.state==="empty"?"尚未預覽":teamLabel(r)+" · "+r.leader;
     $("teamOutput").hidden=!r.info||(!same&&!busy);
     $("teamOutput").textContent=same||busy?r.info||"":"";
+    if(same&&target.mode==="rest"&&r.blocked?.length){
+      $("restBlockedList").replaceChildren(...r.blocked.map(text=>el("li",text)));
+      $("restBlockedCount").textContent="（"+r.blocked.length+" 項）";
+      $("restBlocked").open=!r.can_confirm;
+      $("restBlocked").hidden=false;
+    }
     if(same&&selectable&&r.can_confirm)markCount($("teamMode").querySelector('[aria-pressed="true"]'),Object.keys(r.choices||{}).length);
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
     $("teamConfirm").disabled=!reviewed||selectable;

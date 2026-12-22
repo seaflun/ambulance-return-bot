@@ -105,22 +105,98 @@ def schedule_items(p,no,plan,protected):
                    label=f"{no} 番 {p['name']}　{day} 日　{text}")
 
 
-def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False):
+def settled_zero(p,day,plan,base):
+    """Only a complete, unambiguous same-month transfer releases the later-day guard."""
+    records=p.get("rest_changes",[])
+    source=[r for r in records if r[0]==day]
+    if len(source)!=1 or source[0][2]!="missed" or not source[0][5]:
+        return
+    missed=source[0]
+    paid=[r for r in records if r[2]=="paid" and r[3:]==missed[3:]]
+    if len(paid)!=1:
+        return
+    paid=paid[0]
+    dest=paid[0]
+    original,hours=plan.get(day),plan.get(dest)
+    if (not isinstance(original,list) or not isinstance(hours,list) or not original
+            or sorted(missed[1])!=original or len(paid[1])!=len(original)
+            or not set(paid[1])<=set(hours) or len(hours)-len(paid[1])<base
+            or not day<dest<=len(p["top"]) or sum(r[0]==dest for r in records)!=1
+            or not any(tuple(r)==(day,len(original),missed[3],dest) for r in p.get("rest_sheet",[]))
+            or any(d in move[:2] for move in p["moves"] for d in (day,dest))
+            or p["lower"][day-1].strip() or p["lower"][dest-1].strip()
+            or p["top"][day-1].strip()!="休0" or p["top"][dest-1].strip()!=f"休{len(hours)}"
+            or rest_signature(p,day)!=[] or rest_signature(p,dest)!=hours):
+        return
+    return dict(missed=missed,paid=paid,hours=hours)
+
+
+def rest_exclusions(p,plan,items,blocked,reason,unresolved):
+    no=p["number"]
+    planned={item["day"] for item in items.values() if item["name"]==p["name"]}
+    public=[]
+    for d,cell in enumerate(p["top"],1):
+        if d in planned:
+            continue
+        hours=plan.get(d)
+        top="".join(cell.split())
+        if hours=="公假" and "公" in top and "休" in top:
+            public.append(str(d))
+            continue
+        if not re.search(r"休\d",top):
+            continue
+        actual=rest_signature(p,d)
+        changes=[r for r in p.get("rest_changes",[]) if r[0]==d]
+        if isinstance(hours,list) and hours:
+            cut={h for r in changes if r[2] in ("missed","return") for h in r[1]}
+            if actual==[h for h in hours if h not in cut]:
+                continue
+        why=reason
+        if not why:
+            if hours=="公假":
+                why="Excel 列為公假，請核對假別"
+            elif not hours:
+                why="缺少可比對的 Excel 休息時段"
+            elif p["lower"][d-1].strip() or not re.fullmatch(r"休\d+",top):
+                why="含假別、停休或混合勤務"
+            elif changes or any(d in (r[0],r[3]) for r in p.get("rest_sheet",[])) or any(d in r[:2] for r in p["moves"]):
+                why="涉及休息異動或遞補，請核對異動表"
+            elif actual is None or len(p["details"].get(str(d),[]))!=1:
+                why="勤務明細缺漏、分段或時數不符"
+            elif any(z<d for z in unresolved) and (len(hours)>2 or len(actual)>len(hours)):
+                why="前次休0尚未核實補回"
+            elif any(str(v).strip() for v in p["details"][str(d)][0][3:]):
+                why="休息明細已有事由"
+            else:
+                why="非可直接替換的時段或時數，請人工核對"
+        blocked.append(f"{no} 番　{d} 日　{why}")
+    if public:
+        blocked.append(f"{no} 番　{'、'.join(public)} 日　公假分段休息，無一般休息原排，請由公假與訓練管理核對")
+
+
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False, blocked=None):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
+    named={name for name,key in correction_keys(people) if not key} if mode=="rest" else set()
     for p in people:
         no, name = str(p["number"]),p["name"]
+        by_name=bool(p.get("personId")=="" and name in named)
         if "personId" in p:
             matches = [(n,days) for n,label,days in plans if label==name]
-            if not p["personId"] or len(matches)!=1:
+            if (len(matches)!=1 or not p["personId"] and not by_name
+                    or by_name and (str(matches[0][0])!=no or p["role"]=="分隊長")):
+                if blocked is not None and mode=="rest":
+                    rest_exclusions(p,matches[0][1] if len(matches)==1 else {},items,blocked,
+                                    "勤務、Excel 或歷史姓名無法唯一核對",[])
                 continue
             no,plan = matches[0]
         else:
             plan = by_person.get((no,name))
-        if plan is None or "實習" in p["role"]:
-            continue
-        if mode=="rest" and any(w.startswith("休息異動表") for w in p.get("warnings",[])):
+        if plan is None or "實習" in p["role"] or (mode=="rest" and any(
+                w.startswith("休息異動表") for w in p.get("warnings",[]))):
+            if blocked is not None and mode=="rest":
+                rest_exclusions(p,plan or {},items,blocked,"休息異動表未核實" if plan and "實習" not in p["role"] else "名冊或職稱未符合",[])
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
         protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
@@ -137,10 +213,16 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
         if (type(work)==int and 0<work<=len(p["top"]) and type(total)==int and total==counted
                 and not any(re.search("[○⊙]",c) and re.search(r"休\s*\d",c) for c in p["top"])):
             floor = work*base+extra
-        earlier_zero = False
+        unresolved,settled=[],[]
         for day,(top,lower) in enumerate(zip(p["top"],p["lower"]),1):
             top, lower = "".join(top.split()), "".join(lower.split())
-            earlier_zero |= "休0" in top
+            if "休0" in top:
+                proof=settled_zero(p,day,plan,base) if mode=="rest" else None
+                if proof:
+                    settled.append(proof)
+                else:
+                    unresolved.append(day)
+            earlier_zero=bool(unresolved or any(r["paid"][0]>=day for r in settled))
             changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
             if mode=="rest" and changes:
                 item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor,closed)
@@ -149,6 +231,8 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                                 label=f"{no} 番 {name}　{day} 日　"+item["label"])
                     if p.get("personId"):
                         item["personId"] = p["personId"]
+                    if by_name:
+                        item["byName"]=True
                     items[secrets.token_hex(16)] = item
                 continue
             rows = [r for r in p["details"].get(str(day),[]) if r[0]=="休息"]
@@ -201,8 +285,15 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                     label += f"（休4改休2，單筆校正後 {total-2}／應休 {floor}）"
             if p.get("personId"):
                 guard["personId"] = p["personId"]
+            elif by_name:
+                guard["byName"]=True
+                label+="（送出前核對姓名）"
+            if mode=="rest" and settled and (len(hours)>2 or old>len(hours)):
+                guard["settled"]=list(settled)
             items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                 hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
+        if blocked is not None and mode=="rest":
+            rest_exclusions(p,plan,items,blocked,"",unresolved)
     return items
 
 
@@ -238,18 +329,27 @@ def rest_signature(person,day):
     return sorted(slots)
 
 
+def correction_keys(people):
+    from .overtime_attendance import training_roster
+    roster=training_roster({"people":[{"top":[],**p} for p in people]},[])
+    return {(p["name"],p.get("personId")):key for key,p in roster.items()}
+
+
 def log_corrections(db,team,selected,verified,now):
     if not isinstance(verified,list) or len(verified)>len(selected)*2:
         return
     confirmed = {tuple(pair) for pair in verified if isinstance(pair,list) and len(pair)==2
                  and all(type(n)==int for n in pair)}
     for item in selected:
-        if (item["no"],item["day"]) not in confirmed or not item.get("personId") or item.get("before") is None:
+        key=item.get("personId")
+        if not key and item.get("byName") and team["mode"]=="rest":
+            key="name:"+"".join(item["name"].split())
+        if (item["no"],item["day"]) not in confirmed or not key or item.get("before") is None:
             continue
         target = "none" if team["mode"]=="rotation" or item.get("target")=="○" else sorted(item["hours"])
         db.execute("""INSERT OR IGNORE INTO rest_corrections
             (month,person,name,day,job,mode,confirmed,original,target) VALUES(?,?,?,?,?,?,?,?,?)""",
-            (team["month"],item["personId"],item["name"],item["day"],team["job"],team["mode"],
+            (team["month"],key,item["name"],item["day"],team["job"],team["mode"],
              now,json.dumps(item["before"]),json.dumps(target)))
 
 
@@ -261,12 +361,14 @@ def compare_corrections(db,result,command,now):
     if command["action"]=="duty":
         people = [people[command["index"]]]
     selected = {(name,day) for _,name,day in command.get("teamDays",[])}
+    keys=correction_keys(result["people"])
     for person in people:
-        if not person.get("personId"):
+        key=keys.get((person["name"],person.get("personId")))
+        if not key:
             continue
         records = db.execute("""SELECT day,max(id) AS id FROM rest_corrections
             WHERE month=? AND person=? AND name=? GROUP BY day""",
-            (result["month"],person["personId"],person["name"])).fetchall()
+            (result["month"],key,person["name"])).fetchall()
         for row in records:
             if selected and (person["name"],row["day"]) not in selected:
                 continue
@@ -276,13 +378,15 @@ def compare_corrections(db,result,command,now):
 
 
 def correction_histories(db,month,people):
-    histories = {(p["name"],p["personId"]):{} for p in people if p.get("personId")}
+    keys=correction_keys(people)
+    histories = {identity:{} for identity in keys}
+    lookup={(name,keys[name,pid]):rows for (name,pid),rows in histories.items()}
     if not histories:
         return histories
     def stamp(ts):
         return datetime.fromtimestamp(ts,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")
     for r in db.execute("SELECT * FROM rest_corrections WHERE month=? ORDER BY id DESC",(month,)):
-        history = histories.get((r["name"],r["person"]))
+        history = lookup.get((r["name"],r["person"]))
         if history is None:
             continue
         history.setdefault(str(r["day"]),[]).append(dict(
