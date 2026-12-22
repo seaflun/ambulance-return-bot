@@ -234,11 +234,16 @@ function error(message="") {
   if ($("editor").open) $("editError").textContent = message;
 }
 async function api(path, payload) {
+  if(document.body.dataset.otRole==="viewer"&&path!=="access"&&
+     !["read","leaders","books","restPlan","noticeImage"].includes(payload.action))
+    throw new Error("此帳號只可查看既有查核結果。");
   const r = await fetch((consoleEntry?"/task-entry/overtime/":"/admin/overtime/")+path, {method:"POST",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1",
       ...(payload.action==="noticeUpload"?{"X-Notice-Upload":"1"}:{})},body:JSON.stringify(payload)});
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
+    if(path==="access"&&r.status===409)throw new Error("帳號已存在或不可變更，請確認帳號。");
+    if(path==="access"&&r.status===403)throw new Error("帳號、密碼或登入權限不正確。");
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
     if(payload.action?.startsWith("training")){
       if(r.status===409)throw new Error("同一人訓練日期重疊，或資料已變更。請重新核對訓練與名冊。");
@@ -627,6 +632,10 @@ $("teamConfirm").onclick=()=>{
   teamRequest("confirm");
 };
 function gate(initial) {
+  $("otViewport").content="width=device-width, initial-scale=1";
+  account=null;delete document.body.dataset.otRole;
+  $("accountButton").hidden=true;$("accountButton").textContent="";
+  $("accountDialog").close();clearAccount();
   clearBooks();
   resetTeam();$("teamDialog").close();
   $("restReason").close();$("repay").close();
@@ -652,12 +661,12 @@ function gate(initial) {
   if(!consoleEntry)$("adminGroup").hidden=$("confirmGroup").hidden=!setup;
   if(!consoleEntry)$("admin").required=$("confirm").required=setup;
   $("password").autocomplete=setup?"new-password":"current-password";
-  $("gateHint").textContent=consoleEntry&&!configured?"尚未設定超勤承辦密碼，請洽管理員。":setup?"使用後台管理密碼驗證，再設定獨立的超勤承辦密碼。至少 10 個字元。":"解鎖後可查閱全隊假別、停休與休息紀錄。";
-  $("passLabel").textContent=setup?"新的承辦密碼":"超勤承辦密碼";
-  $("unlock").textContent=setup?"設定並解鎖":"解鎖";
+  $("gateHint").textContent=consoleEntry&&!configured?"尚未設定超勤帳號，請洽主承辦人。":setup?"輸入主承辦帳號及後台管理密碼，設定至少 10 個字元的超勤密碼。":"請使用個人超勤帳號登入。";
+  $("passLabel").textContent=setup?"新的承辦密碼":"密碼";
+  $("unlock").textContent=setup?"設定並登入":"登入";
   if(!consoleEntry)$("switch").hidden=!configured;
-  if(!consoleEntry)$("switch").textContent=setup?"返回解鎖":"重設承辦密碼";
-  $(setup?"admin":"password").focus();
+  if(!consoleEntry)$("switch").textContent=setup?"返回登入":"重設主承辦密碼";
+  $("username").focus();
 }
 let renewTimer, renewing, idleGeneration=0, lastRenewal=0, deadline=0;
 function armIdle(seconds){
@@ -719,9 +728,116 @@ async function lock(){
   try {await renewing;await api("access",{action:"lock"});} catch(e){error(e.message);}
   finally{$("unlock").disabled=false;}
 }
-function enter(remaining){
-  $("gate").reset(); $("gate").hidden=true; $("workspace").hidden=false; $("logout").hidden=false;
-  armIdle(remaining||0);
+let account=null,accountBusy=false;
+const roleLabel={owner:"主承辦人",operator:"承辦操作",viewer:"只讀"};
+function clearAccount(){
+  $("changeForm").reset();
+  $("userForm")?.reset();
+  if($("userForm"))$("userForm").hidden=true;
+  $("accountRows")?.replaceChildren();
+  $("accountMessage").textContent=$("accountIdentity").textContent="";
+}
+function accountStatus(text){
+  $("accountMessage").textContent=text;
+}
+async function showAccounts(){
+  const signed=account;
+  const {users}=await api("access",{action:"users"});
+  if(account!==signed||!$("accountDialog").open)return;
+  $("accountRows").replaceChildren(...users.map(user=>{
+    const row=el("div"),name=el("strong",user.username);
+    name.append(el("small",roleLabel[user.role]+" · "+(!user.enabled?"已停用":user.temporary?"待改密碼":"使用中")));
+    const edit=el("button",user.enabled?"重設密碼與權限":"重新啟用");
+    edit.onclick=()=>userEditor(user);
+    row.append(name,edit);
+    if(user.enabled){
+      const disable=el("button","停用");
+      disable.onclick=()=>{
+        if(confirm("停用 "+user.username+" 並登出該帳號的所有裝置？"))
+          updateUser({action:"disableUser",username:user.username});
+      };
+      row.append(disable);
+    }
+    return row;
+  }));
+}
+function openAccounts(){
+  clearAccount();
+  $("accountIdentity").textContent=account.username+" · "+roleLabel[account.role];
+  $("accountClose").textContent=account.temporary?"登出":"關閉";
+  $("changeTitle").textContent=account.temporary?"首次登入，請變更臨時密碼":"變更我的密碼";
+  const manage=account.role==="owner"&&!consoleEntry;
+  if($("userAdmin"))$("userAdmin").hidden=!manage;
+  $("accountDialog").showModal();
+  if(account.temporary)$("currentPassword").focus();
+  if(manage)showAccounts().catch(e=>accountStatus(e.message));
+}
+function userEditor(user){
+  $("userForm").reset();$("userForm").hidden=false;
+  $("userLogin").readOnly=!!user;
+  $("userLogin").value=user?.username||"";
+  $("userRole").value=user?.role||"viewer";
+  $("userTitle").textContent=user?"重設副帳號並撤銷舊登入":"新增副承辦人";
+  $("saveUser").textContent=user?"重設並啟用":"建立帳號";
+  accountStatus("");
+  $(user?"userPassword":"userLogin").focus();
+}
+async function updateUser(payload){
+  if(accountBusy)return;
+  accountBusy=true;
+  try{
+    await api("access",payload);
+    $("userForm").reset();$("userForm").hidden=true;
+    await showAccounts();
+    accountStatus(payload.username+(payload.action==="disableUser"?" 已停用。":" 已啟用，首次登入須改密碼。"));
+  }catch(e){accountStatus(e.message);}
+  finally{accountBusy=false;}
+}
+if(!consoleEntry){
+  $("newUser").onclick=()=>userEditor();
+  $("cancelUser").onclick=()=>{$("userForm").reset();$("userForm").hidden=true;};
+  $("userForm").onsubmit=e=>{
+    e.preventDefault();
+    const password=$("userPassword").value,username=$("userLogin").value.trim();
+    if(password!==$("repeatTemporary").value)return accountStatus("兩次臨時密碼不同。");
+    const reset=$("userLogin").readOnly;
+    if(reset&&!confirm("重設並啟用 "+username+"？原密碼和現有登入將失效。"))return;
+    updateUser({action:reset?"resetUser":"createUser",username,password,role:$("userRole").value});
+  };
+}
+$("accountButton").onclick=openAccounts;
+$("accountClose").onclick=()=>account?.temporary?lock():$("accountDialog").close();
+$("accountDialog").oncancel=e=>{if(account?.temporary){e.preventDefault();lock();}};
+$("accountDialog").onclose=clearAccount;
+$("changeForm").onsubmit=async e=>{
+  e.preventDefault();
+  if(accountBusy)return;
+  const password=$("nextPassword").value,current=$("currentPassword").value;
+  if(password!==$("repeatPassword").value)return accountStatus("兩次新密碼不同。");
+  if(password===current)return accountStatus("新密碼必須與目前密碼不同。");
+  accountBusy=true;
+  const generation=idleGeneration;
+  try{
+    await renewing;
+    if(generation!==idleGeneration)return;
+    const session=await api("access",{action:"changePassword",password,current});
+    if(generation!==idleGeneration)return;
+    if(account.temporary){$("accountDialog").close();enter(session);}
+    else{$("changeForm").reset();armIdle(session.remaining);accountStatus("密碼已變更，其他裝置已登出。");}
+  }catch(e){accountStatus(e.message);}
+  finally{accountBusy=false;}
+};
+function enter(session){
+  account=session;
+  document.body.dataset.otRole=session.role;
+  $("gate").reset();$("gate").hidden=true;
+  armIdle(session.remaining||0);
+  if(session.temporary){$("otViewport").content="width=device-width, initial-scale=1";openAccounts();return;}
+  $("otViewport").content="width=1440";
+  $("workspace").hidden=false;$("logout").hidden=false;
+  $("accountButton").hidden=false;
+  $("accountButton").textContent=session.username+" · "+(session.role==="owner"&&!consoleEntry?"帳號管理":roleLabel[session.role]);
+  $("accountButton").title="帳號設定與變更密碼";
   openMonth();officers();
 }
 $("logout").onclick=lock;
@@ -736,8 +852,8 @@ $("gate").onsubmit=async e=>{
   if (setup && $("password").value!==$("confirm").value) return error("兩次新密碼不同。");
   $("unlock").disabled=true;
   try {
-    const session=await api("access",{action:setup?"setup":"login",password:$("password").value,admin:$("admin")?.value});
-    configured=true;enter(session.remaining);
+    const session=await api("access",{action:setup?"setup":"login",username:$("username").value.trim(),password:$("password").value,admin:$("admin")?.value});
+    configured=true;enter(session);
   }catch(e){error(e.message);}
   finally{$("unlock").disabled=false;}
 };
@@ -2119,4 +2235,4 @@ $("changes").onsubmit=e=>{
 };
 window.addEventListener("pagehide",()=>gate(false));
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
-api("access",{action:"status"}).then(r=>{configured=r.configured;if(r.unlocked)enter(r.remaining);else gate(!configured);}).catch(e=>error(e.message));
+api("access",{action:"status"}).then(r=>{configured=r.configured;if(r.unlocked)enter(r);else gate(!configured);}).catch(e=>error(e.message));

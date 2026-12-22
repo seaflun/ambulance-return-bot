@@ -3896,7 +3896,7 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action,month=month,**kw))
         self.assertEqual(post("trainingSave").status_code,403)
         self.client.post("/admin/overtime/access",headers={"X-Sinpo-Overtime":"1"},
-                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
         p=dict.fromkeys("stats approvals moves warnings pending summary".split(),[])
         p.update(name="甲",role="隊員",number="22",personId="a"*32,details={},plan={},notes={},capacity={},gaps={},
                  workdays=0,rest_total=0,reports=[""]*3,top=["連公"]*18+["連○"]*2+["連△"]*4+["連○"]*3+["○","⊙","○","⊙"],lower=[""]*31)
@@ -4201,7 +4201,7 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action,**kw))
         self.assertEqual(post("noticeUpload").status_code,403)
         self.client.post("/admin/overtime/access",headers=headers,
-                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
         p=dict.fromkeys("plan stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
         p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["公3休1公3休17"]+["○"]*30,
                  lower=["公11"]+[""]*30,reports=[""]*3,public_leave={"1":["07-18"]},
@@ -4271,6 +4271,69 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(post("noticeRemove",**edit).status_code,200)
         self.assertNotIn("notices",post("read").json["result"]["people"][0])
 
+    def test_overtime_named_accounts(self):
+        from contextlib import closing
+        import sqlite3
+        from werkzeug.security import generate_password_hash
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        base="/admin/overtime"
+        headers={"X-Sinpo-Overtime":"1"}
+        def post(client,action,path="access",**fields):
+            return client.post(base+"/"+path,headers=headers,json=dict(action=action,**fields))
+        owner=self.client
+        deputy=app_module.app.test_client()
+        post(owner,"status")
+        folder=app_module.artifacts_dir/"overtime"
+        (folder/"owner_login.txt").write_text("lead01",encoding="utf-8")
+        old=generate_password_hash("prior-test-key")
+        with closing(sqlite3.connect(folder/"audit.sqlite")) as db,db:
+            db.execute("INSERT INTO access VALUES(1,?,?,0,0)",(old,"test-only-signing"))
+        self.assertEqual(post(owner,"login",password="prior-test-key").status_code,403)
+        self.assertEqual(post(owner,"login",username="another",password="prior-test-key").status_code,403)
+        self.assertEqual(post(owner,"login",username="LEAD01",password="prior-test-key").json["role"],"owner")
+        with closing(sqlite3.connect(folder/"audit.sqlite")) as check:
+            self.assertEqual(check.execute("SELECT digest FROM access").fetchone()[0],old)
+        create=dict(username="helper1",password="first-test-key",role="operator")
+        self.assertEqual(post(owner,"createUser",**create).status_code,200)
+        self.assertEqual(post(owner,"createUser",**create).status_code,409)
+        self.assertEqual(post(owner,"createUser",**dict(create,username="helper2",role="owner")).status_code,400)
+        self.assertEqual(post(owner,"disableUser",username="lead01").status_code,409)
+        self.assertTrue(post(deputy,"login",**create).json["temporary"])
+        self.assertEqual(post(deputy,"read","month",month="115-12").status_code,403)
+        self.assertEqual(post(deputy,"changePassword",current="first-test-key",password="changed-test-key").status_code,200)
+        self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
+        self.assertEqual(post(deputy,"read","team").status_code,200)
+        for action in ("restartWorker","rules","schedule"):
+            self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
+        self.assertEqual(post(deputy,"users").status_code,403)
+        self.assertEqual(post(deputy,"resetUser",**create).status_code,403)
+        self.assertEqual(post(owner,"disableUser",username="helper1").status_code,200)
+        self.assertFalse(post(deputy,"status").json["unlocked"])
+        self.assertEqual(post(deputy,"login",username="helper1",password="changed-test-key").status_code,403)
+        self.assertEqual(post(owner,"resetUser",**dict(create,password="another-test-key")).status_code,200)
+        self.assertEqual(post(deputy,"login",username="helper1",password="changed-test-key").status_code,403)
+        self.assertTrue(post(deputy,"login",username="helper1",password="another-test-key").json["temporary"])
+        self.assertEqual(post(owner,"resetUser",**dict(create,password="third-test-key")).status_code,200)
+        self.assertEqual(post(deputy,"renew").status_code,403)
+        self.assertNotIn("digest",post(owner,"users").get_data(as_text=True))
+        self.assertTrue(post(owner,"status").json["unlocked"])
+        self.assertEqual(post(owner,"createUser",**dict(create,username="view01",role="viewer")).status_code,200)
+        self.assertTrue(post(deputy,"login",username="view01",password=create["password"]).json["temporary"])
+        self.assertEqual(post(deputy,"changePassword",current=create["password"],password="viewer-test-new").status_code,200)
+        self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
+        for action in ("query","cancel","unitMonth","trainingSave","verify","schedule","rules","restartWorker"):
+            self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
+        self.assertEqual(post(deputy,"preview","team").status_code,403)
+        self.assertEqual(post(deputy,"confirm","team").status_code,403)
+        stale=deputy.get_cookie("ot_session",path=base).value
+        self.assertEqual(post(deputy,"lock").status_code,200)
+        deputy.set_cookie("ot_session",stale,path=base)
+        self.assertFalse(post(deputy,"status").json["unlocked"])
+        for i in range(5):
+            self.assertEqual(post(deputy,"login",username="view01",password="wrong").status_code,403)
+        self.assertEqual(post(deputy,"login",username="view01",password="viewer-test-new").status_code,429)
+        self.assertEqual(post(owner,"login",username="lead01",password="prior-test-key").status_code,200)
+
     def test_overtime_idle_renewal(self):
         from unittest.mock import patch
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
@@ -4279,7 +4342,7 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action,**values))
         with patch("time.time",return_value=1800000000) as clock:
             self.assertEqual(access("renew").status_code,403)
-            signed = access("setup",password="synthetic-test",admin="admin-test")
+            signed = access("setup",username="lead01",password="synthetic-test",admin="admin-test")
             self.assertIn("Max-Age=3600",signed.headers["Set-Cookie"])
             clock.return_value += 3300
             status = access("status")
@@ -4303,7 +4366,7 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action,leaders=["甲"],books=True,**values))
         self.assertEqual(web("restartWorker").status_code,403)
         self.client.post("/admin/overtime/access", headers={"X-Sinpo-Overtime":"1"},
-                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
         agent("worker",pid=10,version="2026.12.13.1645",state="waiting")
         agent(channel="desk",team=True)
         self.assertEqual(web("query",leader="甲").status_code,200)
@@ -4388,7 +4451,7 @@ process.stdout.write(JSON.stringify(states));
         import time
         with mock.patch("time.time",return_value=time.time()-2):
             self.client.post("/admin/overtime/access",headers=browser,
-                             json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+                             json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
         def team(action,**kw):
             return self.client.post("/admin/overtime/team",headers=browser,
                 json=dict(action=action,month="115-12",mode="schedule" if schedule else "rest",leader="甲",book="sample",**kw))
@@ -4527,7 +4590,7 @@ process.stdout.write(JSON.stringify(states));
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
         browser = {"X-Sinpo-Overtime":"1"}
         self.client.post("/admin/overtime/access",headers=browser,
-                         json=dict(action="setup",password="synthetic-test",admin="admin-test"))
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
         def team(action,**kw):
             return self.client.post("/admin/overtime/team",headers=browser,
                 json=dict(action=action,month="115-12",mode="manual",leader="甲",**kw))
@@ -4600,7 +4663,7 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action, **fields))
         self.assertEqual(web("books").status_code, 403)
         self.client.post("/admin/overtime/access", headers={"X-Sinpo-Overtime":"1"},
-                         json=dict(action="setup", password="synthetic-test", admin="admin-test"))
+                         json=dict(action="setup",username="lead01", password="synthetic-test", admin="admin-test"))
         with tempfile.TemporaryDirectory() as tmp, mock.patch("ambulance_bot.overtime_web.BOOK_ROOT", Path(tmp)):
             folder = Path(tmp)/"115"/"12月"
             folder.mkdir(parents=True)
@@ -4754,7 +4817,7 @@ process.stdout.write(JSON.stringify(states));
             clock.time.return_value = stamp(1,1,59)
             self.assertEqual(schedule("甲").status_code,403)
             self.client.post(page+"/access",headers=browser,
-                             json=dict(action="setup",admin="admin-test",password="synthetic-test"))
+                             json=dict(action="setup",username="lead01",admin="admin-test",password="synthetic-test"))
             self.assertIsNone(worker()["task"])
             self.assertEqual(schedule("乙").status_code,409)
             self.assertEqual(schedule("甲").status_code,200)
@@ -4773,6 +4836,9 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(task["month"],"116-01")
             worker("failed",job=task["job"],lease=task["lease"],code="closed")
             self.assertIsNone(worker()["task"])
+            self.assertEqual(schedule("").status_code,403)
+            self.assertEqual(self.client.post(page+"/access",headers=browser,
+                             json=dict(action="login",username="lead01",password="synthetic-test")).status_code,200)
             self.assertEqual(schedule("").status_code,200)
             clock.time.return_value = stamp(7,2)
             self.assertIsNone(worker()["task"])
@@ -4792,7 +4858,7 @@ process.stdout.write(JSON.stringify(states));
 
         self.assertEqual(client.get(page).status_code,200)
         self.assertEqual(month("read").status_code,403)
-        setup = dict(action="setup", password="synthetic-test", admin="wrong")
+        setup = dict(action="setup",username="lead01", password="synthetic-test", admin="wrong")
         self.assertEqual(client.post(page+"/access",headers=browser,json=setup).status_code,403)
         self.assertEqual(month("query").status_code,403)
         setup["admin"]="admin-test"
@@ -4830,7 +4896,7 @@ process.stdout.write(JSON.stringify(states));
             action="confirm",month="115-12",leader="甲",mode="initial",job=preview["job"])).status_code,409)
         stranger = self.client.application.test_client()
         self.assertEqual(stranger.post(page+"/team",headers=browser,json={"action":"read"}).status_code,403)
-        stranger.post(page+"/access",headers=browser,json={"action":"login","password":"synthetic-test"})
+        stranger.post(page+"/access",headers=browser,json={"action":"login","username":"lead01","password":"synthetic-test"})
         self.assertFalse(stranger.post(page+"/team",headers=browser,json={"action":"read"}).json["can_confirm"])
         self.assertEqual(stranger.post(page+"/team",headers=browser,json=dict(
             action="confirm",month="115-11",leader="甲",mode="initial",job=preview["job"])).status_code,409)
@@ -4878,8 +4944,8 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(month("read").json["state"],"failed")
         self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"lock"}).status_code,200)
         self.assertEqual(month("read").status_code,403)
-        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"admin-test"}).status_code,403)
-        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","password":"synthetic-test"}).status_code,200)
+        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","username":"lead01","password":"admin-test"}).status_code,403)
+        self.assertEqual(client.post(page+"/access",headers=browser,json={"action":"login","username":"lead01","password":"synthetic-test"}).status_code,200)
         self.assertEqual(month("read").status_code,200)
 
         import sqlite3
@@ -5036,12 +5102,12 @@ process.stdout.write(JSON.stringify(states));
             return self.client.post((path if office else "/admin/overtime")+"/"+endpoint,
                                     base_url=desk if office else admin, headers={"X-Sinpo-Overtime":"1"},
                                     json=dict(action=action,**fields))
-        credentials = dict(admin="test-admin",password="synthetic-overtime")
+        credentials = dict(username="lead01",admin="test-admin",password="synthetic-overtime")
         self.assertEqual(post("setup",**credentials).status_code,403)
         self.assertEqual(post("setup",office=False,**credentials).status_code,200)
         self.assertFalse(post("status").json["unlocked"])
         self.assertEqual(post("read","month",month="115-12").status_code,403)
-        self.assertTrue(post("login",password=credentials["password"]).json["unlocked"])
+        self.assertTrue(post("login",username="lead01",password=credentials["password"]).json["unlocked"])
         self.assertTrue(post("renew").json["unlocked"])
         self.assertEqual(post("read","month",month="115-12").status_code,200)
         self.assertEqual(post("read","team").status_code,200)

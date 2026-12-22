@@ -467,7 +467,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review','training_periods','unit_months'
+        'travel_review','training_periods','unit_months','ot_users','ot_sessions'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -475,9 +475,12 @@ _SCHEMA_CHECK = """
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    # 26 tables and two small indexes containing only queued / unsaved screenshots.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 28:
+    # 28 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 30:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS ot_users (username TEXT PRIMARY KEY,role TEXT NOT NULL,digest TEXT,"
+               "enabled INTEGER NOT NULL,temporary INTEGER NOT NULL,failures INTEGER NOT NULL,retry INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS ot_sessions (id TEXT PRIMARY KEY,username TEXT NOT NULL,expires INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS unit_months (month TEXT, member TEXT, name TEXT, enabled INTEGER, "
                "revision INTEGER, PRIMARY KEY(month,member))")
     db.execute("CREATE TABLE IF NOT EXISTS training_periods (id INTEGER PRIMARY KEY, revision INTEGER, active INTEGER, info TEXT)")
@@ -732,31 +735,88 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
     def session_signer(secret):
         return URLSafeTimedSerializer(secret, salt="ot-console" if console_entry() else "ot")
 
-    def session_info(row):
+    def account_name(value):
+        if not isinstance(value,str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{2,39}",value.strip()):
+            return ""
+        return value.strip().lower()
+
+    def session_info(db,row):
         if row and row["secret"] and row["digest"]:
             try:
-                serializer = session_signer(row["secret"])
-                value, issued = serializer.loads(
-                    request.cookies.get("ot_session", ""), max_age=idle_seconds, return_timestamp=True)
-                # Preserve the original deadline for cookies issued before idle renewal.
-                ttl = idle_seconds if isinstance(value,list) and value and value[0]=="idle" else 1800
-                remaining = ttl + int(issued.timestamp()) - serializer.make_signer().get_timestamp()
-                if (isinstance(value,list) and len(value)==2 and value[0] in ("authorized","idle")
-                        and isinstance(value[1],str) and value[1] and remaining>0):
-                    return value[1], remaining
+                nonce=session_signer(row["secret"]).loads(request.cookies.get("ot_session",""),max_age=idle_seconds)
+                if isinstance(nonce,str) and re.fullmatch("[0-9a-f]{64}",nonce):
+                    actor=db.execute("SELECT u.username,u.role,u.temporary,s.expires FROM ot_sessions s "
+                                     "JOIN ot_users u ON u.username=s.username WHERE s.id=? AND s.expires>? "
+                                     "AND u.enabled=1",(hashlib.sha256(nonce.encode()).hexdigest(),int(time.time()))).fetchone()
+                    if actor:
+                        return nonce,actor
             except BadData:
                 pass
-        return None, 0
+        return None,None
 
-    def permitted(row):
-        return bool(session_info(row)[0])
+    def require_session(db,auth,action):
+        nonce,actor=session_info(db,auth)
+        if not actor or actor["temporary"]:
+            abort(403)
+        if actor["role"]!="owner" and action in ("restartWorker","rules","schedule"):
+            abort(403)
+        if actor["role"]=="viewer" and action not in ("read","leaders","books","restPlan","noticeImage"):
+            abort(403)
+        return nonce
 
-    def signed_session(secret, nonce):
-        resp = response(unlocked=True, remaining=idle_seconds)
-        resp.set_cookie("ot_session", session_signer(secret).dumps(["idle",nonce]),
-                        max_age=idle_seconds, secure=request.is_secure, httponly=True,
-                        samesite="Strict", path=session_path())
+    def profile(actor):
+        return dict(username=actor["username"],role=actor["role"],temporary=bool(actor["temporary"]))
+
+    def signed_session(db,secret,actor,nonce=None):
+        nonce=nonce or secrets.token_hex(32)
+        now=int(time.time())
+        db.execute("DELETE FROM ot_sessions WHERE expires<=?",(now,))
+        db.execute("INSERT OR REPLACE INTO ot_sessions VALUES(?,?,?)",
+                   (hashlib.sha256(nonce.encode()).hexdigest(),actor["username"],now+idle_seconds))
+        resp=response(unlocked=True,remaining=idle_seconds,**profile(actor))
+        resp.set_cookie("ot_session",session_signer(secret).dumps(nonce),
+                        max_age=idle_seconds,secure=request.is_secure,httponly=True,
+                        samesite="Strict",path=session_path())
         return resp
+
+    def invalidate_session(db,row,nonce):
+        if nonce:
+            owner=hmac.digest(row["secret"].encode(),nonce.encode(),"sha256")
+            db.execute("UPDATE team SET owner=NULL WHERE owner=?",(owner,))
+            db.execute("DELETE FROM ot_sessions WHERE id=?",(hashlib.sha256(nonce.encode()).hexdigest(),))
+
+    def valid_new(password):
+        return (isinstance(password,str) and 10<=len(password)<=256 and bool(password.strip())
+                and password!=admin_secret() and not re.search(r"[\ud800-\udfff]",password))
+
+    def manage_accounts(db,action,data,actor,row):
+        if not actor or actor["role"]!="owner" or actor["temporary"] or console_entry():
+            abort(403)
+        if action=="users":
+            users=db.execute("SELECT username,role,enabled,temporary FROM ot_users WHERE role!='owner' ORDER BY username")
+            return response(users=[dict(**profile(u),enabled=bool(u["enabled"])) for u in users])
+        username=account_name(data.get("username"))
+        if not username:
+            abort(400)
+        prior=db.execute("SELECT role FROM ot_users WHERE username=?",(username,)).fetchone()
+        if action=="createUser":
+            if prior:
+                abort(409)
+        elif not prior or prior["role"]=="owner":
+            abort(409)
+        if action=="disableUser":
+            db.execute("UPDATE ot_users SET enabled=0 WHERE username=?",(username,))
+        else:
+            password=data.get("password")
+            role=data.get("role")
+            if role not in ("operator","viewer") or not valid_new(password):
+                abort(400)
+            if check_password_hash(row["digest"],password):
+                abort(400)
+            db.execute("INSERT OR REPLACE INTO ot_users VALUES(?,?,?,1,1,0,0)",
+                       (username,role,generate_password_hash(password)))
+        db.execute("DELETE FROM ot_sessions WHERE username=?",(username,))
+        return response()
 
     def response(**values):
         data = jsonify(ok=True, **values)
@@ -790,54 +850,93 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
     @app.post("/admin/overtime/access")
     def overtime_access():
         data = browser()
-        if console_entry() and data.get("action") not in ("status", "login", "renew", "lock"):
+        action=data.get("action")
+        if console_entry() and action not in ("status","login","renew","lock","changePassword"):
             abort(403)
-        action = data.get("action")
-        now = int(time.time())
+        now=int(time.time())
         with transaction() as db:
-            row = db.execute("SELECT * FROM access WHERE id=1").fetchone()
-            nonce, remaining = session_info(row)
-            if action == "status":
-                return response(configured=bool(row and row["digest"]), unlocked=bool(nonce), remaining=remaining)
-            if action == "renew":
-                if not nonce:
+            row=db.execute("SELECT * FROM access WHERE id=1").fetchone()
+            configured=bool(row and row["digest"])
+            # Bind the existing password hash once. Never send the owner's login to an anonymous browser.
+            owner=db.execute("SELECT username FROM ot_users WHERE role='owner'").fetchone()
+            if configured and not owner:
+                try:
+                    seed=account_name((storage()/"overtime"/"owner_login.txt").read_text("utf-8-sig"))
+                except (OSError,UnicodeError):
+                    seed=""
+                if seed:
+                    db.execute("INSERT INTO ot_users VALUES(?,'owner',NULL,1,0,0,0)",(seed,))
+                    owner=(seed,)
+            nonce,actor=session_info(db,row)
+            if action=="status":
+                return response(configured=configured,unlocked=bool(actor),
+                                remaining=max(0,actor["expires"]-now) if actor else 0,
+                                **(profile(actor) if actor else {}))
+            if action=="renew":
+                if not actor:
                     abort(403)
-                return signed_session(row["secret"], nonce)
-            if action == "lock":
-                if nonce:
-                    owner = hmac.digest(row["secret"].encode(), nonce.encode(), "sha256")
-                    db.execute("UPDATE team SET owner=NULL WHERE owner=?", (owner,))
-                resp = response()
-                resp.delete_cookie("ot_session", path=session_path())
+                return signed_session(db,row["secret"],actor,nonce)
+            if action=="lock":
+                invalidate_session(db,row,nonce)
+                resp=response()
+                resp.delete_cookie("ot_session",path=session_path())
                 return resp
-            if row and row["retry"] > now:
+            if action in ("users","createUser","resetUser","disableUser"):
+                return manage_accounts(db,action,data,actor,row)
+            if action not in ("setup","login","changePassword"):
+                abort(400)
+            if action=="changePassword" and not actor:
+                abort(403)
+            username=actor["username"] if action=="changePassword" else account_name(data.get("username"))
+            password=data.get("password")
+            if not isinstance(password,str) or not 1<=len(password)<=256 or re.search(r"[\ud800-\udfff]",password):
+                abort(400)
+            user=db.execute("SELECT * FROM ot_users WHERE username=?",(username,)).fetchone()
+            bucket=user if user and action!="setup" else row
+            if bucket and bucket["retry"]>now:
                 abort(429)
-            password = data.get("password")
-            if not isinstance(password, str) or not 1 <= len(password) <= 256:
-                abort(400)
-            if action == "setup":
-                admin = admin_secret()
-                if len(password) < 10 or not password.strip() or password == admin:
+            if action=="setup":
+                if not username or not valid_new(password):
                     abort(400)
-                valid = admin and hmac.compare_digest(admin.encode(), str(data.get("admin","")).encode())
-            elif action == "login":
-                valid = row and row["digest"] and check_password_hash(row["digest"], password)
+                admin=admin_secret()
+                valid=admin and hmac.compare_digest(admin.encode(),str(data.get("admin","")).encode("utf8","replace"))
+                if valid and owner and username!=owner[0]:
+                    abort(409)
             else:
-                abort(400)
+                supplied=data.get("current") if action=="changePassword" else password
+                if not isinstance(supplied,str) or not 1<=len(supplied)<=256 or re.search(r"[\ud800-\udfff]",supplied):
+                    abort(400)
+                digest=user["digest"] if user and user["role"]!="owner" else row["digest"] if configured else None
+                valid=digest and check_password_hash(digest,supplied) and user and user["enabled"]
             if not valid:
-                failures = (row["failures"] if row else 0) + 1
-                db.execute("INSERT INTO access VALUES(1,'','',?,?) ON CONFLICT(id) DO UPDATE "
-                           "SET failures=excluded.failures,retry=excluded.retry",
-                           (failures, now+60 if failures % 5 == 0 else 0))
-                return jsonify(ok=False), 403
-            if action == "setup":
-                secret = secrets.token_hex(32)
-                db.execute("INSERT OR REPLACE INTO access VALUES(1,?,?,0,0)",
-                           (generate_password_hash(password), secret))
+                failures=(bucket["failures"] if bucket else 0)+1
+                retry=now+60 if failures%5==0 else 0
+                if user and action!="setup":
+                    db.execute("UPDATE ot_users SET failures=?,retry=? WHERE username=?",(failures,retry,username))
+                else:
+                    db.execute("INSERT INTO access VALUES(1,'','',?,?) ON CONFLICT(id) DO UPDATE "
+                               "SET failures=excluded.failures,retry=excluded.retry",(failures,retry))
+                return jsonify(ok=False),403
+            if action=="setup":
+                secret=secrets.token_hex(32)
+                db.execute("INSERT OR REPLACE INTO access VALUES(1,?,?,0,0)",(generate_password_hash(password),secret))
+                db.execute("INSERT OR REPLACE INTO ot_users VALUES(?,'owner',NULL,1,0,0,0)",(username,))
+                db.execute("DELETE FROM ot_sessions")
             else:
-                secret = row["secret"]
-                db.execute("UPDATE access SET failures=0,retry=0")
-            return signed_session(secret, secrets.token_hex(16))
+                secret=row["secret"]
+                if action=="changePassword":
+                    if not valid_new(password) or password==supplied:
+                        abort(400)
+                    if user["role"]=="owner":
+                        db.execute("UPDATE access SET digest=? WHERE id=1",(generate_password_hash(password),))
+                    else:
+                        db.execute("UPDATE ot_users SET digest=?,temporary=0 WHERE username=?",
+                                   (generate_password_hash(password),username))
+                    db.execute("DELETE FROM ot_sessions WHERE username=?",(username,))
+                db.execute("UPDATE ot_users SET failures=0,retry=0 WHERE username=?",(username,))
+            invalidate_session(db,row,nonce)
+            user=db.execute("SELECT * FROM ot_users WHERE username=?",(username,)).fetchone()
+            return signed_session(db,secret,user)
 
     def expire(db, now):
         db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
@@ -859,9 +958,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         now = int(time.time())
         with transaction() as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
-            nonce, _ = session_info(auth)
-            if not nonce:
-                abort(403)
+            nonce = require_session(db,auth,"read" if payload.get("action")=="read" else "team")
             owner = hmac.digest(auth["secret"].encode(), nonce.encode(), "sha256")
             row = team_row(db, now)
             selection = db.execute("SELECT * FROM team_selection WHERE id=1 AND job=?", (row["job"],)).fetchone() if row else None
@@ -995,8 +1092,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             abort(400)
         if data.get("action") == "restPlan":
             with transaction() as db:
-                if not permitted(db.execute("SELECT * FROM access WHERE id=1").fetchone()):
-                    abort(403)
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"restPlan")
                 selected, files, folder = book_list(db, month)
                 if selected != data.get("name") or selected not in files:
                     abort(409)
@@ -1012,8 +1108,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             # Bound the expensive image validation by an authorized read. Recheck
             # the session, job and deployment hold before committing the upload.
             with transaction(read_at=now) as db:
-                if not permitted(db.execute("SELECT * FROM access WHERE id=1").fetchone()):
-                    abort(403)
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"noticeUpload")
                 pending = db.execute("SELECT job FROM months WHERE month=?", (month,)).fetchone()
                 if not pending or not isinstance(data.get("token",""), str):
                     abort(400)
@@ -1022,8 +1117,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         reading = action in ("read", "noticeStatus", "noticeSearchStatus", "noticeImage")
         with transaction(read_at=now if reading else None) as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
-            if not permitted(auth):
-                abort(403)
+            nonce = require_session(db,auth,action)
             if not reading:
                 expire(db, now)
             if reading and action != "read":
@@ -1082,7 +1176,6 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return response(**manage_notice(db,row,data))
             if action in ("noticeUpload","noticeImage","noticeStatus","noticeSave",
                           "noticeSearch","noticeSearchStatus","noticeSheetSave"):
-                nonce,_=session_info(auth)
                 owner=hmac.digest(auth["secret"].encode(),nonce.encode(),"sha256")
                 if action in ("noticeSearch","noticeSearchStatus","noticeSheetSave"):
                     return response(**search_notice_api(db,row,data,owner,now))

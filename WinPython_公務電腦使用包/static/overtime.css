@@ -24,6 +24,28 @@ p,span{color:var(--muted)}p{margin:10px 0 16px}
 .icon svg{width:34px;height:34px}
 #gate label,dialog label{display:block;margin-top:16px;font-weight:600;font-size:14px}
 #gate input,dialog input,#gate button,#save{width:100%;margin-top:6px;font-size:16px}
+@media screen{
+  body:has(#workspace[hidden]){min-width:0}
+  body:has(#workspace[hidden]) #gate{margin-top:clamp(20px,7vh,72px)}
+}
+@media screen and (max-width:620px){
+  body:has(#workspace[hidden]) nav{gap:10px;flex-wrap:nowrap}
+  body:has(#workspace[hidden]) nav time{display:none}
+  body:has(#workspace[hidden]) #gate{padding:24px}
+  body:has(#workspace[hidden]) .station{font-size:13px}
+}
+#accountDialog{width:min(520px,94vw);max-height:90dvh;overflow:auto}
+#accountDialog form button.primary,#userAdmin{margin-top:18px}
+#accountDialog select{width:100%;margin-top:6px}
+#accountDialog form,#userAdmin{padding-top:16px;border-top:1px solid var(--edge)}
+#accountRows>div{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--edge)}
+#accountRows strong{flex:1;overflow-wrap:anywhere;min-width:110px}
+#accountRows small{display:block;font-weight:400}
+#accountMessage{color:var(--cyan);overflow-wrap:anywhere}
+#accountButton{max-width:28vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+body[data-ot-role=viewer] :is(#query,#teamCard,#noticeOpen,#excelOnly,#bookMenu,#verify,#duty,#transfer,#cancel,#missing,#leader,#rules),
+body[data-ot-role=operator] :is(#rules,#restartWorker,#enableDaily,#disableDaily),
+body[data-ot-role=viewer] :is(#restartWorker,#enableDaily,#disableDaily){display:none!important}
 #gate .primary,#save{margin-top:24px;min-height:46px}
 .title{padding:30px 0 18px}.title span{font-size:14px;display:block;margin-top:6px}
 .picker{padding:0 8px 0 14px;gap:2px;background:var(--panel);border:1px solid var(--line);border-radius:12px}

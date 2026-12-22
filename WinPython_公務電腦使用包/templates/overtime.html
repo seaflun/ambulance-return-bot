@@ -2,12 +2,12 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=1440">
+  <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='unit-month-1') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='account-1') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='unit-month-1') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='unit-month-1') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='account-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -38,16 +38,18 @@
 </g><path transform="translate(5.8 12.15) scale(.71)" fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
 <div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
   <button id="workerBadge" hidden></button><time id="taipei"></time>
-  <button id="logout" hidden><svg><use href="#lock"/></svg>鎖定</button></nav></header>
+  <button id="accountButton" hidden>帳號設定</button>
+  <button id="logout" hidden><svg><use href="#lock"/></svg>登出</button></nav></header>
 <main>
   <form id="gate" hidden>
     <div class="icon"><svg><use href="#clock"/></svg></div>
     <h1>超勤管理</h1>
-    <p id="gateHint">輸入承辦密碼，查核每月勤務與休息紀錄。</p>
+    <p id="gateHint">請使用個人超勤帳號登入。</p>
+    <label>帳號<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="40" required></label>
     {% if not console %}<label id="adminGroup" hidden>後台管理密碼<input id="admin" type="password" autocomplete="off"></label>{% endif %}
     <label><span id="passLabel">超勤承辦密碼</span><input id="password" type="password" autocomplete="current-password" required maxlength="256"></label>
     {% if not console %}<label id="confirmGroup" hidden>確認新密碼<input id="confirm" type="password" autocomplete="new-password"></label>{% endif %}
-    <button class="primary" id="unlock">解鎖</button>
+    <button class="primary" id="unlock">登入</button>
     {% if not console %}<button type="button" class="plain" id="switch">重設承辦密碼</button>{% endif %}
   </form>
   <div id="workspace" hidden>
@@ -194,6 +196,34 @@
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>
+<dialog id="accountDialog" aria-labelledby="accountTitle">
+  <div class="row"><h2 id="accountTitle">帳號設定</h2><button type="button" id="accountClose">關閉</button></div>
+  <p id="accountIdentity"></p>
+  <form id="changeForm">
+    <h3 id="changeTitle">變更我的密碼</h3>
+    <label>目前密碼<input required type="password" id="currentPassword" maxlength="256" autocomplete="current-password"></label>
+    <label>新密碼（至少 10 個字元）<input required type="password" id="nextPassword" minlength="10" maxlength="256" autocomplete="new-password"></label>
+    <label>確認新密碼<input required type="password" id="repeatPassword" minlength="10" maxlength="256" autocomplete="new-password"></label>
+    <button class="primary">儲存新密碼</button>
+  </form>
+  {% if not console %}
+  <section id="userAdmin" hidden>
+    <div class="row"><h3>副承辦人</h3><button id="newUser" type="button">＋ 新增帳號</button></div>
+    <div id="accountRows"></div>
+    <form id="userForm" hidden>
+      <h3 id="userTitle">新增副承辦人</h3>
+      <label>帳號<input id="userLogin" required autocomplete="off" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,39}" placeholder="3 至 40 個英數字，可含 . _ -"></label>
+      <label>權限<select id="userRole"><option value="viewer">只讀</option><option value="operator">承辦操作</option></select></label>
+      <p>只讀可查看既有結果。承辦操作可查詢、預排、校正及管理訓練。</p>
+      <label>臨時密碼<input id="userPassword" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <label>確認臨時密碼<input id="repeatTemporary" type="password" required minlength="10" maxlength="256" autocomplete="new-password"></label>
+      <p>至少 10 個字元。請私下交給本人，首次登入必須變更。</p>
+      <div class="row"><button id="saveUser" class="primary">建立帳號</button><button type="button" id="cancelUser">取消</button></div>
+    </form>
+  </section>
+  {% endif %}
+  <p role="status" id="accountMessage"></p>
+</dialog>
 <dialog id="repay" aria-labelledby="repayTitle">
   <h2 id="repayTitle">選擇補回日期</h2>
   <p id="repayText"></p>

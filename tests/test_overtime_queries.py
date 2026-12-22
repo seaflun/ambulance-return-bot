@@ -110,7 +110,7 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertEqual(post("noticeUpload", image=image).status_code, 403)
                 decode.assert_not_called()
             client.post("/admin/overtime/access", headers=headers,
-                        json=dict(action="setup", password="local-test-password", admin="test"))
+                        json=dict(action="setup", username="lead01", password="local-test-password", admin="test"))
             with contextlib.closing(sqlite3.connect(dbpath)) as db, db:
                 db.execute("INSERT INTO months(month,job,state) VALUES('115-12','first','done')")
             token = post("noticeUpload", image=image).get_json()["token"]
@@ -379,7 +379,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 28)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 30)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 
