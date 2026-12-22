@@ -3950,9 +3950,9 @@ process.stdout.write(JSON.stringify(states));
         self.assertNotIn("21",a["office"]["pending"])
         self.assertIn("22",a["office"]["pending"])
         self.assertNotIn("28",a["training"])
-        head,tail=a["office"]["labels"]
-        self.assertEqual((head["span"],head["text"]),("11/29-12/18","TP訓練公假達內勤連續休假（跨月）"))
-        self.assertEqual(tail["span"],"12/19-12/27")
+        head,=a["office"]["labels"]
+        self.assertEqual((head["span"],head["text"]),("11/29-12/27","TP訓練公假後接續請假達內勤連續休假（跨月）"))
+        self.assertEqual(a["training"]["18"]["end"],"2026-12-18")
         note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假")
         self.assertEqual(post("officeNote",**dict(note,text="一\n二")).status_code,400)
         self.assertEqual(post("officeNote",**dict(note,stamp=6)).status_code,409)

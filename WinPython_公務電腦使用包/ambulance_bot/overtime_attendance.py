@@ -519,14 +519,20 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 summaries.append([*out["notes"][-1],False])
             else:
                 cursor = start
+                last_period = max(periods)
                 for (begin,finish_date,title),day in sorted(periods.items()):
                     left,right = datetime.fromisoformat(begin),datetime.fromisoformat(finish_date)
                     if cursor<left:
                         summaries.append([max(cursor,first).day,f"{cursor:%m/%d}-{left-timedelta(days=1):%m/%d}",
                                           "請假後接續訓練達內勤連續休假",False])
                     title = re.sub("訓$","訓練",title.removesuffix("公假").strip())
-                    text = title+"公假達內勤連續休假"
-                    if begin[:7]!=finish_date[:7]:
+                    # Only the last training in this spell can lead into further leave.
+                    continued = ((begin,finish_date)==last_period[:2] and
+                                 any(r[0]>right and r[2] not in ("","公") for r in run))
+                    if continued:
+                        right = end
+                    text = title+"公假"+("後接續請假" if continued else "")+"達內勤連續休假"
+                    if (left.year,left.month)!=(right.year,right.month):
                         text += "（跨月）"
                     summaries.append([day,f"{left:%m/%d}-{right:%m/%d}",text,True])
                     cursor = right+timedelta(days=1)
