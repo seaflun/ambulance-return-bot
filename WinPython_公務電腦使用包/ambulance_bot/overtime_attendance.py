@@ -406,6 +406,7 @@ def attach_training(result,records,month):
                     hours=record["hours"],reference=record["reference"])
     if relevant:
         result["trainings"]=relevant
+    return roster
 
 
 def office_leave(person, month, red, previous, following, minimum=7, public_min=8):
@@ -475,7 +476,7 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 flag(out["errors"],d,"內勤應登"+expected)
             if d not in red and kind:
                 if not raw:
-                    if not training.get("confirmed"):
+                    if not training.get("confirmed") and not person.get("unitMonth"):
                         flag(out["pending"],d,"跨單位差勤待確認" if training.get("restricted") else "內勤差勤假別待查")
                 elif kind=="補" and raw!="補8":
                     flag(out["errors"],d,"內勤補休應請8小時")
@@ -564,7 +565,7 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 and top.strip() not in ("○","連○") and not person.get("travel",{}).get(str(day))):
             flag(out["pending"],day,"訓練期間未見公假，請核對勤務或訓練日期")
         if training.get("public"):
-            if training.get("restricted") and not lower and not training.get("confirmed"):
+            if training.get("restricted") and not lower and not training.get("confirmed") and not person.get("unitMonth"):
                 flag(out["pending"],day,"跨單位差勤待確認")
             hours = training.get("hours")
             if hours is not None:

@@ -379,7 +379,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 27)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 28)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 

@@ -3967,6 +3967,18 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(post("trainingSave",**named).status_code,200)
             member=post("read").json["result"]["people"][0]
             self.assertTrue(member["training"]["21"]["confirmed"])
+            flag=dict(job="job",stamp=7,member=key,revision=0,enabled=True)
+            self.assertEqual(post("unitMonth",**dict(flag,member="name:無此人")).status_code,409)
+            self.assertEqual(post("unitMonth",**flag).status_code,200)
+            self.assertEqual(post("unitMonth",**flag).status_code,409)
+            saved=post("read").json["result"]["people"]
+            self.assertTrue(saved[0]["unitMonth"])
+            self.assertFalse(saved[1].get("unitMonth"))
+            self.assertFalse(post("read","115-11").json["result"]["people"][0].get("unitMonth"))
+            self.assertNotIn("22",saved[0]["office"]["pending"])
+            self.assertFalse(saved[0]["training"]["2"]["confirmed"])
+            self.assertEqual(post("unitMonth",**dict(flag,revision=1,enabled=False)).status_code,200)
+            self.assertIn("22",post("read").json["result"]["people"][0]["office"]["pending"])
             self.assertEqual(member["office"]["notes"][0][1],"11/29-12/27")
             self.assertIn("29",post("read","115-11").json["result"]["people"][0]["training"])
             replace_people(personId="c"*32)

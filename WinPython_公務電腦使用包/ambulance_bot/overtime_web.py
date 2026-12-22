@@ -422,6 +422,7 @@ def _report_snapshot(db, month, row, now, folder, seconds, limits, annual):
         ("SELECT * FROM public_reasons WHERE month IN (?,?,?)", (month, *adjacent)),
         ("SELECT * FROM notice_links WHERE month IN (?,?,?)", (month, *adjacent)),
         ("SELECT id,revision FROM training_periods WHERE active=1", ()),
+        ("SELECT member,revision FROM unit_months WHERE month=?", (month,)),
     ):
         include([tuple(item) for item in db.execute(query, args)])
     sources = {}
@@ -466,7 +467,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review','training_periods'
+        'travel_review','training_periods','unit_months'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -474,9 +475,11 @@ _SCHEMA_CHECK = """
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    # 25 tables and two small indexes containing only queued / unsaved screenshots.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 27:
+    # 26 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 28:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS unit_months (month TEXT, member TEXT, name TEXT, enabled INTEGER, "
+               "revision INTEGER, PRIMARY KEY(month,member))")
     db.execute("CREATE TABLE IF NOT EXISTS training_periods (id INTEGER PRIMARY KEY, revision INTEGER, active INTEGER, info TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS access (id INTEGER PRIMARY KEY, digest TEXT, "
                "secret TEXT, failures INTEGER, retry INTEGER)")
@@ -1029,9 +1032,24 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action=="unitMonth":
+                saved=safe_result(row)
+                if (not saved or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
+                        or row["state"] in ("queued","running")):
+                    abort(409)
+                if (type(data.get("enabled"))!=bool or type(data.get("revision"))!=int
+                        or not isinstance(data.get("member"),str)):
+                    abort(400)
+                members=unit_month_members(db,saved,month)
+                person=members.get(data["member"])
+                if not person or data["revision"]!=person["unitRevision"]:
+                    abort(409)
+                db.execute("INSERT OR REPLACE INTO unit_months VALUES(?,?,?,?,?)",
+                           (month,data["member"],person["name"],int(data["enabled"]),data["revision"]+1))
+                return response()
             if action in ("trainingSave","trainingArchive"):
                 save_training(db,row,data,safe_result(row))
                 return response()
@@ -1172,11 +1190,37 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             return response()
 
 
+def unit_month_members(db,result,month,roster=None):
+    """Scope an unavailable attendance source to a single month and unique verified identity."""
+    from .overtime_attendance import training_roster
+    from collections import Counter
+    if roster is None:
+        roster=training_roster(result,training_records(db))
+    counts=Counter(p.get("trainingId") or p.get("personId") for p in result["people"])
+    saved={key:(name,bool(enabled),rev) for key,name,enabled,rev in db.execute(
+        "SELECT member,name,enabled,revision FROM unit_months WHERE month=?",(month,))}
+    members={}
+    for p in result["people"]:
+        p.pop("unitMonth",None)
+        p.pop("unitRevision",None)
+        key=p.get("trainingId") or p.get("personId")
+        if not key or counts[key]!=1 or roster.get(key) is not p:
+            continue
+        name,enabled,revision=saved.get(key,(p["name"],False,0))
+        if name==p["name"]:
+            p["unitRevision"]=revision
+            if enabled:
+                p["unitMonth"]=True
+            members[key]=p
+    return members
+
+
 def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     y,m = map(int,month.split("-"))
     first = datetime(y+1911,m,1)
     records = training_records(db)
-    attach_training(result,records,month)
+    roster=attach_training(result,records,month)
+    unit_month_members(db,result,month,roster)
     for p in result["people"]:
         if p.get("trainingId") and not p.get("personId"):
             p["warnings"]=["未連結差勤帳號，已略過本人補查" if w=="固定身分待核，已略過本人補查" else w

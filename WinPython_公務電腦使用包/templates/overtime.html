@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='rest-guard-1') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='rest-guard-1') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='rest-guard-1') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='unit-month-1') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='unit-month-1') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='unit-month-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -225,6 +225,11 @@
   <section id="trainingPanel" hidden>
     <div class="row"><strong id="trainingCount"></strong><button class="primary" id="newTraining">＋ 新增訓練</button></div>
     <p id="trainingMessage" role="status"></p>
+    <details id="unitPanel">
+      <summary>本月跨單位差勤無法查閱 <span id="unitCount"></span></summary>
+      <p>勾選後只略過本月空白差勤的缺漏提醒。實際假別與時數仍未核實，班表差異、休息及內勤規則照常查核。</p>
+      <div id="unitMembers"></div>
+    </details>
     <div id="trainingList"></div>
     <form id="trainingForm" hidden>
       <h3 id="trainingHeading"></h3>

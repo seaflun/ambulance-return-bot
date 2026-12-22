@@ -186,6 +186,14 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #noticeDialog:has(#trainingForm:not([hidden])) #trainingCount{display:none}
 #trainingPanel small,#trainingMessage{color:var(--mut);font-size:14px}
 #trainingPanel h3,#trainingPanel p{margin:6px 0 12px}
+#unitPanel{margin:12px 0;padding:12px;border:1px solid var(--edge);border-radius:10px}
+#unitPanel summary{cursor:pointer;font-weight:700}
+#unitMembers{display:grid;grid-template-columns:repeat(auto-fit,minmax(142px,1fr));gap:6px}
+#unitMembers label{display:flex;gap:7px;align-items:center;justify-content:flex-start;padding:6px;cursor:pointer}
+#unitMembers input[type=checkbox]{flex:none;width:17px;min-width:0;height:17px;margin:0}
+#unitMembers label:has(:checked){background:rgba(70,180,245,.12);border-radius:7px}
+#unitMembers label:has(:checked),#unitCount,.unitBadge{color:#78cfff}
+.unitBadge{display:inline-block;font-size:13px;line-height:1.6;margin-left:6px;border:1px solid currentColor;border-radius:6px;padding:0 5px}
 #trainingList article{padding:16px 0;border-top:1px solid var(--edge);display:flex;gap:14px;align-items:center}
 #trainingList article>div{flex:1;min-width:0;overflow-wrap:anywhere}
 #trainingList article strong{color:var(--cyan);font-size:18px}

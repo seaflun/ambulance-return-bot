@@ -601,6 +601,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   const leaveErrors=new Map(),sourceDays=new Map(),leaveInfo=new Map();
   const warnings=p.warnings.filter(w=>{
     const day=/^(\d+)日差勤待確認：/.exec(w)?.[1];
+    if(p.unitMonth&&day&&+day>=1&&+day<=p.lower.length&&!p.lower[day-1].trim()
+        &&/^\d+日差勤待確認：原排.+，未見整日差勤紀錄$/.test(w))return false;
     if(day&&p.training?.[day]?.confirmed&&!p.lower[day-1]?.trim())return false;
     return !verifiedPublicWarning(p,w);
   });
@@ -635,6 +637,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       }
       continue;
     }
+    if(p.unitMonth&&warning==="未連結差勤帳號，已略過本人補查")continue;
     if(!visibleWarning(warning))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);

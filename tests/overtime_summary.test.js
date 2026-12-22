@@ -538,6 +538,17 @@ test("verified travel keeps the separate ordinary rest under review until the ro
   assert.equal(check([8,9,31]).state,"done");
   assert.equal(check([8,9]).hours,3);
 });
+test("external unit month hides only missing attendance, preserving contradictory evidence",()=>{
+  const missing="1日差勤待確認：原排請假，未見整日差勤紀錄";
+  const check=(extra={})=>auditRow({...p,details:{2:[["休息","08–10","2",""]]},unitMonth:true,warnings:[missing,"未連結差勤帳號，已略過本人補查"],...extra},rule,12,3,{2:[8,9]});
+  assert.equal(check().state,"done");
+  assert.equal(check({unitMonth:false}).state,"review");
+  assert.equal(check({lower:["補","",""]}).state,"review");
+  assert.equal(check({warnings:["1日差勤待確認：差勤為分段或未確認紀錄"]}).state,"review");
+  assert.equal(check({warnings:["1日班表來源差異：Excel 請假，GSheet 輪休"]}).state,"review");
+  assert.equal(check({warnings:["1日勤務登打錯誤：假別錯誤"]}).state,"error");
+  assert.equal(check({warnings:["休息異動表未核實"]}).state,"review");
+});
 test("training-only public rests do not require ordinary Excel slots",()=>{
   const member={...p,plan:{},top:["公4休1公4休2公13","○","⊙"],workdays:1};
   const missing=(plan,person=member)=>auditRow(person,rule,12,3,plan).issues.includes("缺 Excel 原排");

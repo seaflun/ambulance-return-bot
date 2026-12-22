@@ -1,9 +1,10 @@
 "use strict";
 const consoleEntry = document.body.dataset.console==="true";
 const $ = id => document.getElementById(id);
-const el = (tag, value) => {
+const el = (tag, value, className) => {
   const node = document.createElement(tag);
   if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
   return node;
 };
 let current = {}, selected = 0, lastReport = "1", tab = "1", filter = "all", editing, setup, configured;
@@ -953,6 +954,7 @@ function personLink(r,side=false){
     if($("name").getBoundingClientRect().top<0)$("tabs").scrollIntoView({block:"start"});
   };
   button.className=side?state:"plain personLink";
+  if(p.unitMonth&&!side)button.append(el("span","跨單位差勤｜本月無法查閱","unitBadge"));
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
     button.prepend(el("b",p.number?String(p.number).padStart(2,"0"):"—"));
@@ -1059,7 +1061,30 @@ function noticeMode(training){
   $("trainingTab").setAttribute("aria-pressed",String(training));
   if(training)trainingList();
 }
+function unitMonthList(){
+  const people=data().people, key=month(), job=current.job, stamp=current.stamp;
+  $("unitPanel").hidden=false;
+  $("unitCount").textContent=key+" · "+people.filter(p=>p.unitMonth).length+" 人";
+  $("unitMembers").replaceChildren(...people.map(p=>{
+    const label=el("label"),box=el("input"),who=p.number+" 番 "+p.name;
+    box.type="checkbox";box.checked=!!p.unitMonth;
+    box.disabled=!Number.isInteger(p.unitRevision);
+    if(box.disabled)label.title="姓名或身分無法唯一核對";
+    box.onchange=()=>{
+      const enabled=box.checked;
+      box.checked=!!p.unitMonth;
+      if(trainingBusy||key!==month()||job!==current.job||stamp!==current.stamp){
+        $("trainingMessage").textContent="資料已變動，請重新開啟訓練管理。";return;
+      }
+      if(confirm(key+" · "+who+"\n"+(enabled?"本月跨單位差勤無法查閱，略過空白差勤提醒？":"恢復本月差勤缺漏提醒？"))){
+        saveTraining("unitMonth",{member:p.trainingId||p.personId,revision:p.unitRevision,enabled});
+      }
+    };
+    label.append(box,who);return label;
+  }));
+}
 function trainingList(message=""){
+  unitMonthList();
   trainingDraft=null;
   $("trainingForm").hidden=true;
   $("trainingList").hidden=$("newTraining").hidden=false;
@@ -1094,6 +1119,7 @@ function editTraining(record={}){
   trainingDraft={id:record.id,revision:record.revision,job:current.job,stamp:current.stamp,month:month()};
   $("trainingForm").reset();
   $("trainingForm").hidden=false;
+  $("unitPanel").hidden=true;
   $("trainingList").hidden=$("newTraining").hidden=true;
   $("trainingHeading").textContent=record.id?"編輯訓練":"新增訓練";
   $("trainingMessage").textContent=record.prefill?"已依通報列出人員與本月相關日期，請核對實際訓練起迄日再儲存。":"";
@@ -1148,7 +1174,7 @@ async function saveTraining(action,fields){
     await reload();
     if($("noticeDialog").open&&data()&&month()===key){
       showNotices();noticeMode(true);
-      trainingList(action==="trainingSave"?"已儲存，查核提示已更新。":"已停用訓練。");
+      trainingList(action==="trainingArchive"?"已停用訓練。":"已儲存，查核提示已更新。");
     }
   }catch(e){target.textContent=e.message;}
   finally{trainingBusy=false;$("trainingSave").disabled=false;}
@@ -1272,7 +1298,7 @@ $("noticeOpen").onclick=showNotices;
 $("closeNotices").onclick=()=>$("noticeDialog").close();
 $("noticeDialog").onclose=()=>{
   trainingDraft=null;
-  for(const id of ["noticeContent","trainingList","trainingMembers","trainingChecks"])$(id).replaceChildren();
+  for(const id of ["noticeContent","trainingList","unitMembers","trainingMembers","trainingChecks"])$(id).replaceChildren();
   $("trainingForm").reset();
 };
 let supplement=null, sheetSearch=null;
@@ -1870,6 +1896,7 @@ function render(){
   const p=person();
   for(const id of ["duty","verify"])$(id).hidden=p.role==="分隊長";
   $("name").textContent=p.name+(p.number?"（"+p.number+" 番）":"");
+  if(p.unitMonth)$("name").append(el("span","跨單位差勤｜本月無法查閱","unitBadge"));
   $("role").textContent=p.role+"　·　"+month().replace("-"," 年 ")+" 月";
   const audit=audits[selected];
   const hours=el("span","休息 "+audit.hours+"／"+(audit.expected??"待核")+" 小時");
@@ -1895,7 +1922,7 @@ function render(){
     const training=p.training?.[d];
     if(training?.rest)msg.push(training.title+" · 訓練指定輪休");
     if(training?.confirmed)msg.push("跨單位人工確認 · "+training.reason);
-    else if(training?.restricted&&training.public&&!p.lower[i])msg.push("跨單位差勤未見紀錄");
+    else if(!p.unitMonth&&training?.restricted&&training.public&&!p.lower[i])msg.push("跨單位差勤未見紀錄");
     const office=p.office;
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
