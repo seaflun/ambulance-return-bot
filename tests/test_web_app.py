@@ -3953,16 +3953,25 @@ process.stdout.write(JSON.stringify(states));
         head,=a["office"]["labels"]
         self.assertEqual((head["span"],head["text"]),("11/29-12/27","TP訓練公假後接續請假達內勤連續休假（跨月）"))
         self.assertEqual(a["training"]["18"]["end"],"2026-12-18")
-        note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假")
+        self.assertEqual((head["start"],head["end"]),("2026-11-29","2026-12-27"))
+        note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假",
+                  start="2026-04-08",end="2026-12-28")
+        for invalid in (dict(start="2026-02-29"),dict(end="2026-04-01"),dict(start=None)):
+            self.assertEqual(post("officeNote",**dict(note,**invalid)).status_code,400)
         self.assertEqual(post("officeNote",**dict(note,text="一\n二")).status_code,400)
         self.assertEqual(post("officeNote",**dict(note,stamp=6)).status_code,409)
         self.assertEqual(post("officeNote",**note).status_code,200)
         self.assertEqual(post("officeNote",**note).status_code,409)
         updated,other=post("read").json["result"]["people"]
         self.assertEqual(updated["office"]["labels"][0]["text"],"自訂連假")
+        self.assertEqual(updated["office"]["labels"][0]["span"],"04/08-12/28")
+        self.assertEqual(updated["training"],a["training"])
+        self.assertEqual(updated["office"]["days"],a["office"]["days"])
+        self.assertNotIn("04/08-12/28",str(other))
         self.assertNotIn("自訂連假",str(other))
         self.assertEqual(post("officeNote",**dict(note,text="",revision=1)).status_code,200)
-        self.assertEqual(post("read").json["result"]["people"][0]["office"]["labels"][0]["text"],head["text"])
+        restored=post("read").json["result"]["people"][0]["office"]["labels"][0]
+        self.assertEqual((restored["text"],restored["span"]),(head["text"],head["span"]))
         self.assertEqual(post("read","115-11").json["result"]["people"][0]["training"]["29"]["title"],"TP訓")
         edit=dict(fields,id=rec["id"],revision=rec["revision"],members=["a"*32,"b"*32])
         self.assertEqual(post("trainingSave",**edit).status_code,200)

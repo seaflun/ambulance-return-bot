@@ -1181,8 +1181,29 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                if c["ref"]==data["ref"] and (not text or c["fallback"])]
                 if len(matches)!=1 or matches[0]["revision"]!=data["revision"]:
                     abort(409)
+                text = text.strip()
+                if action=="officeNote":
+                    label = matches[0]
+                    dates = ""
+                    if text:
+                        start = data.get("start",label["start"])
+                        end = data.get("end",label["end"])
+                        try:
+                            for date in (start,end):
+                                if not isinstance(date,str) or datetime.fromisoformat(date).date().isoformat()!=date:
+                                    abort(400)
+                        except ValueError:
+                            abort(400)
+                        if start>end:
+                            abort(400)
+                        if [start,end]!=label["original"]:
+                            dates = start+"/"+end
+                        if text==label["default"]:
+                            text = ""
+                    db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                               (month,"dates:"+data["ref"],dates,data["revision"]+1))
                 db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
-                           (month,data["ref"],text.strip(),data["revision"]+1))
+                           (month,data["ref"],text,data["revision"]+1))
                 return response()
             if action=="unitMonth":
                 saved=safe_result(row)
@@ -1444,11 +1465,21 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
             labels = []
-            for day,span,body,training in info.pop("summaries",[]):
+            for day,left,right,body,training in info.pop("summaries",[]):
+                span = f"{left:%m/%d}-{right:%m/%d}"
                 identity = json.dumps([month,key,span,body])
                 ref = hashlib.sha256(identity.encode()).hexdigest() if key else ""
                 text,revision = wording.get(ref,("",0))
-                labels.append(dict(day=day,span=span,text=text or body,default=body,training=training,
+                original = [left.date().isoformat(),right.date().isoformat()]
+                dates = wording.get("dates:"+ref,("",0))[0]
+                start,end = dates.split("/") if dates else original
+                display = start[5:].replace("-","/")+"-"+end[5:].replace("-","/")
+                if dates and not text:
+                    body = body.removesuffix("（跨月）").removesuffix("(跨月)")
+                    if start[:7]!=end[:7]:
+                        body += "（跨月）"
+                labels.append(dict(day=day,span=display,text=text or body,default=body,training=training,
+                                   start=start,end=end,original=original,custom=bool(text or dates),
                                    ref=ref,revision=revision))
             info["labels"] = labels
             info["approvedHours"] = {day:approved_public_hours(refs)

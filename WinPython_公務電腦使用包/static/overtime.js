@@ -1066,7 +1066,7 @@ function editAnnotation(cell,p,item,stop=false){
   if(!item?.ref)return;
   if(stop&&item.use)cell.append(el("small","　手動："+item.use+(item.conflict?"（與來源衝突，請核對）":"")));
   if(document.body.dataset.otRole==="viewer")return;
-  const button=el("button",stop?(item.use?"管理用途":"設定用途"):"修改文字","restReasonLink");
+  const button=el("button",stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
   button.type="button";
   button.disabled=["queued","running"].includes(current.state);
   cell.append(" ",button);
@@ -1076,27 +1076,43 @@ function editAnnotation(cell,p,item,stop=false){
       ref:item.ref,revision:item.revision};
     $("annotationTitle").textContent=p.name+" · "+(stop?key+" 月 "+item.day+" 日停休 "+item.hours+" 小時":item.span+" 連休備註");
     $("annotationHint").textContent=stop?"只設定本日全部停休用途，不修改差勤。統計或本人單有差異時保留待核。":"僅修改本月備註，原文為「"+item.default+"」";
+    $("officeDates").hidden=stop;
+    const start=$("officeStart"),end=$("officeEnd");
+    if(!stop){
+      start.value=item.start;
+      end.value=item.end;
+      $("annotationHint").textContent="只修改本月備註，不變更訓練登記或差勤。原起訖為 "+item.original.join(" 至 ")+"。";
+    }
     $("officeText").hidden=stop;$("stopUse").hidden=!stop;
     input.value=stop?(item.use||"超勤加班費"):item.text;
     $("annotationError").textContent="";
     $("annotationCancel").onclick=()=>dialog.close();
     const reset=$("annotationReset"),save=$("annotationSave");
     const enable=busy=>{
-      reset.disabled=busy||!(stop?item.use:item.text!==item.default);
+      start.disabled=end.disabled=busy||stop;
+      reset.disabled=busy||!(stop?item.use:item.custom);
       input.disabled=save.disabled=busy||(stop&&!item.fallback);
     };
     enable(false);
     const submit=async text=>{
       enable(true);
       try{
-        await api("month",{...payload,text});
+        const dates=!stop&&text?{start:start.value,end:end.value}:{};
+        await api("month",{...payload,...dates,text});
         dialog.close();
         if(month()===key)await reload();
       }catch(e){$("annotationError").textContent=e.message;}
       finally{enable(false);}
     };
     reset.onclick=()=>submit("");
-    save.onclick=()=>{if(input.value.trim())submit(input.value.trim());};
+    save.onclick=()=>{
+      if(!stop&&(!start.value||!end.value||start.value>end.value)){
+        $("annotationError").textContent="請填妥起訖日，結束日不得早於開始日。";
+        return;
+      }
+      if(!input.value.trim()){$("annotationError").textContent="請填寫備註文字。";return;}
+      submit(input.value.trim());
+    };
     dialog.showModal();input.focus();
   };
 }

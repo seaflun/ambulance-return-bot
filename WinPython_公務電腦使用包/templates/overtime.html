@@ -7,7 +7,7 @@
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='notes-2135') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='notes-2135') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='notes-2135') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='dates-2348') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -334,6 +334,13 @@
 <dialog id="annotation" aria-labelledby="annotationTitle">
   <h3 id="annotationTitle"></h3>
   <p id="annotationHint"></p>
+  <div id="officeDates">
+    <div class="row">
+      <label>連休開始日 <input type="date" id="officeStart" required></label>
+      <label>連休結束日 <input type="date" id="officeEnd" required></label>
+    </div>
+    <label for="officeText">連休備註文字</label>
+  </div>
   <input id="officeText" maxlength="160" aria-label="連休備註文字">
   <select id="stopUse" aria-label="停休用途"><option>超勤加班費</option><option>補休</option></select>
   <p id="annotationError" role="alert"></p>
