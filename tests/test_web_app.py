@@ -3887,6 +3887,30 @@ process.stdout.write(JSON.stringify(states));
         self.assertFalse(check(top=["公5"]))
         self.assertEqual(check(notices={"1":[dict(state="通報衝突")]})["1"][0]["state"],"通報衝突")
 
+    def test_overtime_stop_evidence(self):
+        from ambulance_bot.overtime_web import confirmed_stop
+        p=dict(top=["○停1"],lower=["停1"],stats={"1":[[1,1]]},details={"1":[["停休","08–09","1",""]]})
+        self.assertTrue(confirmed_stop(p,1))
+        import sqlite3
+        from ambulance_bot.overtime_rules import stop_settings
+        from ambulance_bot.overtime_web import _ensure_schema
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        _ensure_schema(db)
+        person=dict(p,stats={},name="甲",personId="a"*32)
+        def choice():
+            return list(stop_settings(db,"115-12",[person]))[0][2]
+        ref=choice()["ref"]
+        db.execute("insert into monthly_annotations values(?,?,?,1)",("115-12",ref,"補休"))
+        self.assertTrue(choice()["fallback"])
+        person["stats"]=p["stats"]
+        self.assertTrue(choice()["conflict"])
+        person["stats"]={"1":[[1,0]]}
+        self.assertFalse(choice()["conflict"])
+        for change in [dict(details={}),dict(lower=["停2"]),dict(approvals={"1":[[1,"補休"]]}),
+                       dict(stats={"1":[[1,None]]}),dict(stats={"1":[[1,0],[1,1]]})]:
+            self.assertFalse(confirmed_stop(dict(p,**change),1))
+
     def test_overtime_training_management(self):
         import sqlite3, json
         from contextlib import closing
@@ -3926,6 +3950,19 @@ process.stdout.write(JSON.stringify(states));
         self.assertNotIn("21",a["office"]["pending"])
         self.assertIn("22",a["office"]["pending"])
         self.assertNotIn("28",a["training"])
+        head,tail=a["office"]["labels"]
+        self.assertEqual((head["span"],head["text"]),("11/29-12/18","TP訓練公假達內勤連續休假（跨月）"))
+        self.assertEqual(tail["span"],"12/19-12/27")
+        note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假")
+        self.assertEqual(post("officeNote",**dict(note,text="一\n二")).status_code,400)
+        self.assertEqual(post("officeNote",**dict(note,stamp=6)).status_code,409)
+        self.assertEqual(post("officeNote",**note).status_code,200)
+        self.assertEqual(post("officeNote",**note).status_code,409)
+        updated,other=post("read").json["result"]["people"]
+        self.assertEqual(updated["office"]["labels"][0]["text"],"自訂連假")
+        self.assertNotIn("自訂連假",str(other))
+        self.assertEqual(post("officeNote",**dict(note,text="",revision=1)).status_code,200)
+        self.assertEqual(post("read").json["result"]["people"][0]["office"]["labels"][0]["text"],head["text"])
         self.assertEqual(post("read","115-11").json["result"]["people"][0]["training"]["29"]["title"],"TP訓")
         edit=dict(fields,id=rec["id"],revision=rec["revision"],members=["a"*32,"b"*32])
         self.assertEqual(post("trainingSave",**edit).status_code,200)
@@ -4321,7 +4358,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertTrue(post(deputy,"login",username="view01",password=create["password"]).json["temporary"])
         self.assertEqual(post(deputy,"changePassword",current=create["password"],password="viewer-test-new").status_code,200)
         self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
-        for action in ("query","cancel","unitMonth","trainingSave","verify","schedule","rules","restartWorker"):
+        for action in ("query","cancel","unitMonth","officeNote","stopUse","trainingSave","verify","schedule","rules","restartWorker"):
             self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
         self.assertEqual(post(deputy,"preview","team").status_code,403)
         self.assertEqual(post(deputy,"confirm","team").status_code,403)

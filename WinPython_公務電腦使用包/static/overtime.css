@@ -103,8 +103,12 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}
 #preview.notesTable{min-width:0}
 #preview.notesTable th:first-child{width:130px}
-#preview.notesTable th:nth-child(2){width:105px}
-#preview .personLink{padding:0;min-height:24px;white-space:nowrap}
+#preview.notesTable th:nth-child(2){width:125px}
+#preview .unitBadge{font-size:11px;margin:0;padding:0 2px}
+#annotation{width:min(520px,90vw)}
+#officeText{width:100%;box-sizing:border-box}
+#annotationError{color:#ffac91}
+#preview .personLink{display:inline-flex;flex-direction:column;gap:3px;align-items:center;padding:0;min-height:24px;white-space:nowrap}
 #preview tr:hover{background:var(--bg)}
 
 .dutyTools{display:flex;align-items:center;gap:16px;padding:10px 16px;margin-bottom:10px;font-size:14px}

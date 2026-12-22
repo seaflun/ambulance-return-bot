@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='account-1') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='unit-month-1') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='account-1') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='notes-2135') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='notes-2135') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='notes-2135') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -330,6 +330,15 @@
     </div>
     <div class="row"><p id="supplementError" role="alert"></p><button class="primary" id="saveSupplement" disabled>確認並重新檢核</button></div>
   </form>
+</dialog>
+<dialog id="annotation" aria-labelledby="annotationTitle">
+  <h3 id="annotationTitle"></h3>
+  <p id="annotationHint"></p>
+  <input id="officeText" maxlength="160" aria-label="連休備註文字">
+  <select id="stopUse" aria-label="停休用途"><option>超勤加班費</option><option>補休</option></select>
+  <p id="annotationError" role="alert"></p>
+  <div class="row"><button id="annotationReset">還原自動判定</button><button id="annotationCancel">取消</button>
+    <button id="annotationSave" class="primary">儲存</button></div>
 </dialog>
 <dialog id="idleWarning" aria-labelledby="idleTitle">
   <h2 id="idleTitle">即將自動登出</h2>

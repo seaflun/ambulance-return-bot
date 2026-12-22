@@ -379,7 +379,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 30)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 31)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 
@@ -482,7 +482,8 @@ class OvertimeRuleTests(unittest.TestCase):
             with patch.object(web,"fire_month",return_value="115-12"), patch.object(web,"settle_rest") as settle, \
                     patch.object(web,"correction_histories",return_value={("甲","b"):{"16":[1]}}), \
                     patch.object(web,"identity_warnings",return_value=["review"]), patch.object(web,"travel_review"), \
-                    patch.object(web,"attach_manual_notices"), patch.object(web,"attach_office",return_value={"ok":1}):
+                    patch.object(web,"stop_settings",return_value=[]), patch.object(web,"attach_manual_notices"), \
+                    patch.object(web,"attach_office",return_value={"ok":1}):
                 for month in ("115-11","115-12"):
                     self.assertEqual(web._enrich_month_result(None,month,0,result,folder,logger),{"ok":1})
                 self.assertEqual(logger.warning.call_count,2)

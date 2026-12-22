@@ -9,7 +9,7 @@ from flask import abort
 
 from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback
 from .overtime_corrections import review_current
-from .overtime_rules import bind_current, safe_result
+from .overtime_rules import bind_current, safe_result, stop_settings
 
 
 def record_worker_state(db, data, now, team, hold, *, worker_release, response):
@@ -247,5 +247,10 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                (now,lease,row["month"]))
     db.execute("INSERT OR REPLACE INTO query_progress VALUES(?,?,?,?,?,0,0,'')",
                (row["month"],row["job"],now,now,"claimed"))
+    previous = safe_result(row)
+    if previous and command["action"] in ("query","missing","verify"):
+        for p,day,choice in stop_settings(db,row["month"],previous["people"]):
+            if choice["use"] and choice["fallback"]:
+                p.setdefault("manualStops",[]).append(int(day))
     return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
-                              previous=safe_result(row)))
+                              previous=previous))

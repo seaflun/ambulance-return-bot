@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 import calendar
+import hashlib
 import json
 import re
 import time
@@ -124,6 +125,37 @@ def valid_changes(rows,days):
         and isinstance(r[3],str) and 0<len(r[3])<=40 and r[3].isprintable()
         and all(isinstance(v,str) and re.fullmatch(r"\d{4}-\d\d-\d\d",v)
                 for v in (r[4:5] if r[2]=="missed" and r[5]=="" else r[4:])) for r in rows)
+
+
+def stop_settings(db,month,people):
+    """Bind a local choice to one person's exact request, never to a roster number."""
+    saved = {ref:(text,revision) for ref,text,revision in db.execute(
+        "SELECT ref,text,revision FROM monthly_annotations WHERE month=?",(month,))}
+    for person in people:
+        if not person.get("personId") or person.get("role")=="分隊長":
+            continue
+        for d,lower in enumerate(person["lower"],1):
+            total = sum(map(int,re.findall(r"停(\d+)",lower)))
+            if not total:
+                continue
+            key = str(d)
+            upper = person["top"][d-1]
+            detail = [r[:3] for r in person["details"].get(key,[]) if r and r[0]=="停休"]
+            identity = json.dumps(["stop",month,staff_key(person),d,upper,lower,detail])
+            ref = hashlib.sha256(identity.encode()).hexdigest()
+            use,revision = saved.get(ref,("",0))
+            stats = (person.get("stats") or {}).get(key,[])
+            approvals = (person.get("approvals") or {}).get(key,[])
+            valid = (sum(map(int,re.findall(r"停(\d+)",upper)))==total and
+                     (not detail or (all(len(r)==3 and str(r[2]).isdecimal() and int(r[2])>0 for r in detail)
+                                     and sum(int(r[2]) for r in detail)==total)))
+            if not use and (stats or approvals or not valid):
+                continue
+            paid = total if use=="超勤加班費" else 0
+            conflict = (not valid or bool(stats and stats!=[[total,paid]]) or
+                        bool(approvals and (sum(a[0] for a in approvals)!=total or any(a[1]!=use for a in approvals))))
+            yield person,key,dict(ref=ref,revision=revision,hours=total,use=use,conflict=conflict,
+                                  fallback=not stats and not approvals and valid)
 
 
 def safe_result(row):

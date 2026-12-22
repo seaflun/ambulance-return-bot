@@ -73,6 +73,7 @@ from .overtime_queue import (
     team_status,
 )
 from .overtime_rules import (
+    stop_settings,
     current_duty_month,
     fire_month,
     settle_rest,
@@ -423,6 +424,7 @@ def _report_snapshot(db, month, row, now, folder, seconds, limits, annual):
         ("SELECT * FROM notice_links WHERE month IN (?,?,?)", (month, *adjacent)),
         ("SELECT id,revision FROM training_periods WHERE active=1", ()),
         ("SELECT member,revision FROM unit_months WHERE month=?", (month,)),
+        ("SELECT ref,revision FROM monthly_annotations WHERE month=?", (month,)),
     ):
         include([tuple(item) for item in db.execute(query, args)])
     sources = {}
@@ -433,6 +435,20 @@ def _report_snapshot(db, month, row, now, folder, seconds, limits, annual):
             sources[name] = None
         include(sources[name])
     return digest.digest(), sources
+
+
+def confirmed_stop(person,day):
+    key = str(day)
+    if (person.get("approvals") or {}).get(key):
+        return False
+    rows = (person.get("stats") or {}).get(key,[])
+    if len(rows)!=1 or len(rows[0])!=2:
+        return False
+    total,paid = rows[0]
+    detail = [str(row[2]) for row in person["details"].get(key,[]) if len(row)>=3 and row[0]=="停休"]
+    return (bool(detail) and all(h.isdecimal() and int(h)>0 for h in detail)
+            and sum(map(int,detail))==total and paid in (0,total)
+            and all(sum(map(int,re.findall(r"停(\d+)",person[k][day-1])))==total for k in ("top","lower")))
 
 
 def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
@@ -452,9 +468,20 @@ def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
     histories = correction_histories(db,month,result["people"])
     for person in result["people"]:
         person["warnings"] = identity_warnings(person)
+        if person.get("pending") and person["role"]!="分隊長":
+            person["pending"] = [d for d in person["pending"] if not confirmed_stop(person,d)]
         history = histories.get((person["name"],person.get("personId")))
         if history:
             person["corrections"] = history
+    for person,key,choice in stop_settings(db,month,result["people"]):
+        person.setdefault("stopChoices",{})[key] = choice
+        if choice["use"]:
+            pending = set(person["pending"])
+            if choice["conflict"]:
+                pending.add(int(key))
+            elif choice["fallback"]:
+                pending.discard(int(key))
+            person["pending"] = sorted(pending)
     travel_review(db,month,result)
     attach_manual_notices(db,result)
     return attach_office(db,result,month,folder/"office_calendar.json", now=now, sources=sources)
@@ -467,7 +494,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review','training_periods','unit_months','ot_users','ot_sessions'
+        'travel_review','training_periods','unit_months','ot_users','ot_sessions','monthly_annotations'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -475,12 +502,14 @@ _SCHEMA_CHECK = """
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    # 28 tables and two small indexes containing only queued / unsaved screenshots.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 30:
+    # 29 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 31:
         return
     db.execute("CREATE TABLE IF NOT EXISTS ot_users (username TEXT PRIMARY KEY,role TEXT NOT NULL,digest TEXT,"
                "enabled INTEGER NOT NULL,temporary INTEGER NOT NULL,failures INTEGER NOT NULL,retry INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ot_sessions (id TEXT PRIMARY KEY,username TEXT NOT NULL,expires INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS monthly_annotations (month TEXT, ref TEXT, text TEXT, "
+               "revision INTEGER, PRIMARY KEY(month,ref))")
     db.execute("CREATE TABLE IF NOT EXISTS unit_months (month TEXT, member TEXT, name TEXT, enabled INTEGER, "
                "revision INTEGER, PRIMARY KEY(month,member))")
     db.execute("CREATE TABLE IF NOT EXISTS training_periods (id INTEGER PRIMARY KEY, revision INTEGER, active INTEGER, info TEXT)")
@@ -574,7 +603,10 @@ def _make_month_reader(storage, logger, response):
         public_reasons = {}
         if result:
             public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
-        values = dict(state=row["state"], info=row["info"], stamp=row["stamp"],
+        info = row["info"]
+        if result and info and not any(p["pending"] for p in result["people"]):
+            info = info.removesuffix("，仍有停休待查")
+        values = dict(state=row["state"], info=info, stamp=row["stamp"],
                       seconds=seconds, job=row["job"],
                       limits=limits, annual=annual, result=result,
                       canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
@@ -1126,9 +1158,32 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","stopUse",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action in ("officeNote","stopUse"):
+                text = data.get("text")
+                if (not isinstance(text,str) or len(text)>160 or not text.isprintable() or
+                        type(data.get("revision"))!=int or not isinstance(data.get("ref"),str)):
+                    abort(400)
+                saved = safe_result(row)
+                if (not saved or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
+                        or row["state"] in ("queued","running")):
+                    abort(409)
+                if action=="officeNote":
+                    _enrich_month_result(db,month,now,saved,storage()/"overtime",app.logger)
+                    matches = [label for p in saved["people"] for label in p.get("office",{}).get("labels",[])
+                               if label["ref"] and label["ref"]==data["ref"]]
+                else:
+                    if text not in ("","補休","超勤加班費"):
+                        abort(400)
+                    matches = [c for _,_,c in stop_settings(db,month,saved["people"])
+                               if c["ref"]==data["ref"] and (not text or c["fallback"])]
+                if len(matches)!=1 or matches[0]["revision"]!=data["revision"]:
+                    abort(409)
+                db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                           (month,data["ref"],text.strip(),data["revision"]+1))
+                return response()
             if action=="unitMonth":
                 saved=safe_result(row)
                 if (not saved or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
@@ -1380,12 +1435,22 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
         source = "人事行政總處辦公日曆" if red else "待查"
     limits = hour_limits(db,month)
     reasons = day_reasons(db,month,result,public=True)
+    wording = {ref:(text,revision) for ref,text,revision in db.execute(
+        "SELECT ref,text,revision FROM monthly_annotations WHERE month=?",(month,))}
     for index,p in enumerate(result["people"]):
         key = report_key(p)
         person = dict(p,publicReasons=reasons.get(str(index),{}),calendarConflicts=conflicts)
         info = office_leave(person,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):
+            labels = []
+            for day,span,body,training in info.pop("summaries",[]):
+                identity = json.dumps([month,key,span,body])
+                ref = hashlib.sha256(identity.encode()).hexdigest() if key else ""
+                text,revision = wording.get(ref,("",0))
+                labels.append(dict(day=day,span=span,text=text or body,default=body,training=training,
+                                   ref=ref,revision=revision))
+            info["labels"] = labels
             info["approvedHours"] = {day:approved_public_hours(refs)
                                      for day,refs in p.get("notices",{}).items() if int(day) in info["days"]}
             p["office"] = dict(info,source=source)

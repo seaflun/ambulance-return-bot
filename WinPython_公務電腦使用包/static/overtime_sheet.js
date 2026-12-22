@@ -223,7 +223,8 @@ function monthlyEvents(p,month,plan,reasons,through){
       const h=sum(lower)||sum(upper), paid=stats[0]?.[1];
       const valid=!pending&&h>0&&stats.length===1&&stats[0][0]===h&&[0,h].includes(paid)&&
         (!entries.length||entries.every(x=>Number(x[2])>0)&&entries.reduce((n,x)=>n+Number(x[2]),0)===h);
-      const use=n=>valid?(paid?"超勤加班費":"補休")+n+"小時":"用途待核";
+      const manual=p.stopChoices?.[d];
+      const use=n=>!pending&&manual?.fallback&&manual.use?manual.use+n+"小時":valid?(paid?"超勤加班費":"補休")+n+"小時":"用途待核";
       if(entries.length>1){
         for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),use(n));
       }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
@@ -232,8 +233,11 @@ function monthlyEvents(p,month,plan,reasons,through){
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
     if(to<=through&&!carried(p,from)&&!carried(p,to))record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
   changeNotes(p,plan,record,reasons);
-  for(const [day,span,body] of p.office?.notes||[])events.push([day,clean(body),span]);
   events.sort((a,b)=>a[0]-b[0]);
+  const labels=p.office?.labels||(p.office?.notes||[]).map(([day,span,text])=>({day,span,text}));
+  const first=labels.filter(l=>l.training);
+  leave.unshift(...first.map(l=>l.span+" "+l.text));
+  events.unshift(...[...first,...labels.filter(l=>!l.training)].map(l=>[l.day,clean(l.text),l.span,l]));
   return {events,leave,stops};
 }
 
@@ -373,6 +377,8 @@ function reconcileHours(p,settings,redDays){
       if(approvals.some(([h,use])=>!(h>0)||!["補休","超勤加班費"].includes(use))||
          approvals.reduce((s,[h])=>s+Number(h),0)!==stopped)comp=null;
       else comp+=approvals.reduce((s,[h,use])=>s+(use==="補休"?Number(h):0),0);
+    }else if(p.stopChoices?.[d]?.fallback&&p.stopChoices[d].use){
+      if(p.stopChoices[d].use==="補休")comp+=stopped;
     }else if(stats.length===1&&stats[0][0]===stopped&&[0,stopped].includes(stats[0][1])){
       comp+=stopped-stats[0][1];
     }else comp=null;
@@ -594,7 +600,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(/待核|待補/.test(s.reason+s.time))when(s.day,"停休明細待核");
   }
   for(const d of unresolved)when(d,"停休用途待查");
-  for(const [day,body] of events){
+  for(const [day,body,,label] of events){
+    if(label)continue;
     if(body.includes("公假")&&/待補|待核/.test(body))when(day,"公假待補");
     if(body.includes("原因待補"))when(day,"遞補事由待補");
   }

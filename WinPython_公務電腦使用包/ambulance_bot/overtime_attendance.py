@@ -402,6 +402,7 @@ def attach_training(result,records,month):
                     continue
                 public=during and not rest and "公" in top and not person.get("travel",{}).get(str(d))
                 person.setdefault("training",{})[str(d)]=dict(title=record["title"],during=during,rest=rest,public=public,
+                    start=record["start"],end=record["end"],
                     restricted=record["restricted"],confirmed=confirmed,reason=check["reason"] if confirmed else "",
                     hours=record["hours"],reference=record["reference"])
     if relevant:
@@ -507,6 +508,31 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
             if start.month!=end.month:
                 body += "(跨月)"
             out["notes"].append([local[0][0].day,f"{start:%m/%d}-{end:%m/%d}",body])
+            # The registered training may start before either loaded month.
+            periods = {}
+            for day,_,kind,*_ in local:
+                training = person.get("training",{}).get(str(day.day),{})
+                if kind=="公" and training.get("public") and training.get("start") and training.get("end"):
+                    periods.setdefault((training["start"],training["end"],training["title"]),day.day)
+            summaries = out.setdefault("summaries",[])
+            if not periods:
+                summaries.append([*out["notes"][-1],False])
+            else:
+                cursor = start
+                for (begin,finish_date,title),day in sorted(periods.items()):
+                    left,right = datetime.fromisoformat(begin),datetime.fromisoformat(finish_date)
+                    if cursor<left:
+                        summaries.append([max(cursor,first).day,f"{cursor:%m/%d}-{left-timedelta(days=1):%m/%d}",
+                                          "請假後接續訓練達內勤連續休假",False])
+                    title = re.sub("訓$","訓練",title.removesuffix("公假").strip())
+                    text = title+"公假達內勤連續休假"
+                    if begin[:7]!=finish_date[:7]:
+                        text += "（跨月）"
+                    summaries.append([day,f"{left:%m/%d}-{right:%m/%d}",text,True])
+                    cursor = right+timedelta(days=1)
+                if cursor<=end:
+                    summaries.append([cursor.day,f"{cursor:%m/%d}-{end:%m/%d}",
+                                      "訓練後接續請假達內勤連續休假",False])
         run.clear()
 
     for p,offset in ((previous,-len(previous["top"]) if previous else 0),(person,0),(following,len(person["top"]))):

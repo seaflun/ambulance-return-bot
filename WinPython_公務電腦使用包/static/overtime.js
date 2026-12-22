@@ -635,6 +635,7 @@ function gate(initial) {
   $("otViewport").content="width=device-width, initial-scale=1";
   account=null;delete document.body.dataset.otRole;
   $("accountButton").hidden=true;$("accountButton").textContent="";
+  $("annotation").close();
   $("accountDialog").close();clearAccount();
   clearBooks();
   resetTeam();$("teamDialog").close();
@@ -1061,6 +1062,44 @@ function overview(){
 function mark(id,key,value){
   for(const btn of $(id).querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.dataset[key]===value));
 }
+function editAnnotation(cell,p,item,stop=false){
+  if(!item?.ref)return;
+  if(stop&&item.use)cell.append(el("small","　手動："+item.use+(item.conflict?"（與來源衝突，請核對）":"")));
+  if(document.body.dataset.otRole==="viewer")return;
+  const button=el("button",stop?(item.use?"管理用途":"設定用途"):"修改文字","restReasonLink");
+  button.type="button";
+  button.disabled=["queued","running"].includes(current.state);
+  cell.append(" ",button);
+  button.onclick=()=>{
+    const dialog=$("annotation"),key=month(),input=stop?$("stopUse"):$("officeText");
+    const payload={action:stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp,
+      ref:item.ref,revision:item.revision};
+    $("annotationTitle").textContent=p.name+" · "+(stop?key+" 月 "+item.day+" 日停休 "+item.hours+" 小時":item.span+" 連休備註");
+    $("annotationHint").textContent=stop?"只設定本日全部停休用途，不修改差勤。統計或本人單有差異時保留待核。":"僅修改本月備註，原文為「"+item.default+"」";
+    $("officeText").hidden=stop;$("stopUse").hidden=!stop;
+    input.value=stop?(item.use||"超勤加班費"):item.text;
+    $("annotationError").textContent="";
+    $("annotationCancel").onclick=()=>dialog.close();
+    const reset=$("annotationReset"),save=$("annotationSave");
+    const enable=busy=>{
+      reset.disabled=busy||!(stop?item.use:item.text!==item.default);
+      input.disabled=save.disabled=busy||(stop&&!item.fallback);
+    };
+    enable(false);
+    const submit=async text=>{
+      enable(true);
+      try{
+        await api("month",{...payload,text});
+        dialog.close();
+        if(month()===key)await reload();
+      }catch(e){$("annotationError").textContent=e.message;}
+      finally{enable(false);}
+    };
+    reset.onclick=()=>submit("");
+    save.onclick=()=>{if(input.value.trim())submit(input.value.trim());};
+    dialog.showModal();input.focus();
+  };
+}
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
   const button=el("button",p.name);
@@ -1070,7 +1109,12 @@ function personLink(r,side=false){
     if($("name").getBoundingClientRect().top<0)$("tabs").scrollIntoView({block:"start"});
   };
   button.className=side?state:"plain personLink";
-  if(p.unitMonth&&!side)button.append(el("span","跨單位差勤｜本月無法查閱","unitBadge"));
+  if(p.unitMonth&&!side){
+    const badge=el("span","跨單位","unitBadge");
+    badge.title="跨單位差勤｜本月無法查閱";
+    badge.setAttribute("aria-label",badge.title);
+    button.append(badge);
+  }
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
     button.prepend(el("b",p.number?String(p.number).padStart(2,"0"):"—"));
@@ -1792,11 +1836,12 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([,bodyText,date],i)=>{
+      rows.forEach(([,bodyText,date,label],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         append(row,bodyText);
+        editAnnotation(row.lastElementChild,r.p,label);
         if(!date)row.lastElementChild.colSpan=2;
         body.append(row);
       });
@@ -1826,6 +1871,8 @@ function teamReport(group){
       const use=stop.use.replace(/(\d+)小時$/," $1 小時");
       const line=el("div",[time,stop.reason,use].join("｜"));
       line.className="stopItem";
+      const choice=r.p.stopChoices?.[stop.day];
+      if(choice&&r.stops.find(s=>s.day===stop.day)===stop)editAnnotation(line,r.p,{...choice,day:stop.day},true);
       stops.append(line);
     }
     append(row,r.stops.length?stops:"—");
@@ -2043,7 +2090,7 @@ function render(){
     if(office?.errors[d]){msg.push(office.errors[d]);row.className="warn";}
     if(office?.pending[d])msg.push(office.pending[d]);
     if(audit.suggestDays.includes(d))msg.push("分段公假接連補，建議改為連公");
-    for(const [start,span,body] of office?.notes||[])if(start===d)msg.push(span+" "+body);
+    for(const label of office?.labels||[])if(label.day===d)msg.push(label.span+" "+label.text);
     for(const [day,slots,kind,why,from,to] of p.rest_changes||[]){
       if(day===d&&(kind==="return"||kind==="away"))
         msg.push(from+" 因"+why+"未休 "+slots.length+" 小時，"+(to?"跨月補於 "+to:"跨月待補")+"（本月依原排登打）");
@@ -2092,6 +2139,7 @@ function render(){
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    if(p.stopChoices?.[d])editAnnotation(row.cells[5],p,{...p.stopChoices[d],day:d},true);
     if(upper.trim()==="連公"){
       const entered=current.publicReasons?.[selected]?.[d]||"";
       const button=el("button",entered?"連公（"+entered+"）":"連公");

@@ -361,7 +361,8 @@ test("overtime keeps the desktop layout on narrow screens without limiting zoom"
   assert.match(viewport,/\bwidth=1440\b/);
   assert.doesNotMatch(viewport,/initial-scale|maximum-scale|user-scalable=no/);
   assert.match(css,/@media screen\s*\{\s*body\s*\{\s*min-width:\s*1440px/);
-  assert.doesNotMatch(css,/@media[^{]*max-width/);
+  // The login screen has its own compact layout. The workspace stays desktop-sized.
+  assert.doesNotMatch(css.replace(/@media screen and \(max-width:620px\)\{(?:\s*body:has\(#workspace\[hidden\]\)[^{]+\{[^}]*\})+\s*\}/g,""),/@media[^{]*max-width/);
 });
 test("only a matching overtime surplus suggests converting the public days before office comp leave",()=>{
   const office={pending:{},errors:{},publicRuns:[{days:[1,2,3,4,5],compDays:[8]}]};
@@ -665,6 +666,13 @@ test("annual rest credits, split payments and sheet precedence",()=>{
   assert.equal(verifiedDeparture(day,1),true);
 });
 
+test("training summary precedes dates without changing audit flags",()=>{
+  const label={day:1,span:"04/13-12/18",text:"TP訓練公假達內勤連續休假（跨月）",training:true};
+  const r=run({top:["公8"],lower:["公8"],office:{days:[1],errors:{},pending:{},labels:[label]}});
+  assert.equal(r.leave[0],label.span+" "+label.text);
+  assert.equal(r.events[0][3],label);
+  assert.ok(notesText([r]).includes(label.span+"\t"+label.text));
+});
 test("multiple missed days share one officer credit without double counting",()=>{
   const {suggestedMoves,moveError}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   const p={moves:[],capacity:{4:4},gaps:{1:2,2:2,3:1}};
