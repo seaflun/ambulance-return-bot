@@ -16,7 +16,7 @@ from .adapters import SITE_DEFINITIONS, SiteAutomationResult
 from .failure_evidence import store_task_failure_evidence
 from .models import AmbulanceReturnRequest
 from .record_folders import FolderResult, RecordFolderError
-from .site_diagnostics import CIVIL_RETRY, CIVIL_VERIFY, CIVIL_WAIT_DUTY
+from .site_diagnostics import CIVIL_VERIFY
 from .site_diagnostics import BROWSER_STAGE_CATEGORIES, DIAGNOSTIC_FIELDS, browser_failure_stage_from_events, diagnostic_payload, result_with_diagnostics
 from .vehicle_reconciliation import (
     VEHICLE_RECORD_SKIPPED,
@@ -929,7 +929,7 @@ class JsonTaskStore:
                 )
             queue_state = worker_queue_state(payload)
             self._prepare_record_folders_before_dispatch(task_id, payload, queue_state)
-            for key in ("civil_due", "civil_attempt", "civil_owner", "civil_verify", "civil_retry_claim"):
+            for key in ("civil_due", "civil_attempt", "civil_owner", "civil_retry_claim"):
                 queue_state.pop(key, None)
             payload["overall_status"] = "queued_for_worker"
             if isinstance(payload.get("auto_start"), dict):
@@ -960,7 +960,7 @@ class JsonTaskStore:
         with self._lock:
             for path, payload in self._poll_candidates(claiming=True):
                 queue_state = worker_queue_state(payload)
-                if not _civil_retry_ready(payload, queue_state, worker_id):
+                if queue_state.get("civil_due"):
                     continue
                 if vehicle_reconciliation_run_block_detail(
                     payload,
@@ -1036,8 +1036,8 @@ class JsonTaskStore:
         with self._lock:
             payload = self.get(task_id)
             queue_state = worker_queue_state(payload)
-            if not _civil_retry_ready(payload, queue_state, normalized_worker_id):
-                raise WorkerClaimConflictError("civil_retry_pending", "民力續跑尚未到期或前置條件已變更。")
+            if queue_state.get("civil_due"):
+                raise WorkerClaimConflictError("civil_retry_disabled", "舊版民力自動排程已停用，請中止後手動執行。")
             reconciliation_detail = vehicle_reconciliation_run_block_detail(
                 payload,
                 str(queue_state.get("run_site_key") or ""),
@@ -1515,13 +1515,10 @@ class JsonTaskStore:
                     if attempts and attempts[-1].get("status") == result.status:
                         attempts[-1].update({key: failure.get(key) for key in ("failure_screenshots", "failure_screenshot_error")})
             if result is not None and result.key == "volunteer_assist" and enforce_claim_identity:
-                queue = payload["worker_queue"]
-                queue.pop("civil_retry_claim", None)
-                if (result.status in {"volunteer_assist_failed", "volunteer_assist_waiting_confirmation"}
-                        and result.next_action in {CIVIL_RETRY, CIVIL_VERIFY, CIVIL_WAIT_DUTY}):
-                    queue["civil_retry_claim"] = queue_state["claim_id"]
-                    if result.next_action == CIVIL_VERIFY:
-                        queue["civil_verify"] = "1"
+                if result.next_action == CIVIL_VERIFY:
+                    payload["worker_queue"]["civil_verify"] = "1"
+                elif result.status == "volunteer_assist_saved":
+                    payload["worker_queue"].pop("civil_verify", None)
             snapshot = task_completion_snapshot(payload)
             if overall_status and not snapshot["all_complete"]:
                 effective_status = overall_status
@@ -1542,23 +1539,6 @@ class JsonTaskStore:
                 finalize_queue=bool(overall_status),
                 detail=overall_detail,
             )
-            if (overall_status == "desktop_fast_completed_with_errors" and enforce_claim_identity
-                    and queue_state["claim_id"] and queue_state["status"] == "claimed"
-                    and payload["worker_queue"].get("civil_retry_claim") == queue_state["claim_id"]
-                    and _civil_retry_allowed(payload)):
-                queue = payload["worker_queue"]
-                attempt = int(queue.get("civil_attempt", "0")) + 1
-                delay = min(900, 60 * 2 ** min(attempt - 1, 4))
-                due = (datetime.now() + timedelta(seconds=delay)).isoformat(timespec="seconds")
-                queue.pop("civil_retry_claim", None)
-                queue.update(status="queued", queued_at=now_text(), run_site_key="volunteer_assist",
-                             queue_id=str(uuid4()), claim_id="", worker_id="", completed_at="", claimed_at="",
-                             last_heartbeat_at="", lease_expires_at="", civil_due=due,
-                             civil_owner=queue_state["worker_id"], civil_attempt=str(attempt))
-                payload["overall_status"] = "queued_for_worker"
-                site = payload["site_statuses"]["volunteer_assist"]
-                self.add_event_to_payload(payload, "queued_for_worker",
-                    f"民力「{site.get('failure_stage') or '回查'}」第 {attempt} 次續跑預定 {due}，只執行民力。")
             self._remember_status_event_id(payload, event_id)
             version = package_version.strip() if isinstance(package_version, str) else ""
             if re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._+-]{0,127}", version):
@@ -2375,30 +2355,6 @@ def initial_site_statuses(request: AmbulanceReturnRequest | None = None) -> dict
 
 def initial_site_attempts() -> dict[str, list[dict[str, str]]]:
     return {site.key: [] for site in SITE_DEFINITIONS}
-
-
-def _civil_retry_allowed(payload):
-    sites = payload.get("site_statuses") or {}
-    civil = sites.get("volunteer_assist") or {}
-    duty = sites.get("duty_work_log") or {}
-    return (payload["task"].get("volunteer_assist") is True
-            and civil.get("status") in {"volunteer_assist_failed", "volunteer_assist_waiting_confirmation"}
-            and not civil.get("update_context")
-            and (site_status_is_complete(duty.get("status"))
-                 or (civil.get("next_action") == CIVIL_WAIT_DUTY
-                     and duty.get("exception_type") == "VolunteerNotConfirmed"
-                     and bool(duty.get("update_context")))))
-
-
-def _civil_retry_ready(payload, queue, worker_id):
-    if not queue.get("civil_due"):
-        return True
-    if queue.get("civil_owner") != worker_id:
-        return False
-    if queue.get("status") != "queued":
-        return True
-    return (queue["run_site_key"] == "volunteer_assist" and _civil_retry_allowed(payload)
-            and now_text() >= queue["civil_due"])
 
 
 def initial_worker_queue_state() -> dict[str, str]:

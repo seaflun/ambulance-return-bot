@@ -21,9 +21,10 @@ from selenium.common.exceptions import ElementClickInterceptedException, NoAlert
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.remote.client_config import ClientConfig
 from selenium.webdriver.support import expected_conditions as EC
-from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support.ui import Select, WebDriverWait
 
 from .adapters import SITE_DEFINITION_BY_KEY, SITE_DEFINITIONS
 from .site_diagnostics import track_site_execution
@@ -1001,13 +1002,83 @@ class VolunteerNotConfirmed(RuntimeError):
     """The unique first-station record does not yet list this volunteer."""
 
 
+def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
+    case_token = f"(^w^){record['case_id']}(^w^)"
+    prefix = f"Submit_SetSelectedRowData(frm,'wap119.RPS04060U','{record['record_id']}{case_token}"
+    buttons = [button for button in driver.find_elements(By.ID, "_btnUpdate")
+               if case_token in (button.get_dom_attribute("onclick") or "")]
+    if len(buttons) != 1 or not buttons[0].get_dom_attribute("onclick").strip().startswith(prefix):
+        raise RuntimeError("原案件修改列不唯一或紀錄編號不符。")
+    if buttons[0].get_attribute("value") != "修改":
+        raise RuntimeError("無法唯一定位原工作紀錄修改按鈕。")
+    buttons[0].click()
+    WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
+    WebDriverWait(driver, 12).until(EC.visibility_of_element_located((By.ID, "_areStatus")))
+    snapshot = _duty_work_log_snapshot(driver)
+    unit = Select(driver.find_element(By.ID, "_selDeptno")).first_selected_option.text.strip()
+    if ("RPS04060U" not in driver.title or unit != record["unit"]
+            or any(record.get(k) != v for k, v in snapshot.items())):
+        raise RuntimeError("修改表單與原工作紀錄不符，停止補登。")
+    field = driver.find_element(By.ID, "_areStatus")
+    if field.get_property("value") != record["status"]:
+        raise RuntimeError("原處理情形已變動，停止補登。")
+    field.send_keys(Keys.CONTROL, Keys.END, Keys.NULL, updated[len(record["status"]):])
+    if _duty_work_log_snapshot(driver) != dict(snapshot, status=updated):
+        raise RuntimeError("追加協勤後表單核對失敗，未儲存。")
+
+
+def _save_volunteer_update(driver) -> None:
+    buttons = driver.find_elements(By.ID, "_btnSave")
+    if len(buttons) != 1 or buttons[0].get_attribute("value") != "儲存":
+        raise RuntimeError("無法唯一定位修改頁儲存按鈕。")
+    buttons[0].click()
+    WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
+    WebDriverWait(driver, 12).until(EC.text_to_be_present_in_element((By.TAG_NAME, "body"), "UPD-000"))
+
+
+def _append_duty_volunteer(driver, request, record, artifacts_dir, cancel_check, query_range):
+    from hashlib import sha256
+
+    day = parse_case_date(request.case_date)
+    assignments = {(entry.vehicle, entry.driver.strip()) for entry in request.effective_vehicle_entries()}
+    expected = (day.strftime("%Y%m%d") + normalize_hhmm_local(request.case_time) if day else "",
+                clean_case_address(request.case_address), assignments)
+    name = request.volunteer_assist_member_name.strip()
+    updated = request.duty_status_text
+    if (record["case_id"] != request.case_id or not request.driver or not expected[1]
+            or _ems_work_log_identity(record, {vehicle for vehicle, _ in assignments}) != expected
+            or not re.fullmatch(r"[一-鿿A-Za-z·・]{2,32}", name) or name == "未選取"
+            or re.search("義消|協勤", record["status"])
+            or updated != record["status"] + "\n3.救護義消協勤:" + name):
+        raise RuntimeError("原工作紀錄案號、時間、地點、車輛人員或處理情形不符，停止補登。")
+    if not _save_duty_work_log_enabled():
+        raise VolunteerNotConfirmed("未開啟工作紀錄儲存，未補登協勤。")
+    _assert_automation_write_allowed()
+    key = sha256(f"{request.case_id}:{record['record_id']}".encode()).hexdigest()
+    marker = Path(artifacts_dir) / "duty_volunteer_updates" / key
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    if marker.exists():
+        raise RuntimeError("此原紀錄已有儲存嘗試，僅可回查，禁止重送。")
+    _open_volunteer_edit(driver, record, updated)
+    if cancel_check:
+        cancel_check()
+    # Exclusive reservation survives a lost response, concurrent claimant or process crash.
+    marker.touch(exist_ok=False)
+    _save_volunteer_update(driver)
+    saved = _query_duty_work_logs(driver, request, cancel_check=cancel_check, query_range=query_range)
+    if saved != [dict(record, status=updated)]:
+        raise RuntimeError("補登後回查未確認同一筆原紀錄及全部欄位，停止且不重送。")
+    return saved[0]
+
+
 def query_duty_case_for_civilpower(
     request: AmbulanceReturnRequest,
     artifacts_dir: Path,
     *,
     cancel_check: Callable[[], None] | None = None,
+    append_volunteer: bool = False,
 ) -> dict[str, str]:
-    """Read the saved duty record used by civil-power case import, without submitting."""
+    """Read only unless the worker verified an explicit volunteer-only addition."""
     from .civilpower_records import volunteer_in_status
 
     if request.service_type != "ems" or not request.volunteer_assist:
@@ -1052,6 +1123,11 @@ def query_duty_case_for_civilpower(
         if not str(record.get("record_id") or "").isdigit():
             raise RuntimeError("第一站缺少正式紀錄識別，尚未新增民力資料。")
         if not volunteer_in_status(str(record.get("status") or ""), request.volunteer_assist_member_name):
+            if append_volunteer and len(records) == 1:
+                return _append_duty_volunteer(
+                    driver, request, record, artifacts_dir, cancel_check,
+                    (case_day - timedelta(days=1), case_day + timedelta(days=1)),
+                )
             raise VolunteerNotConfirmed("第一站正式工作紀錄尚未確認本次協勤人員，尚未新增民力資料。")
         return dict(record, case_id=request.case_id)
     finally:

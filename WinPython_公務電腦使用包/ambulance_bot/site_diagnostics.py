@@ -17,9 +17,9 @@ BROWSER_STAGE_CATEGORIES = frozenset({
     "network_connection", "certificate_error", "web_renderer_timeout", "web_page_timeout", "renderer_timeout_unverified",
 })
 
-CIVIL_RETRY = "自動續跑時單獨重跑民力，先回查正式紀錄，僅補齊缺少的步驟。"
-CIVIL_VERIFY = "自動續跑民力回查，未確認前不重送。"
-CIVIL_WAIT_DUTY = "第一站尚未列出本次義消，將定期唯讀回查，確認後自動續跑民力。"
+CIVIL_RETRY = "已停止。手動單獨重跑民力時會先回查正式紀錄，僅補齊缺少的步驟。"
+CIVIL_VERIFY = "已停止。手動回查民力前請保留原送出紀錄，未確認前不重送。"
+CIVIL_WAIT_DUTY = "已停止。請先核對第一站協勤人員，確認後再手動執行民力。"
 CIVIL_DEPENDENCY = "民力系統需先完成第一站消防勤務工作紀錄，尚未開始登打。"
 
 CIVILPOWER_STAGE_LABELS = {
@@ -332,6 +332,10 @@ def merge_diagnostic_fields(site: dict[str, Any]) -> dict[str, str]:
     }
 
     def value_for(field: str) -> str:
+        if field == "next_action" and "自動續跑" in str(site.get(field) or ""):
+            if "未確認" in site[field]:
+                return CIVIL_VERIFY
+            return CIVIL_WAIT_DUTY if "第一站" in site[field] else CIVIL_RETRY
         if site_key == "volunteer_assist" and field == "next_action" and site.get(field) in (
             CIVIL_RETRY, CIVIL_VERIFY, CIVIL_WAIT_DUTY,
         ):

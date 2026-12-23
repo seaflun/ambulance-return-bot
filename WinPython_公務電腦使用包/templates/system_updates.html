@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.23.1434">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.23.1434') }}</p>
+          <h3>補勾協勤修改原工作紀錄，移除民力自動重試</h3>
+        </div>
+        <span class="update-card__versions">2026.12.23.1434</span>
+      </header>
+      <ul>
+        <li>只補勾救護義消協勤時，核對唯一原紀錄及處理情形後補上姓名，儲存後回查同一筆資料。</li>
+        <li>原紀錄有衝突時停止，已列出指定協勤人員時略過儲存。送出後結果不明時只回查，不重送。</li>
+        <li>民力失敗後保留錯誤位置，移除自動重試及倒數排程，需手動執行。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.23.1317">
       <header class="update-card__header">
         <div>

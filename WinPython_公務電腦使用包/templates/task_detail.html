@@ -647,8 +647,6 @@
             <li><span class="label">返隊時間</span><span class="value">{{ task_datetime_display(payload.task, 'return_date', 'return_time') }}</span></li>
             {% if volunteer_diagnostic.failure_stage %}<li><span class="label">失敗位置</span><span class="value">{{ volunteer_diagnostic.failure_stage }}</span></li>{% endif %}
             {% if volunteer_diagnostic.failure_reason %}<li><span class="label">原因</span><span class="value">{{ volunteer_diagnostic.failure_reason }}</span></li>{% endif %}
-            {% set civil_queue = payload.get('worker_queue') or {} %}
-            {% if civil_queue.status == 'queued' and civil_queue.civil_due %}<li><span class="label">下次續跑</span><span class="value">第 {{ civil_queue.civil_attempt }} 次，{{ civil_queue.civil_due | replace('T', ' ') }} 後由原 Worker 執行，可中止。</span></li>{% endif %}
             {% if volunteer_diagnostic.next_action %}<li><span class="label">建議</span><span class="value">{{ volunteer_diagnostic.next_action }}</span></li>{% endif %}
           </ul>
           {{ vehicle_candidate_controls(payload.task.task_id, 'volunteer_assist', volunteer_site, task_active) }}

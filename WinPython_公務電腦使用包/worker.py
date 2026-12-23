@@ -2126,13 +2126,13 @@ def run_task(
             login_audit,
         )
 
-    read_only = _only_added_volunteer(update_context, task)
+    volunteer_edit = _only_added_volunteer(update_context, task)
     try:
-        if read_only:
+        if volunteer_edit:
             report_progress("回查第一站協勤人員")
-            query_duty_case_for_civilpower(request, artifacts_dir, cancel_check=cancel_check)
+            query_duty_case_for_civilpower(request, artifacts_dir, cancel_check=cancel_check, append_volunteer=True)
             result = SiteAutomationResult("duty_work_log", "消防勤務工作紀錄", "duty_work_log_saved",
-                                          "已回查唯一正式工作紀錄及本次協勤人員，未改寫第一站。")
+                                          "已回查唯一正式工作紀錄及本次協勤人員。")
         else:
             result = run_local_selenium_task(
                 request,
@@ -2150,9 +2150,9 @@ def run_task(
         raise
     except Exception as exc:
         result = make_site_result("duty_work_log", "消防勤務工作紀錄", "duty_work_log_failed", f"工作紀錄操作失敗：{exc}", exc)
-        if read_only:
+        if volunteer_edit:
             result = replace(result, failure_stage="回查第一站協勤人員",
-                             next_action="請核對第一站正式紀錄的協勤人員、案件及車輛，未改寫原紀錄。")
+                             next_action="請核對第一站正式紀錄的協勤人員、案件及車輛，確認前不重送。")
             if isinstance(exc, VolunteerNotConfirmed):
                 result = replace(result, exception_type="VolunteerNotConfirmed", next_action=CIVIL_WAIT_DUTY)
     result = _result_with_login_audit(result, login_audit)
@@ -2455,7 +2455,7 @@ def _run_all_sites_task_impl(
             context = site_update_context_from_payload(latest, "duty_work_log")
             current = dict(latest.get("task") or {})
             if not _only_added_volunteer(context, current):
-                raise RuntimeError("第一站唯讀回查條件已改變，停止續跑。")
+                raise RuntimeError("第一站補勾條件已改變，停止操作。")
             return run_task(server_url, worker_id, current, artifacts_dir, update_overall=False,
                             update_context=context, cancel_check=lambda: _raise_if_task_cancelled(
                                 request.task_id, cancellation_event))
@@ -2574,6 +2574,13 @@ def _run_worker_site_with_browser_recovery(
             f"{site_name}操作失敗：{exc}",
             exc,
         )
+
+    if site_key == "volunteer_assist" or (
+        site_key == "duty_work_log" and _only_added_volunteer(
+            site_update_context_from_payload(payload, site_key), payload.get("task") or {},
+        )
+    ):
+        return result
 
     recovery_attempts = browser_session_recovery_attempts()
     if recovery_attempts <= 0 or not is_browser_session_recovery_error(result):

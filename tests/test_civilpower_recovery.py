@@ -39,22 +39,11 @@ class RecoveryTests(unittest.TestCase):
         return SiteAutomationResult(SITE, "民力", SITE + "_failed", "案件代入逾時",
             **civilpower._civilpower_failure_diagnostics("案件代入", civilpower.TimeoutException(), {}))
 
-    def test_restart_delay_backoff_and_completion(self):
-        for attempt in range(1, 7):
-            payload = self.finish(self.timeout())
-            queue = payload["worker_queue"]
-            self.assertEqual(queue["status"], "queued")
-            self.assertEqual(queue["run_site_key"], SITE)
-            self.assertEqual(int(queue["civil_attempt"]), attempt)
-            self.assertIsNone(self.store.claim_next_for_worker("pc"))
-            queue["civil_due"] = "2000-01-01T00:00:00"
-            self.store.save_payload(self.key, payload)
-            self.store = JsonTaskStore(self.store.tasks_dir)
-            self.claim = self.store.claim_next_for_worker("pc")
-            self.assertEqual(self.claim["worker_queue"]["run_site_key"], SITE)
-        done = self.finish(SiteAutomationResult(SITE, "民力", SITE + "_saved", "完成"))
-        self.assertEqual(done["worker_queue"]["status"], "completed")
-        self.assertIsNone(self.store.claim_next_for_worker("pc"))
+    def test_failure_stays_stopped_after_restart(self):
+        queue = self.finish(self.timeout())["worker_queue"]
+        self.assertEqual(queue["status"], "completed")
+        self.assertNotIn("civil_due", queue)
+        self.assertIsNone(JsonTaskStore(self.store.tasks_dir).claim_next_for_worker("pc"))
 
     def test_login_and_conflict_do_not_loop(self):
         for exc in (RuntimeError("帳密錯誤"), civilpower.CivilpowerRecordConflict("多筆")):
@@ -72,12 +61,12 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(errors[0].failure_stage, "第一站工作紀錄前置檢查")
         self.assertEqual(post.call_args.kwargs["failure_stage"], errors[0].failure_stage)
 
-    def test_cancel_and_wrong_worker_do_not_run(self):
+    def test_old_due_queue_cannot_be_claimed(self):
         payload = self.finish(self.timeout())
+        payload["worker_queue"].update(status="queued", civil_owner="pc", run_site_key=SITE)
         payload["worker_queue"]["civil_due"] = "2000-01-01T00:00:00"
         self.store.save_payload(self.key, payload)
         self.assertIsNone(self.store.claim_next_for_worker("another"))
-        self.store.abort_running_task(self.key)
         self.assertIsNone(self.store.claim_next_for_worker("pc"))
 
     def test_pending_work_waits_then_finishes_without_resubmit(self):
@@ -105,7 +94,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result.status, SITE + "_failed")
         self.assertIn("續跑檢查", result.failure_stage)
 
-    def test_volunteer_only_edit_rechecks_duty_without_editing(self):
+    def test_volunteer_only_edit_uses_guarded_update_instead_of_insert(self):
         from tests.test_civilpower import CivilpowerPlanTests
         current = CivilpowerPlanTests._enabled_request().to_dict()
         previous = dict(current, volunteer_assist=False, volunteer_assist_member_name="")
@@ -116,11 +105,12 @@ class RecoveryTests(unittest.TestCase):
                                      update_overall=False, update_context=context)
             self.assertEqual(result.status, "duty_work_log_saved")
             query.assert_called_once()
+            self.assertTrue(query.call_args.kwargs["append_volunteer"])
             submit.assert_not_called()
             previous["case_reason"] = "另一事由"
             self.assertFalse(worker._only_added_volunteer(context, current))
 
-    def test_only_verified_missing_volunteer_requeues_duty_readback(self):
+    def test_missing_volunteer_stops(self):
         from tests.test_civilpower import CivilpowerPlanTests
         current = CivilpowerPlanTests._enabled_request().to_dict()
         previous = dict(current, volunteer_assist=False, volunteer_assist_member_name="")
@@ -140,8 +130,8 @@ class RecoveryTests(unittest.TestCase):
                 patch.object(worker, "post_status"):
             _, errors = worker._run_worker_site_group("nas", self.key, [(SITE, Mock())])
         payload = self.finish(errors[0])
-        self.assertEqual(payload["worker_queue"]["status"], "queued")
-        self.assertEqual(payload["worker_queue"]["run_site_key"], SITE)
+        self.assertEqual(payload["worker_queue"]["status"], "completed")
+        self.assertIsNone(self.store.claim_next_for_worker("pc"))
 
     def test_worker_status_to_nas_and_next_claim(self):
         import app
@@ -178,9 +168,9 @@ class RecoveryTests(unittest.TestCase):
                     cancellation_event=threading.Event(), only_site_keys={SITE})
                 item = self.store.get(self.key)
                 if not trial:
-                    self.assertEqual(item["worker_queue"]["status"], "queued")
-                    item["worker_queue"]["civil_due"] = "2000-01-01T00:00:00"
-                    self.store.save_payload(self.key, item)
+                    self.assertEqual(item["worker_queue"]["status"], "completed")
+                    self.assertIsNone(self.store.claim_next_for_worker("pc"))
+                    self.store.queue_for_worker(self.key, run_site_key=SITE)
                     self.claim = self.store.claim_next_for_worker("pc")
             self.assertEqual(run.call_count, 2)
             self.assertEqual(item["site_statuses"][SITE]["status"], SITE + "_saved")
@@ -213,8 +203,32 @@ class RecoveryTests(unittest.TestCase):
             info = civilpower._civilpower_failure_diagnostics("案件代入", civilpower.WebDriverException(code), {})
             self.assertEqual(info["next_action"] == civilpower.CIVIL_RETRY, retry)
 
-    def test_manual_claim_cannot_skip_wait(self):
+    def test_legacy_schedule_cannot_be_claimed_directly(self):
         from ambulance_bot.task_store import WorkerClaimConflictError
-        self.finish(self.timeout())
+        payload = self.finish(self.timeout())
+        payload["worker_queue"].update(status="queued", civil_due="2000-01-01T00:00:00")
+        self.store.save_payload(self.key, payload)
         with self.assertRaises(WorkerClaimConflictError):
             self.store.claim_task_for_worker(self.key, "pc")
+
+    def test_manual_queue_keeps_uncertain_save_guard(self):
+        result = SiteAutomationResult(SITE, "民力", SITE + "_waiting_confirmation",
+                                      "儲存結果不明", next_action=civilpower.CIVIL_VERIFY)
+        self.assertEqual(self.finish(result)["worker_queue"]["status"], "completed")
+        self.assertIsNone(self.store.claim_next_for_worker("pc"))
+        self.store.queue_for_worker(self.key, run_site_key=SITE)
+        self.assertEqual(self.store.claim_next_for_worker("pc")["worker_queue"]["civil_verify"], "1")
+
+    def test_browser_loss_does_not_rerun_volunteer_or_append(self):
+        import threading
+        task = dict(self.claim["task"], case_id="20261223000000001")
+        previous = dict(task, volunteer_assist=False, volunteer_assist_member_name="")
+        context = dict(previous_task=previous, current_task=task)
+        payload = dict(task=task, site_statuses={"duty_work_log": dict(update_context=context)})
+        for site in (SITE, "duty_work_log"):
+            result = SiteAutomationResult(site, site, site + "_failed", "Message: invalid session id")
+            runner = Mock(return_value=result)
+            with patch.object(worker, "fetch_task_payload", return_value=payload), patch.object(worker, "post_status"):
+                worker._run_worker_site_with_browser_recovery(
+                    "nas", self.key, site, runner, payload, threading.Event())
+            runner.assert_called_once()
