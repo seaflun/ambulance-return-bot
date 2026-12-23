@@ -482,6 +482,7 @@ def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
             elif choice["fallback"]:
                 pending.discard(int(key))
             person["pending"] = sorted(pending)
+    leave_settings(db,month,result)
     travel_review(db,month,result)
     attach_manual_notices(db,result)
     return attach_office(db,result,month,folder/"office_calendar.json", now=now, sources=sources)
@@ -1158,10 +1159,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","stopUse",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
-            if action in ("officeNote","stopUse"):
+            if action in ("officeNote","stopUse","leaveTimes"):
                 text = data.get("text")
                 if (not isinstance(text,str) or len(text)>160 or not text.isprintable() or
                         type(data.get("revision"))!=int or not isinstance(data.get("ref"),str)):
@@ -1174,6 +1175,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     _enrich_month_result(db,month,now,saved,storage()/"overtime",app.logger)
                     matches = [label for p in saved["people"] for label in p.get("office",{}).get("labels",[])
                                if label["ref"] and label["ref"]==data["ref"]]
+                elif action=="leaveTimes":
+                    matches=[item for item in leave_settings(db,month,saved)
+                             if item["ref"]==data["ref"] and (not text or not item["official"])]
                 else:
                     if text not in ("","補休","超勤加班費"):
                         abort(400)
@@ -1182,6 +1186,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if len(matches)!=1 or matches[0]["revision"]!=data["revision"]:
                     abort(409)
                 text = text.strip()
+                if action=="leaveTimes" and text:
+                    try:
+                        text=normalize_leave_times(text,matches[0]["hours"])
+                    except ValueError:
+                        abort(400)
                 if action=="officeNote":
                     label = matches[0]
                     dates = ""
@@ -1277,6 +1286,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
                 saved = safe_result(row)
                 check_person(saved,data)
+                leave_settings(db,month,saved)
                 travel_review(db,month,saved,data)
                 return response()
             if action in ("restReason","publicReason"):
@@ -1357,6 +1367,63 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             else:
                 abort(400)
             return response()
+
+
+def normalize_leave_times(text,hours):
+    spans=[]
+    for part in re.split("[、,，]",text):
+        m=re.fullmatch(r"\s*(\d{1,2})(?::00)?\s*[-~～–]\s*(\d{1,2})(?::00)?\s*",part)
+        if not m:
+            raise ValueError
+        start,end=map(int,m.groups())
+        if start>23 or end>24:
+            raise ValueError
+        start+=24 if start<8 else 0
+        end+=24 if end<=8 else 0
+        if start>=end or any(start<b and end>a for a,b in spans):
+            raise ValueError
+        spans.append((start,end))
+    if hours is not None and sum(b-a for a,b in spans)!=hours:
+        raise ValueError
+    return "、".join(f"{a%24:02}-{b%24:02}" for a,b in sorted(spans))
+
+
+def leave_settings(db,month,result):
+    """Overlay the web view only. Official periods always win."""
+    if db is None:
+        return []
+    saved={ref:(text,rev) for ref,text,rev in db.execute(
+        "SELECT ref,text,revision FROM monthly_annotations WHERE month=?",(month,))}
+    choices=[]
+    for member,p in unit_month_members(db,result,month).items():
+        for day,(top,low) in enumerate(zip(p["top"],p["lower"]),1):
+            hourly=re.fullmatch(r"\s*[補△請](\d+)\s*休[1-9]\d*\s*",top)
+            if not hourly and "公" not in low+top:
+                continue
+            key=str(day)
+            field="hourly_leave" if hourly else "public_leave"
+            amounts=re.findall(r"公假?(\d+)",low)
+            hours=int(hourly[1]) if hourly else sum(map(int,amounts)) if amounts else None
+            rows=[r[:3] for r in p.get("details",{}).get(key,[])]
+            identity=json.dumps(["leave",month,member,p["name"],day,top,low,rows])
+            ref=hashlib.sha256(identity.encode()).hexdigest()
+            text,revision=saved.get(ref,("",0))
+            official=p.get(field,{}).get(key,[])
+            conflict=False
+            if text and official:
+                try:
+                    conflict=normalize_leave_times("、".join(official).replace("翌日","").replace("07:59","08"),hours)!=text
+                except ValueError:
+                    conflict=True
+            elif text:
+                p.setdefault(field,{})[key]=[
+                    ("翌日 " if not hourly and int(span[:2])<8 else "")+span
+                    for span in text.split("、")]
+            item=dict(ref=ref,revision=revision,day=day,hours=hours,text=text,
+                      official=official,conflict=conflict)
+            p.setdefault("leaveTimes",{})[key]=item
+            choices.append(item)
+    return choices
 
 
 def unit_month_members(db,result,month,roster=None):

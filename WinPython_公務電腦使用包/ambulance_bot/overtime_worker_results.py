@@ -247,6 +247,8 @@ def finish_month_job(db, row, data, now, job, *, response):
         elif command["action"]=="verify" and not after["stats"] and not any(
                 "停" in a+b or "公" in b or re.search(r"[補△請]\s*\d",a+b) for a,b in zip(after["top"],after["lower"])):
             info = f"{after['number']} 番 · 基準表無公假、小時假或停休，未登入差勤系統"
+        elif command["action"]=="verify" and any(w.startswith("本人補查未完成，沿用已查證紀錄：") for w in after["warnings"]):
+            info = f"{after['number']} 番 · 差勤登入未完成，沿用已查證紀錄，請查看人員明細"
         elif command["action"]=="verify" and (any(w.startswith(("本人補查","公假時段待核","小時假未見")) for w in after["warnings"]) or any("小時假" in n for n in after["notes"].values())):
             info = f"{after['number']} 番 · 差勤仍有未確認項目，請查看人員明細"
 
@@ -296,8 +298,11 @@ def finish_month_job(db, row, data, now, job, *, response):
         info = "指定人員補查完成"
         group = [p for p in result["people"] if [p.get("personId",str(p["number"])),p["name"]] in command["targets"]]
         if len(group) != len(command["targets"]) or any(
-                p["pending"] or any(w.startswith("本人補查") for w in p["warnings"]) for p in group):
+                p["pending"] or any(w.startswith("本人補查") and not w.startswith("本人補查未完成，沿用已查證紀錄：")
+                                    for w in p["warnings"]) for p in group):
             info = "指定人員補查仍有未確認項目，請查看人員明細"
+        elif any(w.startswith("本人補查未完成，沿用已查證紀錄：") for p in group for w in p["warnings"]):
+            info = "指定人員差勤登入未完成，沿用已查證紀錄，請查看人員明細"
         db.execute("UPDATE person_checks SET state='finished' WHERE job=?", (job,))
     if command["action"] == "rules" and not command.get("refresh"):
         apply_annual_rule(db, row["month"], command["rule"], now)

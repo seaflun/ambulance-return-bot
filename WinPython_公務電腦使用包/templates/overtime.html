@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='notes-2135') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='notes-2135') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='dates-2348') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='aux-1') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='aux-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -147,7 +147,7 @@
       <p id="liveWarning" role="status" hidden></p>
     </section>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
-      <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休，發現停休異常時自動補查本人核准單。</p></section>
+      <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休。不自動登入本人差勤，必要時可補查或手動設定請假時段。</p></section>
     <div id="results" hidden>
           <div id="metrics" role="group" aria-label="人員篩選"></div>
       <section class="completion" aria-label="全隊完成進度">
@@ -155,7 +155,7 @@
         <progress id="progressBar" aria-label="已完成人數"></progress><strong id="percent"></strong>
         <span id="cutoff"></span><button id="onlyIssues" aria-pressed="false">只看異常</button>
         <button id="futureFilter" aria-pressed="false">待勤務日確認</button>
-        <button id="missing">全隊補查缺漏</button>
+        <button id="missing">全隊輔助補查缺漏</button>
       </section>
       <section class="split">
         <aside class="panel">
@@ -175,7 +175,7 @@
             <article id="detail">
               <div class="row"><div><h2 id="name"></h2><span id="role"></span></div><div class="row">
                 <button id="duty" title="用本人勤務帳號查詢基準表、休息明細與停休統計">查詢個人勤務管理系統</button>
-                <button id="verify" title="用本人入口網帳號查詢公假與停休核准單">查詢個人差勤系統</button>
+                <button id="verify" title="用本人入口網帳號查詢公假與停休核准單">本人差勤輔助查詢</button>
               </div></div>
               <p id="summary"></p><div id="warnings"></div>
               <div id="daily"><div class="row"><h3>勤務與差勤</h3><button id="transfer" class="plain">核對遞補</button></div>

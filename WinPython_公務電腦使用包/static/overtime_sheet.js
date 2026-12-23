@@ -112,8 +112,58 @@ function suggestedMoves(p,extra,plan,reasons={}){
 function hourlyDay(p,d){
   return /^\s*[補△請]\d+\s*休[1-9]\d*\s*$/.test(p.top[d-1]);
 }
+function departureIssue(p,d){
+  const note=p.notes[d];
+  if(note&&note!=="小時假核准時段待核")return note;
+  const [,kind,h,r]=/^\s*([補△請])(\d+)\s*休(\d+)/.exec(p.top[d-1]);
+  const end=32-r,start=end-h, times=p.hourly_leave?.[d];
+  if(start<=8||start>=end)return "小時假與休息時數待核";
+  const low=p.lower?.[d-1]?.trim();
+  if(low!=null&&!(kind==="補"?/^(補\d*\s*)+$/:/^([△請]\d*\s*)+$/).test(low))return "小時假假別待核";
+  const amounts=(low?.match(/\d+/g)||[]).map(Number);
+  if(amounts.length&&amounts.reduce((a,b)=>a+b)!==+h)return "小時假差勤時數不符";
+  if(times?.length){
+    const spans=dutyIntervals(times);
+    if(!spans||spans[0][0]!==start||spans[spans.length-1][1]!==end||
+        spans.some(([a],i)=>i&&a!==spans[i-1][1])||
+        (amounts.length>1&&amounts.sort().join()!==spans.map(([a,b])=>b-a).sort().join()))
+      return "小時假核准時段不符";
+  }
+  if(p.details){
+    const rows=p.details[d]||[];
+    const has=(k,a,b)=>rows.some(([label,time,n])=>label===k&&+n===b-a&&
+      dutyIntervals([time])?.[0]?.join()===a+","+b);
+    if(rows.length!==2||!has(kind==="補"?"補休":"請休",start,end)||!has("休息",end,32))
+      return "小時假與登打明細待核";
+  }
+  const slots=p.duty_slots?.[d];
+  if(!slots||slots.length!==start-8||slots.some((s,i)=>s!==i+8)||p.plan?.[d])
+    return "小時假與 Excel 服勤時段待核";
+  return "";
+}
 function verifiedDeparture(p,d){
-  return hourlyDay(p,d)&&!!p.hourly_leave?.[d]?.length&&!!p.duty_slots?.[d]?.length&&!p.notes[d];
+  return hourlyDay(p,d)&&!departureIssue(p,d);
+}
+
+function leaveIssue(p,d){
+  if(p.leaveTimes?.[d]?.conflict)return "手動與本人時段不符";
+  if(hourlyDay(p,d))return departureIssue(p,d);
+  const times=p.public_leave?.[d];
+  const amounts=Array.from(p.lower[d-1].matchAll(/公假?(\d+)/g),m=>+m[1]);
+  const total=amounts.reduce((a,b)=>a+b,0);
+  const spans=times?.length?publicIntervals(times):null;
+  if(times?.length&&!spans)return "公假時段不符";
+  if(spans&&amounts.length&&total*60!==Math.round(spans.reduce((n,[a,b])=>n+b-a,0)*60))return "公假時數不符";
+  for(const ref of p.notices?.[d]||[]){
+    if(ref.linkedDay||p.travel?.[d]||!["符合","差勤待核"].includes(ref.state))continue;
+    const work=dutyIntervals(ref.hours)||[];
+    if(amounts.length&&work.reduce((n,[a,b])=>n+b-a,0)>total)return "公假時數不符";
+    if(!spans)continue;
+    for(const [a,b] of work){
+      if(spans.reduce((n,[s,e])=>n+Math.max(0,Math.min(b,e)-Math.max(a,s)),0)!==b-a)return "公假時段不符";
+    }
+  }
+  return "";
 }
 
 function visibleWarning(warning){
@@ -128,7 +178,8 @@ function attendanceText(p,d){
   const raw=p.lower[d-1]||"";
   if(hourlyDay(p,d)||p.hourly_leave?.[d]?.length){
     const times=p.hourly_leave?.[d]||[], labels=(raw||"小時假").trim().split(/\s*\n\s*/);
-    if(labels.length===1)return labels[0]+" ("+(times.join("、")||"時段待核")+")";
+    if(!times.length)return raw||"—";
+    if(labels.length===1)return labels[0]+" ("+times.join("、")+")";
     if(labels.length!==times.length)return raw+"\n時段待核"+(times.length?" ("+times.join("、")+")":"");
     return labels.map((label,i)=>label+" ("+times[i]+")").join("\n");
   }
@@ -138,7 +189,7 @@ function attendanceText(p,d){
   let index=0;
   return raw.replace(/公假?\d*/g,label=>{
     const time=labels.length===1?periods.join("、"):periods.length===labels.length?periods[index++]:"";
-    return label+" ("+(time||"時段待核")+")";
+    return time?label+" ("+time+")":label;
   });
 }
 function stopChecks(p,d,stops,through){
@@ -420,10 +471,28 @@ function dutyIntervals(spans){
   return rows.some(([a],i)=>i&&a<rows[i-1][1])?null:rows;
 }
 
+function publicIntervals(times){
+  if(!times?.length)return null;
+  const spans=[];
+  for(const time of times){
+    const m=/^(翌日\s*)?(\d\d)(?::(\d\d))?[-–](翌日\s*)?(\d\d)(?::(\d\d))?$/.exec(time);
+    if(!m)return null;
+    // A permit can begin before today's 08:00. A split travel segment belongs to tomorrow.
+    const start=+m[2]+(m[1]||(+m[2]<8&&+m[5]<=8&&!m[4])?24:0);
+    const end=+m[5]+(m[4]||+m[5]<8||(+m[5]===8&&!Number(m[6]||0))?24:0);
+    const a=start*60+Number(m[3]||0);
+    const b=end===31&&m[6]==="59"?32*60:end*60+Number(m[6]||0);
+    if(a>=b||b>32*60)return null;
+    spans.push([a/60,b/60]);
+  }
+  spans.sort((a,b)=>a[0]-b[0]);
+  return spans.some(([a],i)=>i&&a<spans[i-1][1])?null:spans;
+}
+
 function trainingPeriods(p,d){
   const refs=p.notices?.[d];
   if(refs?.length!==1||refs[0].state!=="符合")return null;
-  const work=dutyIntervals(refs[0].hours), leave=dutyIntervals(p.public_leave?.[d]);
+  const work=dutyIntervals(refs[0].hours), leave=publicIntervals(p.public_leave?.[d]);
   if(!work||!leave||work.some(([a,b])=>!leave.some(([s,e])=>s<=a&&b<=e)))return null;
   return {work,leave};
 }
@@ -440,6 +509,10 @@ function verifiedPublicWarning(p,warning){
     return spans?.length===1&&spans[0][1]===32&&32-spans[0][0]===Number(hours[1]);
   }
   if(!/^連?公$/.test(p.top[d-1]?.trim()))return false;
+  if(!p.public_leave?.[d]?.length&&["符合","差勤待核"].includes(refs[0].state)){
+    const work=dutyIntervals(refs[0].hours);
+    return !!work&&work.reduce((n,[a,b])=>n+b-a,0)<=Number(hours[1]);
+  }
   const periods=trainingPeriods(p,d);
   return !!periods&&periods.leave.reduce((sum,[a,b])=>sum+b-a,0)===Number(hours[1])&&
     periods.leave.every(([s,e])=>periods.work.some(([a,b])=>s<=a&&b<=e));
@@ -515,10 +588,9 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
     if(p.travel?.[d]==="mismatch")errors.add(d+" 日路程假與登打不符");
-    else if(ref.state==="差勤待核")when(d,"公假差勤待核");
+    else if(ref.state==="差勤時段不符")when(d,"公假時段不符");
     else if(ref.state==="工時不符")when(d,"通報工時不符");
-    else if(!["符合","訓練已登記"].includes(ref.state))when(d,"公假通報待確認");
-    if(ref.state!=="差勤待核"&&/公/.test(p.lower[d-1])&&!p.public_leave?.[d]?.length)when(d,"公假核准時段待確認");
+    else if(!["符合","訓練已登記","差勤待核"].includes(ref.state))when(d,"公假通報待確認");
   }
   for(const [d,msg] of Object.entries(p.office?.errors||{}))errors.add(d+" 日"+msg);
   for(const [d,msg] of Object.entries(p.office?.pending||{}))issues.add(d+" 日"+msg);
@@ -546,7 +618,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       return;
     }
     hours+=Array.from(cell.matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((a,b)=>a+b,0);
-    if(hourlyDay(p,day)&&!verifiedDeparture(p,day))when(day,p.notes[day]||"小時假核准時段待核");
+    const conflict=leaveIssue(p,day);
+    if(conflict)when(day,conflict);
     const moved=moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
     remaining[day]=missing;
@@ -607,6 +680,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   const leaveErrors=new Map(),sourceDays=new Map(),leaveInfo=new Map();
   const warnings=p.warnings.filter(w=>{
+    if(/^公假時段待核(?:：[、\d ]+日)?$|^小時假未見相符核准時段：(?:[、\d ]+日|\d+日（未見當日核准紀錄）)$/.test(w))return false;
     const day=/^(\d+)日差勤待確認：/.exec(w)?.[1];
     if(p.unitMonth&&day&&+day>=1&&+day<=p.lower.length&&!p.lower[day-1].trim()
         &&/^\d+日差勤待確認：原排.+，未見整日差勤紀錄$/.test(w))return false;
@@ -645,7 +719,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       continue;
     }
     if(p.unitMonth&&warning==="未連結差勤帳號，已略過本人補查")continue;
-    if(!visibleWarning(warning))continue;
+    if(warning==="本人補查：入口網密碼到期或須更新")continue;
+    if(!visibleWarning(warning)||warning.startsWith("本人補查未完成，沿用已查證紀錄："))continue;
     if(warning.startsWith("本人補查")&&unresolved.size)continue;
     const dated=warning.match(/^(\d+)日/);
     when(dated?+dated[1]:0,"來源待核");
@@ -653,7 +728,39 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
   return {p,moves,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
-    pending:[...unresolved].some(d=>d<=through),issues:[...errors,...issues],later:[...later]};
+    pending:[...unresolved].some(d=>d<=through),errors:[...errors],issues:[...errors,...issues],later:[...later]};
+}
+
+function matchingPlan(p,plans){
+  const matches=plans?.filter(([no,name])=>name===p.name&&(p.personId||no===Number(p.number)));
+  return matches?.length===1?matches[0][2]:undefined;
+}
+function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false){
+  const {people,rule,queried}=data;
+  const first=String(1911+Number(data.month.slice(0,3)))+"-"+data.month.slice(-2);
+  const stamp=String(queried||"").slice(0,10);
+  const asOf=stamp.slice(0,7);
+  const end=people[0].top.length;
+  const through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
+  const audits=people.map((p,index)=>{
+    const plan=matchingPlan(p,plans);
+    const r=auditRow({...p,publicReasons:publicReasons?.[index]},rule,data.month.slice(-2),through,plan,limits||{},data.redDays,restReasons?.[index]);
+    if(!plan&&r.state==="done"&&p.workdays){
+      r.state="review";
+      r.issues.push(waiting?"班表讀取中":"休息時段待比對");
+    }
+    return {...r,index,quota:rule.monthly,open:through<end};
+  });
+  for(const r of audits){
+    for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
+      const actual=r.p[key+"_hours"], limit=limits?.[key];
+      if(actual!=null&&limit!=null&&actual>limit){
+        r.issues.push(label+"超出上限 "+Number((actual-limit).toFixed(2))+" 小時");
+        if(r.state!=="error")r.state="review";
+      }
+    }
+  }
+  return {through,audits};
 }
 
 function noteRows(r){
@@ -693,4 +800,4 @@ function restGroups(choices, by, person="", day="", source="", changeIds=new Set
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={sameBusyReport,restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={monthlyAudit,sameBusyReport,restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

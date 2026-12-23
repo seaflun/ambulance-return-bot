@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.23.1231">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.23.1231') }}</p>
+          <h3>本人差勤改為輔助查詢，支援手動設定請假時段</h3>
+        </div>
+        <span class="update-card__versions">2026.12.23.1231</span>
+      </header>
+      <ul>
+        <li>全隊及排程查詢不主動登入本人差勤。缺少時段或密碼到期不單獨列為待核，實際時數與時段衝突仍提醒。</li>
+        <li>人員明細可設定或還原請假時段。本人資料優先，手動設定僅供超勤查核。</li>
+        <li>Discord 與網頁共用查核規則，資料無法取得時明示查核失敗。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.22.2348">
       <header class="update-card__header">
         <div>

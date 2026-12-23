@@ -976,7 +976,7 @@ async function submit(action,fields={}){
 }
 for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
   const period=$("year").value+" 年 "+Number($("month").value)+" 月";
-  let target="全隊 · 只補查缺漏資料";
+  let target="全隊 · 會使用本人帳號補查缺漏資料";
   if(id==="query"){
     target="查詢幹部："+$("leader").value+"\n符合同步日期時，會先同步全隊停補休時數。";
   }else if(id==="duty"||id==="verify"){
@@ -1005,31 +1005,10 @@ function matchesStatus(r,key){
   return key==="all" || (key==="issues"?abnormal(r):key==="shortage"?!!r.shortage:key===r.state);
 }
 function overview(){
-  const {people,rule,queried}=data();
-  const first=String(1911+Number($("year").value))+"-"+$("month").value;
-  const stamp=String(queried||"").slice(0,10);
-  const asOf=stamp.slice(0,7);
-  const end=people[0].top.length;
-  through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
+  const {people}=data(),end=people[0].top.length;
   loadRest();
-  audits=people.map((p,index)=>{
-    const plan=personPlan(p);
-    const r=auditRow({...p,publicReasons:current.publicReasons?.[index]},rule,$("month").value,through,plan,current.limits||{},data().redDays,current.restReasons?.[index]);
-    if(!plan&&r.state==="done"&&p.workdays){
-      r.state="review";
-      r.issues.push(restCache&&!restCache.failed&&!restCache.plans?"班表讀取中":"休息時段待比對");
-    }
-    return {...r,index,quota:rule.monthly,open:through<end};
-  });
-  for(const r of audits){
-    for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
-      const actual=r.p[key+"_hours"], limit=current.limits?.[key];
-      if(actual!=null&&limit!=null&&actual>limit){
-        r.issues.push(label+"超出上限 "+Number((actual-limit).toFixed(2))+" 小時");
-        if(r.state!=="error")r.state="review";
-      }
-    }
-  }
+  ({through,audits}=monthlyAudit(data(),restCache?.plans,current.publicReasons,current.restReasons,
+    current.limits,restCache&&!restCache.failed&&!restCache.plans));
   const done=audits.filter(r=>r.state==="done").length, total=people.length;
   $("progressCount").textContent=done+" / "+total+" 人";
   $("progressBar").max=total;
@@ -1062,23 +1041,40 @@ function overview(){
 function mark(id,key,value){
   for(const btn of $(id).querySelectorAll("button"))btn.setAttribute("aria-pressed",String(btn.dataset[key]===value));
 }
-function editAnnotation(cell,p,item,stop=false){
+function leaveTimeText(p,d){
+  const manual=p.leaveTimes?.[d];
+  const prefix=manual?.text&&!manual.official.length?"手動 ":"";
+  return prefix+(p.public_leave?.[d]?.join("、")||"未提供時段");
+}
+function editAnnotation(cell,p,item,stop=false,leave=false){
+  if(leave){
+    if(item.text)cell.append(el("small",item.official.length?"　手動 "+item.text+"（採本人資料）":"　手動設定"));
+    if(item.official.length&&!item.text){cell.append(el("small","　本人差勤"));return;}
+  }
+  const office=!stop&&!leave;
   if(!item?.ref)return;
   if(stop&&item.use)cell.append(el("small","　手動："+item.use+(item.conflict?"（與來源衝突，請核對）":"")));
   if(document.body.dataset.otRole==="viewer")return;
-  const button=el("button",stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
+  const button=el("button",leave?(item.text?"管理請假時段":"設定請假時段"):stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
   button.type="button";
   button.disabled=["queued","running"].includes(current.state);
   cell.append(" ",button);
   button.onclick=()=>{
     const dialog=$("annotation"),key=month(),input=stop?$("stopUse"):$("officeText");
-    const payload={action:stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp,
+    const payload={action:leave?"leaveTimes":stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp,
       ref:item.ref,revision:item.revision};
     $("annotationTitle").textContent=p.name+" · "+(stop?key+" 月 "+item.day+" 日停休 "+item.hours+" 小時":item.span+" 連休備註");
     $("annotationHint").textContent=stop?"只設定本日全部停休用途，不修改差勤。統計或本人單有差異時保留待核。":"僅修改本月備註，原文為「"+item.default+"」";
-    $("officeDates").hidden=stop;
+    if(leave){
+      $("annotationTitle").textContent=p.name+" · "+key+" 月 "+item.day+" 日請假時段";
+      $("annotationHint").textContent=item.official.length?"已有本人時段，僅可還原手動設定。":
+        "輸入整點，例如 08-12、13-17 或 22-02。以 08 時至翌日 08 時為一天。"+
+        (item.hours!=null?"合計應為 "+item.hours+" 小時。":"")+"僅供超勤比對，不回寫差勤。";
+    }
+    $("officeText").setAttribute("aria-label",leave?"請假時段":"連休備註文字");
+    $("officeDates").hidden=!office;
     const start=$("officeStart"),end=$("officeEnd");
-    if(!stop){
+    if(office){
       start.value=item.start;
       end.value=item.end;
       $("annotationHint").textContent="只修改本月備註，不變更訓練登記或差勤。原起訖為 "+item.original.join(" 至 ")+"。";
@@ -1089,15 +1085,15 @@ function editAnnotation(cell,p,item,stop=false){
     $("annotationCancel").onclick=()=>dialog.close();
     const reset=$("annotationReset"),save=$("annotationSave");
     const enable=busy=>{
-      start.disabled=end.disabled=busy||stop;
-      reset.disabled=busy||!(stop?item.use:item.custom);
-      input.disabled=save.disabled=busy||(stop&&!item.fallback);
+      start.disabled=end.disabled=busy||!office;
+      reset.disabled=busy||!(leave?item.text:stop?item.use:item.custom);
+      input.disabled=save.disabled=busy||(stop&&!item.fallback)||(leave&&!!item.official.length);
     };
     enable(false);
     const submit=async text=>{
       enable(true);
       try{
-        const dates=!stop&&text?{start:start.value,end:end.value}:{};
+        const dates=office&&text?{start:start.value,end:end.value}:{};
         await api("month",{...payload,...dates,text});
         dialog.close();
         if(month()===key)await reload();
@@ -1106,11 +1102,19 @@ function editAnnotation(cell,p,item,stop=false){
     };
     reset.onclick=()=>submit("");
     save.onclick=()=>{
-      if(!stop&&(!start.value||!end.value||start.value>end.value)){
+      if(office&&(!start.value||!end.value||start.value>end.value)){
         $("annotationError").textContent="請填妥起訖日，結束日不得早於開始日。";
         return;
       }
-      if(!input.value.trim()){$("annotationError").textContent="請填寫備註文字。";return;}
+      if(!input.value.trim()){$("annotationError").textContent=leave?"請填寫時段或選擇還原。":"請填寫備註文字。";return;}
+      if(leave){
+        const times=input.value.trim().replace(/[~～]/g,"-").split(/[、,，]/).map(t=>t.replace(/\s/g,""));
+        const spans=dutyIntervals(times);
+        if(!spans||item.hours!=null&&spans.reduce((sum,[a,b])=>sum+b-a,0)!==item.hours){
+          $("annotationError").textContent="請檢查時段格式、重疊及合計時數。";return;
+        }
+        return submit(times.join("、"));
+      }
       submit(input.value.trim());
     };
     dialog.showModal();input.focus();
@@ -1181,7 +1185,7 @@ function noticeLink(ref){
 }
 function noticeStatus(ref){
   if(ref.training)return ref.title+" · "+(ref.training.hours==null?"工時未固定":"每日核准 "+ref.training.hours+" 小時");
-  if(ref.state==="差勤待核")return (ref.linkedDay?"通報與路程登打相符":"通報與勤務相符")+" · 差勤待核";
+  if(ref.state==="差勤待核")return (ref.linkedDay?"通報與路程登打相符":"通報與勤務相符")+" · 依勤務核對";
   if(ref.linkedDay)return ref.travel?"路程假符合":"路程登打待確認";
   if(ref.travel)return ref.travel==="auto"?"路程假符合":"已確認路程假";
   if(ref.state==="路程待確認")return "路程待確認";
@@ -1387,7 +1391,7 @@ function showNotices(focusToken){
   const panel=$("noticeContent");
   panel.replaceChildren();
   const all=audits.flatMap(r=>r.evidence.map(e=>({...e,p:r.p})));
-  const pending=({ref})=>!ref.training&&(!ref.source||ref.state!=="符合");
+  const pending=({ref})=>!ref.training&&(!ref.source||!["符合","差勤待核"].includes(ref.state));
   const grouped=new Map();
   for(const entry of all){
     const {ref}=entry;
@@ -1398,8 +1402,8 @@ function showNotices(focusToken){
   $("noticeTitle").textContent=month()+" 公假與訓練管理";
   const dutyOnly=rows=>rows.filter(e=>e.ref.state==="差勤待核").length;
   const awaiting=dutyOnly(all);
-  $("noticeCount").textContent=all.length+" 筆公假紀錄 · 通報待確認 "+(all.filter(pending).length-awaiting)+
-    " 筆（含缺來源 "+(grouped.get("missing")?.length||0)+" 筆） · 差勤待核 "+awaiting+" 筆";
+  $("noticeCount").textContent=all.length+" 筆公假紀錄 · 通報待確認 "+(all.filter(pending).length)+
+    " 筆（含缺來源 "+(grouped.get("missing")?.length||0)+" 筆） · 依勤務核對 "+awaiting+" 筆";
   $("printNotices").disabled=!all.length;
   if(!all.length)panel.append(el("p","所選月份未見公假。"));
   const priority=rows=>!rows[0].ref.source?0:rows.some(pending)?1:2;
@@ -1407,7 +1411,7 @@ function showNotices(focusToken){
     const ref=(rows.find(e=>!e.ref.linkedDay)||rows[0]).ref, block=el("details"),summary=el("summary");
     const names=[...new Set(rows.map(({p})=>p.number+" 番 "+p.name))];
     const count=rows.filter(pending).length;
-    const badge=el("span",count?(count===dutyOnly(rows)?"差勤待核 ":"待確認 ")+count+" 筆":ref.training?"訓練已登記":"已核對");
+    const badge=el("span",count?"待確認 "+count+" 筆":ref.training?"訓練已登記":"已核對");
     badge.className="badge "+(count?"review":"done");
     const title=el("div");
     title.append(el("strong",ref.source||ref.training?ref.title:"缺少通報來源"),el("small",names.join("、")));
@@ -1416,7 +1420,7 @@ function showNotices(focusToken){
     const table=el("table"),head=table.createTHead().insertRow(),body=table.createTBody();
     for(const label of ["日期","人員","事由","差勤","工時","檢核結果"])head.append(el("th",label));
     for(const {p,d,reason,ref:item} of rows.sort((a,b)=>a.d-b.d)){
-      const period=p.public_leave?.[d]?.join("、")||"待核";
+      const period=leaveTimeText(p,d);
       const hours=item.training?(item.training.hours??"未載明"):item.travel||item.linkedDay?"—":item.hours?.join("、")||"待確認";
       const tr=body.insertRow();
       for(const value of [d+" 日",p.number+" 番 "+p.name,item.linkedDay?"路程假":reason,period,hours,noticeStatus(item)])
@@ -1645,7 +1649,7 @@ function manualPeople(selected=[]){
     box.checked=selected.some(([id,name,n])=>id===box.value&&name===p.name&&d===n);
     if(box.checked&&d!==day)$("moreDays").open=true;
     const prior=p.notices?.[d]?.some(r=>r.manual);
-    const who=el("span",p.number+" 番 "+p.name),time=el("span",p.public_leave?.[d]?.join("\n")||"差勤待核");
+    const who=el("span",p.number+" 番 "+p.name),time=el("span",leaveTimeText(p,d));
     if(prior)who.append(el("small","已有補充"));
     label.append(box,el("span",d+" 日"),who,time);
     $(d===day?"manualPeople":"otherPeople").append(label);
@@ -2023,8 +2027,7 @@ $("repay").onclose=()=>{
   $("repaySave").onclick=null;
 };
 function personPlan(p){
-  const matches=restCache?.plans?.filter(([no,name])=>name===p.name&&(p.personId||no===Number(p.number)));
-  return matches?.length===1?matches[0][2]:undefined;
+  return matchingPlan(p,restCache?.plans);
 }
 function loadRest(){
   const name=$("bookPick").value;
@@ -2119,7 +2122,8 @@ function render(){
       if(!adjustment.verified)msg.push("異動表應登 "+(adjustment.target.length?restText(adjustment.target):"休0"));
     }
     const away=verifiedDeparture(p,d);
-    if(hourlyDay(p,d)&&!away&&!p.notes[d])msg.push("小時假核准時段待核");
+    const leaveProblem=leaveIssue(p,d);
+    if(leaveProblem)msg.push(leaveProblem);
     for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!audit.moves.some(([src])=>src===day))
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，"+to+" 日補回待核":"，待補回"));
     const linked=audit.moves.filter(([from])=>from===d);
@@ -2132,7 +2136,7 @@ function render(){
       else if(!remaining)msg.push("已補足");
     }
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(!travelPassed(p,d)&&plan?.[d]!=="公假"&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
+    else if(!travelPassed(p,d)&&plan?.[d]!=="公假"&&!hourlyDay(p,d)&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of audit.moves){
       if(a===d&&!delayed)msg.push((b>through?"預計補於 ":"補於 ")+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
@@ -2155,6 +2159,7 @@ function render(){
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    if(p.leaveTimes?.[d])editAnnotation(row.cells[2],p,p.leaveTimes[d],false,true);
     if(p.stopChoices?.[d])editAnnotation(row.cells[5],p,{...p.stopChoices[d],day:d},true);
     if(upper.trim()==="連公"){
       const entered=current.publicReasons?.[selected]?.[d]||"";

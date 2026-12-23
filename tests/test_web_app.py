@@ -3911,6 +3911,26 @@ process.stdout.write(JSON.stringify(states));
                        dict(stats={"1":[[1,None]]}),dict(stats={"1":[[1,0],[1,1]]})]:
             self.assertFalse(confirmed_stop(dict(p,**change),1))
 
+    def test_overtime_manual_times_yield_to_personal_records(self):
+        from unittest.mock import patch
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE monthly_annotations(month,ref,text,revision)")
+        member=dict(name="甲",top=["補8休12","公6"],lower=["補8","公9"],details={})
+        with patch.object(web,"unit_month_members",return_value={"member":member}):
+            first,second=web.leave_settings(db,"115-12",{})
+            with self.assertRaises(ValueError):
+                web.normalize_leave_times("08-16",second["hours"])
+            db.execute("INSERT INTO monthly_annotations VALUES(?,?,?,?)",("115-12",first["ref"],"12-20",1))
+            member["hourly_leave"]={"1":["11-19"]}
+            result=web.leave_settings(db,"115-12",{})[0]
+            self.assertTrue(result["conflict"])
+            self.assertEqual(member["hourly_leave"]["1"],["11-19"])
+            member["top"][0]="補8休10"
+            self.assertFalse(web.leave_settings(db,"115-12",{})[0]["text"])
+
     def test_overtime_training_management(self):
         import sqlite3, json
         from contextlib import closing
@@ -3945,6 +3965,16 @@ process.stdout.write(JSON.stringify(states));
         result=post("read").json["result"]
         rec,=result["trainings"]
         a,b=result["people"]
+        key=dict(job="job",stamp=7,ref=a["leaveTimes"]["1"]["ref"],revision=0)
+        for invalid in ("07-10","08-12、11-14","08:30-12","08-08、08-09","abc"):
+            self.assertEqual(post("leaveTimes",text=invalid,**key).status_code,400)
+        self.assertEqual(post("leaveTimes",text="22-02、08-12",**key).status_code,200)
+        self.assertEqual(post("leaveTimes",text="",**key).status_code,409)
+        view=post("read").json["result"]["people"]
+        self.assertEqual(view[0]["public_leave"]["1"],["08-12","22-02"])
+        self.assertFalse(view[1]["leaveTimes"]["1"]["text"])
+        self.assertEqual(post("leaveTimes",text="",**dict(key,revision=1)).status_code,200)
+        self.assertNotIn("1",post("read").json["result"]["people"][0].get("public_leave",{}))
         self.assertTrue(a["training"]["19"]["rest"])
         self.assertNotIn("training",b)
         self.assertNotIn("21",a["office"]["pending"])
@@ -4367,7 +4397,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertTrue(post(deputy,"login",username="view01",password=create["password"]).json["temporary"])
         self.assertEqual(post(deputy,"changePassword",current=create["password"],password="viewer-test-new").status_code,200)
         self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
-        for action in ("query","cancel","unitMonth","officeNote","stopUse","trainingSave","verify","schedule","rules","restartWorker"):
+        for action in ("query","cancel","unitMonth","officeNote","stopUse","leaveTimes","trainingSave","verify","schedule","rules","restartWorker"):
             self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
         self.assertEqual(post(deputy,"preview","team").status_code,403)
         self.assertEqual(post(deputy,"confirm","team").status_code,403)

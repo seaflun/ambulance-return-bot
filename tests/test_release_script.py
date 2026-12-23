@@ -112,6 +112,28 @@ class ReleaseScriptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_release_assets(root, files[version])
 
+    def test_private_review_bundle_matches_sender(self):
+        import hashlib, subprocess, sys, tempfile
+        from pathlib import Path
+        from scripts import deploy_overtime_website as deploy
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name in deploy.RULE_FILES:
+                path=root/name
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_bytes(name.encode())
+            key,payload=deploy.review_bundle(root,root)
+            self.assertEqual(key,hashlib.sha256(b"".join(hashlib.sha256(f.encode()).digest()
+                                                         for f in deploy.RULE_FILES)).hexdigest())
+            for _ in range(2):
+                subprocess.run([sys.executable,"-I","-B","-c",deploy.INSTALL_REVIEW],input=payload,
+                               cwd=tmp,check=True)
+            for name in deploy.RULE_FILES:
+                self.assertEqual((root/key/name).read_bytes(),name.encode())
+            (root/deploy.RULE_FILES[0]).write_bytes(b"drift")
+            with self.assertRaises(ValueError):
+                deploy.review_bundle(root,root/key)
+
     def test_deploy_idle_requires_fresh_time_and_empty_queues(self):
         import sqlite3
         import time

@@ -230,7 +230,7 @@ test("公假附通報只在備註省略時間，未附通報保留原明細",()=
   assert.match(r.leave[1],/8小時\(08-12、13-17\)/);
   assert.equal(run({...x,publicReasons:{}}).events[0][1],"公假 原主旨");
 });
-test("跨消防日通報與勤務相符仍保留差勤待核，路程不重列公假",()=>{
+test("跨消防日通報與勤務相符缺本人時段不待核，路程不重列公假",()=>{
   const ref={manual:true,source:"a",state:"差勤待核",leave:"07-18",hours:["09-12","13-16"]};
   const x={top:["休2休1","休1公3休1公3休2","○"],lower:["公1","公10",""],travel:{1:"provisional"},
     notices:{1:[{...ref,linkedDay:2,hours:[]}],2:[ref]},
@@ -238,7 +238,7 @@ test("跨消防日通報與勤務相符仍保留差勤待核，路程不重列�
   const r=auditRow({...p,...x},rule,12,3,{1:[8,9]});
   assert.equal(r.leave.length,1);
   assert.deepEqual(r.evidence.map(e=>e.ref.state),["差勤待核","差勤待核"]);
-  assert.ok(r.issues.includes("公假差勤待核"));
+  assert.ok(!r.issues.includes("公假差勤待核"));
   assert.ok(!r.issues.includes("公假通報待確認"));
   assert.ok(!r.differences.length);
 });
@@ -431,7 +431,7 @@ test("連公須有唯一相符通報且核准區間涵蓋工時，缺件、時�
   assert.ok(!ok.issues.includes("2 日差勤待確認"));
   for(const change of [{notices:{}},{notices:{2:[ref,ref]}},{notices:{2:[{...ref,state:"工時不符"}]}},
       {notices:{2:[{...ref,state:"差勤待核"}]}},{notices:{2:[{...ref,source:""}]}},
-      {public_leave:{}},{public_leave:{2:["08-17"]}},{public_leave:{2:["08-12","11-18"]}},
+      {public_leave:{2:["08-17"]}},{public_leave:{2:["08-12","11-18"]}},
       {lower:["","公10",""]},{lower:["","補11",""]},{top:["⊙","休2","⊙"]},
       {warnings:["2日差勤待確認：原排公假，未見整日差勤紀錄"]}]){
     const pending=run({...x,...change});
@@ -502,7 +502,7 @@ test("approved public leave timing is informational, other source warnings remai
   const info="公假核准區間 12/14 08:00～12/18 19:00（依差勤每日時數核對分段）";
   assert.equal(run({warnings:[info]}).state,"done");
   assert.equal(run({warnings:[info],notes:{3:"無 Excel 原排"}},2).state,"future");
-  assert.deepEqual(run({warnings:[info,"公假時段待核"]}).issues,["來源待核"]);
+  assert.deepEqual(run({warnings:[info,"公假時段待核"]}).issues,[]);
 });
 test("travel is exempt only with verified evidence, shortage stays visible",()=>{
   const x={top:["⊙","休14","⊙"],lower:["","公14",""],public_leave:{2:["18-翌日 08"]},
@@ -661,11 +661,57 @@ test("annual rest credits, split payments and sheet precedence",()=>{
   p.moves=[[1,3,2,"救護"]];
   assert.deepEqual(suggestedMoves(p,2,{}),[]);
   const day={top:["補8 休12"],notes:{},duty_slots:{1:[8,9,10,11]}};
-  assert.equal(verifiedDeparture(day,1),false);
+  assert.equal(verifiedDeparture(day,1),true);
   day.hourly_leave={1:["12-20"]};
   assert.equal(verifiedDeparture(day,1),true);
 });
 
+test("hourly leave checks details, Excel and reported periods independently",()=>{
+  const x={top:["⊙","補8休12","⊙"],lower:["","補8",""],plan:{},notes:{2:"小時假核准時段待核"},
+    duty_slots:{2:[8,9,10,11]},details:{2:[["補休","12–20","8",""],["休息","20–08","12",""]]},
+    warnings:["公假時段待核：2 日","小時假未見相符核准時段：2日（未見當日核准紀錄）"]};
+  assert.ok(!run(x).issues.some(s=>/小時假|來源待核/.test(s)));
+  assert.ok(run({...x,hourly_leave:{2:["11-19"]}}).issues.includes("小時假核准時段不符"));
+  assert.ok(run({...x,duty_slots:{}}).issues.includes("小時假與 Excel 服勤時段待核"));
+  assert.ok(run({...x,details:{}}).issues.includes("小時假與登打明細待核"));
+  assert.ok(run({...x,leaveTimes:{2:{conflict:true}}}).issues.includes("手動與本人時段不符"));
+});
+
+test("optional personal times still flag conflicting durations and coverage",()=>{
+  const x={top:["⊙","休1公3休1公3休1","⊙"],lower:["","公9",""],
+    notices:{2:[{state:"符合",source:"通報",hours:["09-12","13-16"]}]}};
+  assert.ok(!run(x).issues.some(s=>s.includes("時段")));
+  assert.ok(run({...x,lower:["","公5",""]}).issues.includes("公假時數不符"));
+  assert.ok(!run({...x,public_leave:{2:["08:30-17:30"]}}).issues.some(s=>s.includes("公假時段不符")));
+  const full={...x,lower:["","公",""],public_leave:{2:["08-翌日 07:59"]}};
+  assert.ok(!run(full).issues.some(s=>s.includes("公假時段不符")));
+  assert.ok(run({...x,public_leave:{2:["10-19"]}}).issues.some(s=>s.includes("公假時段不符")));
+  assert.ok(run({...x,public_leave:{2:["08-16"]}}).issues.some(s=>s.includes("公假時數不符")));
+  assert.ok(run({...x,notices:{}}).issues.includes("公假通報待確認"));
+});
+test("website and report share cutoff, limits and plan matching",()=>{
+  const {monthlyAudit}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const data={people:[{...p,duty_hours:11}],month:"115-12",queried:"2026-12-02T10:00:00",rule};
+  const {through,audits}=monthlyAudit(data,[[2,"甲",{}]],{},{},{duty:10});
+  assert.equal(through,2);
+  assert.ok(audits[0].issues.includes("服勤超出上限 1 小時"));
+  assert.equal(monthlyAudit({...data,queried:"2026-11-30"},[],{},{},{}).through,0);
+});
+test("retained personal evidence keeps login warning separate from audit",()=>{
+  const warning="本人補查未完成，沿用已查證紀錄：入口網密碼到期或須更新";
+  const a=run({warnings:[warning]});
+  assert.ok(a.warnings.includes(warning));
+  assert.deepEqual(a.issues,run({warnings:[]}).issues);
+  const expired="本人補查：入口網密碼到期或須更新";
+  const only=run({warnings:[expired]});
+  assert.ok(only.warnings.includes(expired));
+  assert.equal(only.state,run({warnings:[]}).state);
+  assert.deepEqual(only.issues,run({warnings:[]}).issues);
+  assert.ok(run({warnings:[expired,"本人補查：入口網帳號鎖定或停用"]}).issues.includes("來源待核"));
+  const missing=run({warnings:[expired],lower:["","公9",""],notices:{2:[{state:"符合"}]}});
+  assert.ok(!missing.issues.includes("公假核准時段待確認"));
+  assert.ok(!missing.issues.includes("來源待核"));
+});
 test("training summary precedes dates without changing audit flags",()=>{
   const label={day:1,span:"04/13-12/18",text:"TP訓練公假達內勤連續休假（跨月）",training:true};
   const r=run({top:["公8"],lower:["公8"],office:{days:[1],errors:{},pending:{},labels:[label]}});
