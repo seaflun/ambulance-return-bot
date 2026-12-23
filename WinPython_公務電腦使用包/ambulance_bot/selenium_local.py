@@ -3188,7 +3188,7 @@ def _load_vehicle_mileage_month(
     def click_query_when_ready(current):
         try:
             button = EC.element_to_be_clickable(
-                (By.CSS_SELECTOR, "#QueryForm button[onclick='Query()']")
+                (By.CSS_SELECTOR, "#QueryForm button.btnSearch, #QueryForm button[onclick='Query()']")
             )(current)
             if not button:
                 return False

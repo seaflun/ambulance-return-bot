@@ -124,7 +124,7 @@ class MileageMonthRestoreTests(unittest.TestCase):
             raise AssertionError("unexpected browser script")
 
         def find_element(self, by, selector):
-            if by != runtime.By.CSS_SELECTOR or selector != "#QueryForm button[onclick='Query()']":
+            if by != runtime.By.CSS_SELECTOR or "#QueryForm button[onclick='Query()']" not in selector.split(", "):
                 raise AssertionError("unexpected query button")
             driver = self
 

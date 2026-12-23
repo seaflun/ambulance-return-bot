@@ -92,6 +92,28 @@ class MileageBackfillTests(unittest.TestCase):
                 self.assertEqual([], runtime._load_vehicle_mileage_month(driver, self.request(), "2026/09"))
                 self.assertEqual(blocked_attempts + 1, len(attempts))
 
+    def test_search_class_without_inline_handler_queries_the_form(self):
+        driver = Mock()
+        driver.find_elements.return_value = []
+        button = Mock()
+        button.is_enabled.return_value = button.is_displayed.return_value = True
+
+        def find(by, selector):
+            self.assertEqual(by, runtime.By.CSS_SELECTOR)
+            options = [part.strip() for part in selector.split(",")]
+            self.assertIn("#QueryForm button.btnSearch", options)
+            self.assertTrue(all(part.startswith("#QueryForm button") for part in options))
+            return button
+
+        driver.find_element.side_effect = find
+        with patch.object(runtime, "_wait_for_ppe_vehicle_mileage_page", return_value=True), \
+             patch.object(runtime, "_select_daily_vehicle_mileage_month"), \
+             patch.object(runtime, "_select_vehicle_record") as select, \
+             patch.object(runtime, "_wait_for_vehicle_mileage_detail", return_value=[]):
+            runtime._load_vehicle_mileage_month(driver, self.request(), "2026/09")
+        button.click.assert_called_once()
+        select.assert_called_once()
+
     def test_month_query_clicks_form_button_not_sidebar_query_link(self):
         class Button:
             def __init__(self, driver):
@@ -120,7 +142,7 @@ class MileageBackfillTests(unittest.TestCase):
                 return [self.find_element(by, selector)]
 
             def find_element(self, by, selector):
-                if by != runtime.By.CSS_SELECTOR or selector != "#QueryForm button[onclick='Query()']":
+                if by != runtime.By.CSS_SELECTOR or "#QueryForm button[onclick='Query()']" not in selector.split(", "):
                     raise AssertionError(f"unscoped query selector: {by} {selector}")
                 return Button(self)
 
