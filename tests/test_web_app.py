@@ -3981,10 +3981,10 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn("22",a["office"]["pending"])
         self.assertNotIn("28",a["training"])
         head,=a["office"]["labels"]
-        self.assertEqual((head["span"],head["text"]),("11/29-12/27","TP訓練公假後接續請假達內勤連續休假（跨月）"))
+        self.assertEqual((head["span"],head["text"]),("11/29-12/27","TP訓練公假後接著請假達內勤連續休假（跨月）"))
         self.assertEqual(a["training"]["18"]["end"],"2026-12-18")
         self.assertEqual((head["start"],head["end"]),("2026-11-29","2026-12-27"))
-        note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假",
+        note=dict(job="job",stamp=7,ref=head["ref"],revision=0,text="自訂連假後接續訓練後接續請假",
                   start="2026-04-08",end="2026-12-28")
         for invalid in (dict(start="2026-02-29"),dict(end="2026-04-01"),dict(start=None)):
             self.assertEqual(post("officeNote",**dict(note,**invalid)).status_code,400)
@@ -3993,7 +3993,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(post("officeNote",**note).status_code,200)
         self.assertEqual(post("officeNote",**note).status_code,409)
         updated,other=post("read").json["result"]["people"]
-        self.assertEqual(updated["office"]["labels"][0]["text"],"自訂連假")
+        self.assertEqual(updated["office"]["labels"][0]["text"],"自訂連假後接著訓練後接著請假")
         self.assertEqual(updated["office"]["labels"][0]["span"],"04/08-12/28")
         self.assertEqual(updated["training"],a["training"])
         self.assertEqual(updated["office"]["days"],a["office"]["days"])

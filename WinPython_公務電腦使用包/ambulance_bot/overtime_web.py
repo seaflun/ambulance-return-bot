@@ -1536,7 +1536,10 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
                 span = f"{left:%m/%d}-{right:%m/%d}"
                 identity = json.dumps([month,key,span,body])
                 ref = hashlib.sha256(identity.encode()).hexdigest() if key else ""
+                # Keep the original wording in the identity so existing date and text overrides still resolve.
                 text,revision = wording.get(ref,("",0))
+                body = body.replace("接續","接著")
+                text = text.replace("接續","接著")
                 original = [left.date().isoformat(),right.date().isoformat()]
                 dates = wording.get("dates:"+ref,("",0))[0]
                 start,end = dates.split("/") if dates else original

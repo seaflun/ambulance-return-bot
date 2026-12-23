@@ -102,6 +102,8 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
 #preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}
 #preview.notesTable{min-width:0}
+#preview.notesTable td{height:42px;padding-block:6px;line-height:1.4}
+#preview.notesTable .noteActions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:4px 12px;margin-top:4px}
 #preview.notesTable th:first-child{width:130px}
 #preview.notesTable th:nth-child(2){width:125px}
 #preview .unitBadge{font-size:11px;margin:0;padding:0 2px}

@@ -1856,15 +1856,24 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([,bodyText,date,label],i)=>{
+      rows.forEach(([,bodyText,date],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         append(row,bodyText);
-        editAnnotation(row.lastElementChild,r.p,label);
         if(!date)row.lastElementChild.colSpan=2;
         body.append(row);
       });
+      const labels=rows.map(row=>row[3]).filter(label=>label?.ref);
+      if(labels.length&&document.body.dataset.otRole!=="viewer"){
+        const actions=el("div");
+        actions.className="noteActions";
+        for(const label of labels){
+          editAnnotation(actions,r.p,label);
+          if(labels.length>1)actions.lastElementChild.prepend(label.span+" ");
+        }
+        body.lastElementChild.lastElementChild.append(actions);
+      }
       continue;
     }
     const row=el("tr");
