@@ -186,7 +186,7 @@ first,base=overtime(end,'115-12',sample(),None)
 assert '首次' in str(first) and '08 王小明' in str(first)
 end+=timedelta(days=1)
 stale,keep=overtime(end,'115-12',None,base)
-assert keep==base and '沿用' in str(stale) and '08 王小明' in str(stale)
+assert keep==base and len(stale)==1 and '失敗' in str(stale) and '王小明' not in str(stale)
 p.update(audit={},gaps={},stats={'18':[[1,1]]},details={'3':[['補休','08-10',2,'private']]})
 p['top'][24]='休2'
 p['top'][17]='停2'
@@ -264,7 +264,7 @@ p['top'][30]='❤'
 rows,b=overtime(end,'115-12',query(),base)
 assert '消 → ❤' in str(rows) and '持續 2 天' in str(rows),rows
 rows,c=overtime(end,'115-12',dict(query(),queried='2027-01-01T02:00:00'),b)
-assert b==c and '沿用' in str(rows)
+assert b==c and len(rows)==1 and '失敗' in str(rows) and '王小明' not in str(rows)
 `);
 });
 
@@ -286,7 +286,40 @@ assert '已解除' in str(lines) and '12/17 輪休誤登休息' in str(lines)
 `);
 });
 
-test('核對失敗沿用舊異常，首次換版不把舊規則誤報列為解除，保留網頁工時上限', () => {
+test('網頁規則需與私人核對副本完整相同，缺少人員不刊登舊名單',()=>{
+  python(`
+import tempfile
+with tempfile.TemporaryDirectory() as folder:
+ root=Path(folder)
+ for name in RULE_FILES:
+  path=root/name
+  path.parent.mkdir(exist_ok=True,parents=True)
+  path.write_bytes(name.encode())
+ private=root/'private'
+ rules=private/rules_key(root)
+ rules.mkdir(parents=True)
+ for name in RULE_FILES:
+  path=rules/name
+  path.parent.mkdir(exist_ok=True,parents=True)
+  path.write_bytes(name.encode())
+ assert review_rules(root,private)==rules
+ (rules/RULE_FILES[0]).write_bytes(b'changed')
+ try: review_rules(root,private)
+ except ValueError: pass
+ else: raise AssertionError("mismatch accepted")
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='22',top=['○']*31,lower=['']*31,audit=review_alerts(['來源待核'],18))
+sample=dict(queried=end.replace(hour=2).isoformat(),people=[p,dict(p,name='陳小明',number='23')])
+_,b=overtime(end,'115-12',sample,None)
+rows,_=overtime(end,'115-12',dict(sample,people=[p]),b)
+assert '陳小明' not in str(rows) and '沿用' not in str(rows)
+alerts=report_alerts(dict(issues=['來源待核','12 日班表來源差異'],errors=['12 日班表來源差異'],later=['休息時數']),18)
+assert '待確認|來源待核' in alerts.values()
+assert '未來預警|休息時數' in alerts.values()
+assert any(v.startswith('確定異常|') for v in alerts.values())
+`);
+});
+test('核對失敗不得刊登舊異常，首次換版不把舊規則誤報列為解除，保留網頁工時上限', () => {
   python(`
 end=datetime(2026,12,18,8,tzinfo=TAIPEI)
 p=dict(name='王小明',number='22',top=['○']*31,lower=['']*31,audit=review_alerts(['超勤超出上限 2 小時'],18))
@@ -294,7 +327,7 @@ sample=dict(queried=end.replace(hour=2).isoformat(),people=[p])
 rows,b=overtime(end,'115-12',sample,{'month':'115-12','people':{'bad':{}}})
 assert '首次' in str(rows) and '超勤超出上限 2 小時' in str(rows)
 rows,keep=overtime(end,'115-12',None,b)
-assert b==keep and '沿用' in str(rows) and '超勤超出上限 2 小時' in str(rows)
+assert b==keep and '王小明' not in str(rows) and '上限' not in str(rows)
 `);
 });
 
