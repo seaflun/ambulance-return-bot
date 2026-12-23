@@ -997,6 +997,10 @@ def query_duty_emergency_cases(
             _release_selenium_session(f"case_lookup {lookup_range}")
 
 
+class VolunteerNotConfirmed(RuntimeError):
+    """The unique first-station record does not yet list this volunteer."""
+
+
 def query_duty_case_for_civilpower(
     request: AmbulanceReturnRequest,
     artifacts_dir: Path,
@@ -1048,7 +1052,7 @@ def query_duty_case_for_civilpower(
         if not str(record.get("record_id") or "").isdigit():
             raise RuntimeError("第一站缺少正式紀錄識別，尚未新增民力資料。")
         if not volunteer_in_status(str(record.get("status") or ""), request.volunteer_assist_member_name):
-            raise RuntimeError("第一站正式工作紀錄尚未確認本次協勤人員，尚未新增民力資料。")
+            raise VolunteerNotConfirmed("第一站正式工作紀錄尚未確認本次協勤人員，尚未新增民力資料。")
         return dict(record, case_id=request.case_id)
     finally:
         _quit_driver(driver)

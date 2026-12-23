@@ -17,6 +17,11 @@ BROWSER_STAGE_CATEGORIES = frozenset({
     "network_connection", "certificate_error", "web_renderer_timeout", "web_page_timeout", "renderer_timeout_unverified",
 })
 
+CIVIL_RETRY = "自動續跑時單獨重跑民力，先回查正式紀錄，僅補齊缺少的步驟。"
+CIVIL_VERIFY = "自動續跑民力回查，未確認前不重送。"
+CIVIL_WAIT_DUTY = "第一站尚未列出本次義消，將定期唯讀回查，確認後自動續跑民力。"
+CIVIL_DEPENDENCY = "民力系統需先完成第一站消防勤務工作紀錄，尚未開始登打。"
+
 CIVILPOWER_STAGE_LABELS = {
     "chrome": "啟動 Chrome",
     "login": "登入內部入口網",
@@ -266,6 +271,9 @@ def site_stage_from_detail(site_key: str, detail: str) -> str:
 def diagnostic_payload(site_key: str, status: str, detail: str, exception: BaseException | None = None) -> dict[str, str]:
     status_text = str(status or "")
     detail_text = str(detail or "")
+    if site_key == "volunteer_assist" and CIVIL_DEPENDENCY in detail_text:
+        return dict(failure_stage="第一站工作紀錄前置檢查", failure_reason="第一站尚未確認完成，民力尚未登入。",
+                    next_action="先核對第一站的協勤人員及工作紀錄，再續跑民力。", exception_type="DutyRecordRequired")
     category = _diagnostic_category(site_key, status_text, detail_text, exception)
     if not category:
         return {field: "" for field in DIAGNOSTIC_FIELDS}
@@ -290,6 +298,8 @@ def merge_diagnostic_fields(site: dict[str, Any]) -> dict[str, str]:
     status = str(site.get("status") or "")
     detail = str(site.get("detail") or "")
     computed = diagnostic_payload(site_key, status, detail)
+    if computed["exception_type"] == "DutyRecordRequired" and site.get("next_action") != CIVIL_WAIT_DUTY:
+        return computed
     prefer_computed = computed["exception_type"] in {
         "duty_prequery",
         "duty_existing_verify",
@@ -322,6 +332,10 @@ def merge_diagnostic_fields(site: dict[str, Any]) -> dict[str, str]:
     }
 
     def value_for(field: str) -> str:
+        if site_key == "volunteer_assist" and field == "next_action" and site.get(field) in (
+            CIVIL_RETRY, CIVIL_VERIFY, CIVIL_WAIT_DUTY,
+        ):
+            return str(site[field])
         if field == "failure_stage" and site.get(field) == "階段未判定":
             return str(computed[field])
         if (field == "failure_stage" and computed["exception_type"] in BROWSER_STAGE_CATEGORIES

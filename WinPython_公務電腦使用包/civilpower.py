@@ -43,10 +43,13 @@ from ambulance_bot.civilpower_records import (
     volunteer_in_status as _volunteer_in_status,
 )
 from ambulance_bot.duty_credentials import LOGIN_POLICY_CIVILPOWER, load_duty_credential, task_login_credential_attempts
-from ambulance_bot.failure_evidence import augment_failure_detail, capture_failure_artifacts, compact_failure_text
+from ambulance_bot.failure_evidence import (
+    augment_failure_detail, browser_network_error_code, capture_failure_artifacts,
+    compact_failure_text, is_browser_session_recovery_error,
+)
 from ambulance_bot.models import AmbulanceReturnRequest, clean_case_address, normalize_hhmm
 from ambulance_bot.profile_paths import runtime_profile_dir
-from ambulance_bot.site_diagnostics import CIVILPOWER_STAGE_LABELS, track_site_execution
+from ambulance_bot.site_diagnostics import CIVILPOWER_STAGE_LABELS, CIVIL_RETRY, CIVIL_VERIFY, track_site_execution
 from ambulance_bot.task_cancellation import TaskCancellationError
 from ambulance_bot.window_layout import apply_tile, worker_browser_in_background
 
@@ -105,6 +108,10 @@ class _CivilpowerRecordsChanged(RuntimeError):
 
 class _CivilpowerSaveReplyTimeout(RuntimeError):
     pass
+
+
+class _CivilpowerReadbackMissing(RuntimeError):
+    """No matching record yet after a save. Never submit the same step again."""
 
 
 class _CivilpowerIOVerificationPending(RuntimeError):
@@ -413,9 +420,11 @@ def run_civilpower_task(
     cancel_check: Callable[[], None] | None = None,
     progress: Callable[[str], None] | None = None,
     driver=None,
+    verification_retry: bool = False,
 ) -> SiteAutomationResult:
     started_at = time.monotonic()
     active_driver = driver
+    checkpoint = {}
     current_stage = CIVILPOWER_STAGE_LABELS["login"]
 
     def report_stage(stage: str) -> None:
@@ -426,7 +435,14 @@ def run_civilpower_task(
     mark_driver_operation_active(active_driver)
     try:
         original_plan = build_civilpower_task_plan(request)
+        if verification_retry:
+            report_stage("民力續跑檢查")
         checkpoint = _load_task_checkpoint(artifacts_dir, original_plan)
+        if verification_retry and not any(
+            checkpoint.get(f"{key}_save_state") == "pending_verification" for key in ("out", "in", "work_log")
+        ):
+            raise CivilpowerRecordConflict("找不到同一筆送出待確認紀錄，已停止續跑，未重新送出。")
+        current_stage = CIVILPOWER_STAGE_LABELS["login"]
         plan = original_plan
         login_account = ""
 
@@ -499,13 +515,18 @@ def run_civilpower_task(
                     flush=True,
                 )
                 detail = f"{compact_failure_text(detail)} [failure_capture_error:{capture_exc.__class__.__name__}]"
+        diagnostics = _civilpower_failure_diagnostics(current_stage, exc, evidence)
+        if diagnostics["next_action"] == CIVIL_RETRY and any(
+            checkpoint.get(f"{key}_save_state") == "pending_verification" for key in ("out", "in", "work_log")
+        ):
+            diagnostics["next_action"] = CIVIL_VERIFY
         return SiteAutomationResult(
             "volunteer_assist",
             "民力系統",
             "volunteer_assist_waiting_confirmation" if isinstance(exc, _CivilpowerIOVerificationPending)
             else "volunteer_assist_failed",
             detail,
-            **_civilpower_failure_diagnostics(current_stage, exc, evidence),
+            **diagnostics,
         )
     finally:
         mark_driver_operation_active(active_driver, False)
@@ -534,6 +555,17 @@ def _civilpower_failure_diagnostics(
     else:
         reason = compact_failure_text(exc, maximum=180) or f"民力系統在{stage}發生未預期錯誤。"
         next_action = "保留目前畫面與截圖，確認資料無誤後單獨重跑民力系統。"
+    network = browser_network_error_code(exc)
+    if isinstance(exc, (_CivilpowerIOVerificationPending, _CivilpowerSaveReplyTimeout, _CivilpowerReadbackMissing)):
+        next_action = CIVIL_VERIFY
+    elif isinstance(exc, (CivilpowerRecordConflict, _CivilpowerSaveRejected)):
+        next_action = "正式紀錄有衝突或網站拒絕儲存，停止自動送出，請確認案件與出入配對。"
+    elif stage != CIVILPOWER_STAGE_LABELS["login"] and not network.startswith("ERR_CERT_") and (
+        network or is_browser_session_recovery_error(exc)
+        or isinstance(exc, (TimeoutException, ElementClickInterceptedException,
+                            StaleElementReferenceException, NoSuchElementException))
+    ):
+        next_action = CIVIL_RETRY
     return {
         "failure_stage": stage,
         "failure_reason": reason,
@@ -550,6 +582,7 @@ def _controlled_timeout_context(exc: TimeoutException) -> str:
         "工作紀錄簿頁面未完整載入",
         "選取按鈕未就緒",
         "選取視窗未出現",
+        "案件代入未確認新的案件選取視窗",
     )
     if any(marker in message for marker in controlled_markers):
         return message
@@ -797,9 +830,14 @@ def _reconcile_civilpower_task(
         _report_progress(progress, CIVILPOWER_STAGE_LABELS["requery_after_reply"])
 
     def require_new_action(rank: int):
-        # A rejection allows read-only recovery and later steps, never the same save again.
         if rejections and rank <= max(rejections):
             raise rejections[max(rejections)]
+        for index, marker in enumerate(("out", "in", "work_log")):
+            if index >= rank and checkpoint.get(f"{marker}_save_state") == "pending_verification":
+                stage = "work_log_verify" if marker == "work_log" else "io_verify"
+                _report_progress(progress, CIVILPOWER_STAGE_LABELS[stage])
+                label = ("出勤登記", "返隊登記", "工作紀錄")[index]
+                raise _CivilpowerIOVerificationPending(f"{label}先前已嘗試儲存，尚未回查到對應正式紀錄，不重送。")
 
     for _attempt in range(5):
         _raise_if_cancelled(cancel_check)
@@ -847,11 +885,10 @@ def _reconcile_civilpower_task(
                 checkpoint[f"{marker}_submit_account"] = login_account
                 if status == OUT_STATUS:
                     checkpoint["civilpower_login_account"] = login_account
-            save_checkpoint()
 
         try:
             created = _ensure_io_record(driver, plan, status, checkpoint, cancel_check=cancel_check,
-                                        progress=progress, before_save=before_save,
+                                        progress=progress, before_save=before_save, save_checkpoint=save_checkpoint,
                                         case_window=window, lookback_days=lookback)
         except _CivilpowerRecordsChanged:
             continue
@@ -902,6 +939,7 @@ def _ensure_io_record(
     require_lookup_confirmation: bool = False,
     progress: Callable[[str], None] | None = None,
     before_save: Callable[[], None] | None = None,
+    save_checkpoint: Callable[[], None] | None = None,
     case_window: CivilpowerCaseWindow | None = None,
     lookback_days: int = 1,
 ) -> bool:
@@ -940,12 +978,14 @@ def _ensure_io_record(
     _raise_if_cancelled(cancel_check)
     _require_civilpower_save_enabled("救護出勤出入登記" if status == OUT_STATUS else "救護返隊出入登記")
     _report_progress(progress, CIVILPOWER_STAGE_LABELS["io_save"])
-    checkpoint[f"{marker}_save_state"] = "pending_verification"
     if before_save is not None:
         before_save()
         _wait_for_io_record_form_values(driver, wait, plan, status)
         _require_civilpower_save_enabled("出／入登記")
         _raise_if_cancelled(cancel_check)
+    checkpoint[f"{marker}_save_state"] = "pending_verification"
+    if save_checkpoint is not None:
+        save_checkpoint()
     _click(wait, "#btn_IOWorkLogAdd")
     reply_timed_out = False
     try:
@@ -968,7 +1008,7 @@ def _ensure_io_record(
     if not verified and reply_timed_out:
         raise _CivilpowerIOVerificationPending("出入登記儲存畫面逾時，回查未確認同一筆紀錄，待確認。")
     if not verified:
-        raise RuntimeError(f"出入登記簿儲存後回查不到{status}／{plan.out_reason if status == OUT_STATUS else plan.in_reason}紀錄。")
+        raise _CivilpowerReadbackMissing(f"出入登記簿儲存後回查不到{status}／{plan.out_reason if status == OUT_STATUS else plan.in_reason}紀錄。")
     checkpoint[f"{marker}_verified"] = True
     checkpoint[f"{marker}_save_state"] = "verified"
     return True
@@ -1612,7 +1652,7 @@ def _submit_verified_work_log(
     _report_progress(progress, CIVILPOWER_STAGE_LABELS["work_log_verify"])
     current = _matching_case_work_record(_query_civilpower_records(driver, plan, window, kind="work"), request, plan, window)
     if current is None:
-        raise CivilpowerRecordConflict("儲存後回查不到本案正式工作紀錄，尚未宣告完成；請保留現況核對。")
+        raise _CivilpowerReadbackMissing("儲存後回查不到本案正式工作紀錄，待確認，不重送。")
     _assert_work_record_pair(current, decision)
     latest = _query_civilpower_records(driver, plan, window, kind="io", lookback_days=lookback)
     latest_decision = plan_civilpower_io(latest, window, name=plan.member_name, home_unit=plan.home_unit,

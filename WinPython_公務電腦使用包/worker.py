@@ -55,14 +55,16 @@ from ambulance_bot.manual_refresh import (
 )
 from ambulance_bot.models import AmbulanceReturnRequest
 from ambulance_bot.selenium_local import (
+    VolunteerNotConfirmed,
     query_daily_vehicle_mileages,
+    query_duty_case_for_civilpower,
     query_duty_emergency_cases,
     run_disinfection_task,
     run_fuel_record_task,
     run_local_selenium_task,
     run_vehicle_mileage_task,
 )
-from ambulance_bot.site_diagnostics import DIAGNOSTIC_FIELDS, diagnostic_payload, make_site_result, site_stage_from_detail
+from ambulance_bot.site_diagnostics import CIVIL_DEPENDENCY, CIVIL_WAIT_DUTY, DIAGNOSTIC_FIELDS, diagnostic_payload, make_site_result, site_stage_from_detail
 from ambulance_bot.site_parallelism import parallel_site_groups
 from ambulance_bot.status_outbox import WorkerStatusOutbox
 from ambulance_bot.task_cancellation import (
@@ -2078,6 +2080,22 @@ def _report_worker_site_progress(
         )
 
 
+def _only_added_volunteer(context, task):
+    if not isinstance(context, dict):
+        return False
+    before, after = context.get("previous_task"), context.get("current_task")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    if before.get("volunteer_assist") is not False or after.get("volunteer_assist") is not True:
+        return False
+    if not after.get("volunteer_assist_member_name") or not after.get("case_id"):
+        return False
+    allowed = {"task_id", "created_at", "volunteer_assist", "volunteer_assist_member_id",
+               "volunteer_assist_member_name", "volunteer_assist_member_title", "volunteer_assist_member_unit"}
+    return (all(before.get(k) == after.get(k) for k in (before.keys() | after.keys()) - allowed)
+            and all(task.get(k) == after[k] for k in after.keys() - {"task_id", "created_at"}))
+
+
 def run_task(
     server_url: str,
     worker_id: str,
@@ -2108,23 +2126,35 @@ def run_task(
             login_audit,
         )
 
+    read_only = _only_added_volunteer(update_context, task)
     try:
-        result = run_local_selenium_task(
-            request,
-            artifacts_dir,
-            profile_name=profile_name,
-            debugger_port=debugger_port,
-            use_session_lock=use_session_lock,
-            tile_name=tile_name,
-            force_new_driver=force_new_driver,
-            update_context=update_context,
-            cancel_check=cancel_check,
-            progress=report_progress,
-        )
+        if read_only:
+            report_progress("回查第一站協勤人員")
+            query_duty_case_for_civilpower(request, artifacts_dir, cancel_check=cancel_check)
+            result = SiteAutomationResult("duty_work_log", "消防勤務工作紀錄", "duty_work_log_saved",
+                                          "已回查唯一正式工作紀錄及本次協勤人員，未改寫第一站。")
+        else:
+            result = run_local_selenium_task(
+                request,
+                artifacts_dir,
+                profile_name=profile_name,
+                debugger_port=debugger_port,
+                use_session_lock=use_session_lock,
+                tile_name=tile_name,
+                force_new_driver=force_new_driver,
+                update_context=update_context,
+                cancel_check=cancel_check,
+                progress=report_progress,
+            )
     except TaskCancellationError:
         raise
     except Exception as exc:
         result = make_site_result("duty_work_log", "消防勤務工作紀錄", "duty_work_log_failed", f"工作紀錄操作失敗：{exc}", exc)
+        if read_only:
+            result = replace(result, failure_stage="回查第一站協勤人員",
+                             next_action="請核對第一站正式紀錄的協勤人員、案件及車輛，未改寫原紀錄。")
+            if isinstance(exc, VolunteerNotConfirmed):
+                result = replace(result, exception_type="VolunteerNotConfirmed", next_action=CIVIL_WAIT_DUTY)
     result = _result_with_login_audit(result, login_audit)
     post_status(
         server_url,
@@ -2369,6 +2399,7 @@ def _plan_site_groups(
                     tile_name="volunteer_assist",
                     update_overall=False,
                     update_context=site_update_context_from_payload(payload, "volunteer_assist"),
+                    verification_retry=(payload.get("worker_queue") or {}).get("civil_verify") == "1",
                     cancel_check=lambda: _raise_if_task_cancelled(request.task_id, cancellation_event),
                 ),
             )
@@ -2418,6 +2449,17 @@ def _run_all_sites_task_impl(
     site_groups = _plan_site_groups(
         server_url, worker_id, task, artifacts_dir, request, profile_suffix, cancellation_event, only_site_keys,
     )
+    if (only_site_keys == {"volunteer_assist"} and site_groups
+            and _only_added_volunteer(site_update_context_from_payload(payload, "duty_work_log"), task)):
+        def check_duty(latest):
+            context = site_update_context_from_payload(latest, "duty_work_log")
+            current = dict(latest.get("task") or {})
+            if not _only_added_volunteer(context, current):
+                raise RuntimeError("第一站唯讀回查條件已改變，停止續跑。")
+            return run_task(server_url, worker_id, current, artifacts_dir, update_overall=False,
+                            update_context=context, cancel_check=lambda: _raise_if_task_cancelled(
+                                request.task_id, cancellation_event))
+        site_groups[0].insert(0, ("duty_work_log", check_duty))
     last_result, failed_results = _execute_site_groups(server_url, request, site_groups, cancellation_event)
     if failed_results:
         post_status(
@@ -2474,13 +2516,15 @@ def _run_worker_site_group(
             if site_key == "volunteer_assist":
                 duty_status = str((site_statuses.get("duty_work_log") or {}).get("status") or "")
                 if not _site_is_complete(duty_status):
-                    detail = "民力系統需先完成第一站消防勤務工作紀錄，尚未開始登打。"
+                    detail = CIVIL_DEPENDENCY
                     result = make_site_result(
                         "volunteer_assist",
                         SITE_NAMES.get("volunteer_assist", "民力系統"),
                         "volunteer_assist_failed",
                         detail,
                     )
+                    if (site_statuses.get("duty_work_log") or {}).get("exception_type") == "VolunteerNotConfirmed":
+                        result = replace(result, next_action=CIVIL_WAIT_DUTY, failure_reason="第一站正式紀錄尚未列出本次義消。")
                     post_status(
                         server_url,
                         task_id,
@@ -2488,6 +2532,7 @@ def _run_worker_site_group(
                         result.detail,
                         site_key="volunteer_assist",
                         site_name=SITE_NAMES.get("volunteer_assist", "民力系統"),
+                        **_result_diagnostic_kwargs(result),
                     )
                     failed_results.append(result)
                     continue
@@ -2982,6 +3027,7 @@ def run_volunteer_assist_worker_task(
     update_overall: bool = True,
     update_context: dict[str, object] | None = None,
     cancel_check: Callable[[], None] | None = None,
+    verification_retry: bool = False,
 ) -> SiteAutomationResult:
     if update_context is None:
         update_context = site_update_context_from_embedded_task(task, "volunteer_assist")
@@ -3007,6 +3053,7 @@ def run_volunteer_assist_worker_task(
         result = run_civilpower_task(
             request,
             artifacts_dir,
+            verification_retry=verification_retry,
             profile_name=profile_name,
             debugger_port=debugger_port,
             tile_name=tile_name,

@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.23.1317">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.23.1317') }}</p>
+          <h3>民力系統顯示失敗位置並自動續跑</h3>
+        </div>
+        <span class="update-card__versions">2026.12.23.1317</span>
+      </header>
+      <ul>
+        <li>補勾義消時先唯讀核對第一站正式紀錄。尚未列出協勤人員會定期回查，不改寫原紀錄。</li>
+        <li>公務電腦遇到暫時逾時或按鈕遮擋，會單獨排程民力續跑。任務頁顯示失敗位置、原因及下次執行時間。</li>
+        <li>儲存結果不明時先回查，未確認前不重送。帳密遭拒或紀錄衝突時停止自動續跑。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.23.1231">
       <header class="update-card__header">
         <div>
