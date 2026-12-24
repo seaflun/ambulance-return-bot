@@ -241,8 +241,9 @@ function monthlyEvents(p,month,plan,reasons,through){
     const entered=(upper.trim()==="連公"&&p.publicReasons?.[d])||
       (p.training?.[d]?.public&&p.training[d].title);
     const sources=(p.notices?.[d]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
-    const leaveNote=why=>sources.length?"公假 "+(entered||clean(why)||
-      [...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補"):undefined;
+    const publicReason=why=>entered||clean(why)||
+      [...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補";
+    const leaveNote=why=>sources.length?"公假 "+publicReason(why):undefined;
     const extra=details.filter(e=>e[0]==="休息").map(e=>clean(e[3]).match(/達超勤(?:時數)?上限[，, ]*多排(\d+)小時/)).find(Boolean);
     if(extra&&+extra[1]>0&&+extra[1]<=24)record(d,"休息時間因達超勤時數上限，多排"+extra[1]+"小時");
     for(const [kind,t,h,why] of details){
@@ -258,6 +259,10 @@ function monthlyEvents(p,month,plan,reasons,through){
       found ||= pub;
       if(upper.includes("●")&&/健康檢查|健檢/.test(why)){
         record(d,"不算服勤時數公假 健康檢查",leave);
+        continue;
+      }
+      if(["連休(公假)","連休（公假）","連休公假"].includes(kind.trim())){
+        record(d,"連休公假 "+publicReason(why),leave);
         continue;
       }
       record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leave,leaveNote(why));

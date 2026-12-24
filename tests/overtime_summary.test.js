@@ -212,6 +212,16 @@ test("進度輪詢只略過內容完全相同的忙碌報表",()=>{
   for(const state of ["done","cancelled","failed"])
     assert.equal(sameBusyReport({...row,state},{...next,state}),false);
 });
+test("連休公假在總表及複製備註只列假別與事由，保留原始時數",()=>{
+  const x={top:["⊙","連公","⊙"],details:{2:[["連休(公假)","08–20","8",""]]},
+    training:{2:{public:true,title:"TP訓"}}};
+  const r=run(x);
+  assert.deepEqual(r.leave,["12/02 連休公假 TP訓"]);
+  assert.equal(notesText([r]),"甲\t12/02\t連休公假 TP訓");
+  assert.equal(run({...x,notices:{2:[{source:"a",title:"通報"}]}}).events[0][1],"連休公假 TP訓");
+  assert.equal(run({...x,publicReasons:{2:"宣導班"}}).events[0][1],"連休公假 宣導班");
+  assert.deepEqual(x.details[2],[["連休(公假)","08–20","8",""]]);
+});
 test("連公事由同步到備註和通報，不改動時數或其他假別",()=>{
   const x={top:["連公","連公","公"],details:{2:[["公假","08-16","8",""]]}};
   const r=run({...x,publicReasons:{1:"救助複訓",2:"安全講習",3:"不套用"}});
