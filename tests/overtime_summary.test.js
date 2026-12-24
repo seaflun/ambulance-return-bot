@@ -212,6 +212,20 @@ test("進度輪詢只略過內容完全相同的忙碌報表",()=>{
   for(const state of ["done","cancelled","failed"])
     assert.equal(sameBusyReport({...row,state},{...next,state}),false);
 });
+test("有通報依據的訓練公假只顯示事由，不改動明細與工時檢核",()=>{
+  const training={public:true,title:"TP訓",reference:"核准通報"};
+  const x={top:["⊙","公4休1公4休2公13","⊙"],lower:["","公21",""],
+    details:{2:[["公假","08–12","4",""],["公假","13–17","4",""],["公假","19–08","13",""]]},
+    training:{2:training},notices:{2:[{state:"查無通報"}]}};
+  const before=JSON.stringify(x),r=run(x);
+  assert.deepEqual(r.leave,["12/02 公假 TP訓"]);
+  assert.equal(notesText([r]),"甲\t12/02\t公假 TP訓");
+  assert.equal(JSON.stringify(x),before);
+  const missing=run({...x,training:{2:{...training,reference:""}}});
+  assert.match(missing.events[0][1],/公假21小時\(08-12、13-17、19-08\)/);
+  assert.deepEqual(r.calc,missing.calc);
+  assert.ok(run({...x,notices:{2:[{state:"工時不符"}]}}).issues.includes("通報工時不符"));
+});
 test("連休公假在總表及複製備註只列假別與事由，保留原始時數",()=>{
   const x={top:["⊙","連公","⊙"],details:{2:[["連休(公假)","08–20","8",""]]},
     training:{2:{public:true,title:"TP訓"}}};

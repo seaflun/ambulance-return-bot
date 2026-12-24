@@ -261,6 +261,11 @@ function monthlyEvents(p,month,plan,reasons,through){
         record(d,"不算服勤時數公假 健康檢查",leave);
         continue;
       }
+      const training=p.training?.[d];
+      if(kind.trim()==="公假"&&training?.public&&training.reference?.trim()){
+        record(d,"公假 "+publicReason(why),leave);
+        continue;
+      }
       if(["連休(公假)","連休（公假）","連休公假"].includes(kind.trim())){
         record(d,"連休公假 "+publicReason(why),leave);
         continue;
