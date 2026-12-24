@@ -92,6 +92,22 @@ class MileageBackfillTests(unittest.TestCase):
                 self.assertEqual([], runtime._load_vehicle_mileage_month(driver, self.request(), "2026/09"))
                 self.assertEqual(blocked_attempts + 1, len(attempts))
 
+    def test_mileage_observer_fails_open_and_is_task_scoped(self):
+        button = Mock()
+        button.parent.execute_script.return_value = "delegated"
+
+        @runtime.observe_mileage_task
+        def observed():
+            runtime.observe_mileage_button(button)
+            return runtime.mileage_observation_note()
+
+        self.assertIn("新版", observed())
+        self.assertEqual(runtime.mileage_observation_note(), "")
+        button.parent.execute_script.side_effect = RuntimeError("SECRET")
+        self.assertNotIn("SECRET", observed())
+        self.assertEqual(runtime.mileage_observation_note(), "")
+        button.click.assert_not_called()
+
     def test_search_class_without_inline_handler_queries_the_form(self):
         driver = Mock()
         driver.find_elements.return_value = []

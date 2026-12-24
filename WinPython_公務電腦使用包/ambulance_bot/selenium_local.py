@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import errno
+from contextvars import ContextVar
+from functools import wraps
 import html
 import os
 import json
@@ -3175,6 +3177,55 @@ def _vehicle_mileage_backfill_plan(request: AmbulanceReturnRequest, rows: list[d
                 previous_peers=previous_peers, following=following, existing=existing)
 
 
+def _ppe_variant(button, handler):
+    """Classify the already selected button. Never return page text or attribute values."""
+    if button is None:
+        return "unconfirmed"
+    try:
+        variant = button.parent.execute_script("""
+            const [button, handler] = arguments;
+            const attr = key => (button.getAttribute(key) || '').trim().replace(/;$/, '');
+            const inline = attr('onclick'), delegated = attr('data-on-click');
+            if (inline === handler && !delegated) return 'inline';
+            if (delegated === handler && !inline) return 'delegated';
+            if (!inline && !delegated && button.classList.contains('btnSearch')) return 'class_only';
+            return 'unknown';
+        """, button, handler + "()")
+        if variant in ("inline", "delegated", "class_only", "unknown"):
+            return variant
+    except Exception:
+        pass  # Observation cannot interrupt the original action.
+    return "unconfirmed"
+
+
+_mileage_observation = ContextVar("mileage_observation", default=None)
+_MILEAGE_LABELS = {"inline": "舊版", "delegated": "新版", "class_only": "樣式",
+                   "unknown": "未知", "unconfirmed": "未確認", "ambiguous": "混合"}
+
+
+def observe_mileage_task(function):
+    @wraps(function)
+    def scoped(*args, **kwargs):
+        token = _mileage_observation.set("")
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _mileage_observation.reset(token)
+    return scoped
+
+
+def observe_mileage_button(button):
+    previous = _mileage_observation.get()
+    if previous is not None:
+        variant = _ppe_variant(button, "Query")
+        _mileage_observation.set(variant if previous in ("", variant) else "ambiguous")
+
+
+def mileage_observation_note():
+    label = _MILEAGE_LABELS.get(_mileage_observation.get())
+    return f"〔里程查詢按鈕：{label}〕" if label else ""
+
+
 def _load_vehicle_mileage_month(
     driver: webdriver.Chrome, request: AmbulanceReturnRequest, month: str,
     artifacts_dir: Path | None = None,
@@ -3194,14 +3245,19 @@ def _load_vehicle_mileage_month(
                 return False
             previous_rows[:] = current.find_elements(By.CSS_SELECTOR, "#grid tbody")
             button.click()
+            observe_mileage_button(button)
             return True
         except (ElementClickInterceptedException, StaleElementReferenceException):
             # PPE can show an enabled button underneath its loading overlay.
             return False
 
-    WebDriverWait(driver, 20).until(
-        click_query_when_ready, "車輛里程查詢按鈕仍被載入畫面遮擋或尚未就緒，請稍後重試。"
-    )
+    try:
+        WebDriverWait(driver, 20).until(
+            click_query_when_ready, "車輛里程查詢按鈕仍被載入畫面遮擋或尚未就緒，請稍後重試。"
+        )
+    except TimeoutException:
+        observe_mileage_button(None)
+        raise
     if previous_rows:
         WebDriverWait(driver, 12).until(EC.staleness_of(previous_rows[0]), "里程查詢後原列表未更新。")
     WebDriverWait(driver, 12).until(

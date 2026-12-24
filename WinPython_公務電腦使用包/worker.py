@@ -55,6 +55,8 @@ from ambulance_bot.manual_refresh import (
 )
 from ambulance_bot.models import AmbulanceReturnRequest
 from ambulance_bot.selenium_local import (
+    mileage_observation_note,
+    observe_mileage_task,
     VolunteerNotConfirmed,
     query_daily_vehicle_mileages,
     query_duty_case_for_civilpower,
@@ -2791,6 +2793,7 @@ def _run_worker_per_vehicle_site(
     return make_site_result(site_key, site_name, status, " | ".join(details))
 
 
+@observe_mileage_task
 def run_vehicle_task(
     server_url: str,
     worker_id: str,
@@ -3572,6 +3575,10 @@ def post_status(
     if overall_status:
         payload["overall_status"] = overall_status
         payload["overall_detail"] = overall_detail or detail
+    if site_key == "vehicle_mileage" and not vehicle_key and status in {
+        "vehicle_mileage_saved", "vehicle_mileage_failed", "vehicle_mileage_prefilled",
+    }:
+        payload["detail"] = detail + mileage_observation_note()
     payload["status_event_id"] = uuid4().hex
     outbox = worker_status_outbox()
     with _STATUS_DELIVERY_LOCK:
