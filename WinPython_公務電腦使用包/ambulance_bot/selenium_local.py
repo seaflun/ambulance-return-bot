@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 from contextvars import ContextVar
 from functools import wraps
 import html
@@ -2003,6 +2004,7 @@ def _query_duty_work_logs_once(
         raise WebDriverException("工作紀錄查詢欄位不完整")
     if cancel_check:
         cancel_check()
+    observe_control(driver, "duty_work_log")
     query_button = driver.find_element(By.ID, "_btnQuery")
     try:
         _click_by_text_or_id(driver, ["_btnQuery"], ["查詢"])
@@ -2678,6 +2680,7 @@ def _load_fuel_detail_records(
 
 
 def _ensure_fuel_query_period(driver: webdriver.Chrome, target_period: str) -> str:
+    observe_control(driver, "fuel_record")
     return ensure_fuel_query_period(
         driver, target_period,
         read_period=_fuel_query_period,
@@ -3198,6 +3201,56 @@ def _ppe_variant(button, handler):
     return "unconfirmed"
 
 
+_site_observation = ContextVar("site_observation", default=None)
+_SITE_CONTROLS = {
+    "duty_work_log": "#_btnQuery",
+    "fuel_record": "#FuelUseYM",
+    "disinfection": "#_btnQuery",
+    "consumables": "#emmTemsisid",
+    "volunteer_assist": "#txt_Date_S",
+}
+_CONTROL_SCRIPT = """
+    const matches = document.querySelectorAll(arguments[0]);
+    if (!matches.length) return 'missing';
+    if (matches.length !== 1) return 'ambiguous';
+    const el = matches[0];
+    return el.tagName === 'INPUT' && el.type === 'hidden' ? 'hidden' : el.tagName.toLowerCase();
+"""
+
+
+def observe_site_task(site):
+    def decorate(function):
+        @wraps(function)
+        def scoped(*args, **kwargs):
+            token = _site_observation.set((site, ""))
+            try:
+                return function(*args, **kwargs)
+            finally:
+                _site_observation.reset(token)
+        return scoped
+    return decorate
+
+
+def observe_control(driver, site):
+    state = _site_observation.get()
+    if not state or state[0] != site:
+        return
+    try:
+        variant = driver.execute_script(_CONTROL_SCRIPT, _SITE_CONTROLS[site])
+        if variant not in ("input", "hidden", "button", "select", "textarea", "missing", "ambiguous"):
+            variant = "unknown"
+        _site_observation.set((site, variant if state[1] in ("", variant) else "ambiguous"))
+    except Exception:
+        _site_observation.set((site, "unknown"))
+
+
+def site_evidence(site):
+    state = _site_observation.get()
+    if not state or state[0] != site or not state[1] or not _MILEAGE_SOURCE_SHA:
+        return {}
+    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {site: state[1]}}
+
+
 _mileage_observation = ContextVar("mileage_observation", default=None)
 _MILEAGE_LABELS = {"inline": "舊版", "delegated": "新版", "class_only": "樣式",
                    "unknown": "未知", "unconfirmed": "未確認", "ambiguous": "混合"}
@@ -3219,6 +3272,19 @@ def observe_mileage_button(button):
     if previous is not None:
         variant = _ppe_variant(button, "Query")
         _mileage_observation.set(variant if previous in ("", variant) else "ambiguous")
+
+
+try:
+    _MILEAGE_SOURCE_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+except OSError:
+    _MILEAGE_SOURCE_SHA = None
+
+
+def mileage_evidence():
+    variant = _mileage_observation.get()
+    if not _MILEAGE_SOURCE_SHA or variant not in _MILEAGE_LABELS:
+        return {}
+    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {"mileage_query": variant}}
 
 
 def mileage_observation_note():
@@ -3520,6 +3586,7 @@ def _prepare_disinfection_record(
     driver.get(_ems_ap_url(EMS_DISINFECTION_AP))
     _switch_to_disinfection_content_if_present(driver, cancel_check=cancel_check)
     _wait_for_disinfection_query_fields(driver)
+    observe_control(driver, "disinfection")
     _save_disinfection_progress_artifacts(driver, output_dir, request.task_id, "disinfection_entry")
     _assert_disinfection_not_login(driver, "entry")
 

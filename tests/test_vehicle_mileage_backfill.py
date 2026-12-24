@@ -92,6 +92,22 @@ class MileageBackfillTests(unittest.TestCase):
                 self.assertEqual([], runtime._load_vehicle_mileage_month(driver, self.request(), "2026/09"))
                 self.assertEqual(blocked_attempts + 1, len(attempts))
 
+    def test_shadow_mileage_is_scoped(self):
+        button = Mock()
+        button.parent.execute_script.return_value = "delegated"
+
+        @runtime.observe_mileage_task
+        def collect():
+            runtime.observe_mileage_button(button)
+            return runtime.mileage_evidence()
+
+        self.assertEqual(runtime.mileage_evidence(), {})
+        data = collect()
+        self.assertEqual(data["ppe_signals"], {"mileage_query": "delegated"})
+        self.assertRegex(data["ppe_source_sha"], r"^[0-9a-f]{64}$")
+        self.assertEqual(runtime.mileage_evidence(), {})
+        button.click.assert_not_called()
+
     def test_mileage_observer_fails_open_and_is_task_scoped(self):
         button = Mock()
         button.parent.execute_script.return_value = "delegated"

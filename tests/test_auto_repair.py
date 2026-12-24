@@ -54,7 +54,7 @@ class AutoRepairApiTests(unittest.TestCase):
         self.client = backend.app.test_client()
 
     def report(self, site, *, event_id=None, lab=True, code="pre_submit_query_not_ready",
-               package_version=VERSION, authorized=True):
+               package_version=VERSION, authorized=True, signals=None, saved=False, evidence=None):
         task = self.store.create(AmbulanceReturnRequest(
             service_type="disaster" if site in ("duty_work_log", "vehicle_mileage") else "ems",
             task_id=uuid4().hex, created_at=datetime.fromisoformat("2026-12-06T10:00:00+08:00"), raw_text="",
@@ -69,11 +69,15 @@ class AutoRepairApiTests(unittest.TestCase):
             "claim_id": claimed["worker_queue"]["claim_id"],
             "status_event_id": event_id or uuid4().hex,
             "site_key": site,
-            "status": f"{site}_failed",
+            "status": f"{site}_saved" if saved else f"{site}_failed",
             "detail": "SYNTHETIC-MUST-NOT-LEAK",
             "package_version": package_version,
             "auto_repair_fixture": code,
         }
+        if signals:
+            body["ppe_signals"] = signals
+        if evidence:
+            body.update(evidence)
         url = f"/worker/tasks/{task_id}/status"
         headers = {"X-Worker-Token": "business-test"} if authorized else {}
         return self.client.post(url, headers=headers, json=body), url, headers, body
@@ -82,6 +86,159 @@ class AutoRepairApiTests(unittest.TestCase):
         return self.client.post("/api/auto-repair/claim",
                                 headers={"X-Repair-Token": "repair-test"},
                                 json={"worker_id": "repair-worker"})
+
+    def test_shadow_manifest_only_observes_after_close(self):
+        root = backend.artifacts_dir
+        pins = root / "auto_repair" / "shadow-pins.json"
+        pins.parent.mkdir(exist_ok=True)
+        digest = "a"*64
+        pins.write_text(json.dumps({"LOGIN": VERSION+":"+digest}), encoding="utf8")
+        os.environ.update(AUTO_REPAIR_MODE="", CREDENTIAL_SYNC_TOKEN="sync-token")
+        data = dict(event_id=uuid4().hex, record_type="login", status="ok",
+                    occurred_at="2026-12-24T08:00:00",
+                    snapshot=dict(app_version=VERSION, ppe_source_sha=digest, ppe_signals={"login": "native"}))
+        result = self.client.post("/api/sinposmart/events", json=data,
+                                  headers={"X-Credential-Sync-Token": "sync-token"})
+        self.assertEqual(result.status_code, 200)
+        self.assertFalse(auto_repair.shadow_summary(root))
+        result.close()
+        self.assertEqual(auto_repair.shadow_summary(root)[0]["samples"], 1)
+        self.assertFalse(auto_repair.enabled())
+
+    def test_shadow_login_requires_verified_dates_and_pinned_source(self):
+        root = backend.artifacts_dir
+        digest = "a"*64
+        os.environ.update(AUTO_REPAIR_MODE="shadow", AUTO_REPAIR_SHADOW_LOGIN=VERSION+":"+digest,
+                          CREDENTIAL_SYNC_TOKEN="sync-token")
+        for i, day in enumerate((1, 1, 1, 1, 2, 3, 4)):
+            data = dict(event_id=uuid4().hex, record_type="login", status="ok", test=i == 0,
+                        occurred_at=f"2026-12-{day:02d}T08:00:00",
+                        snapshot=dict(app_version=VERSION, ppe_source_sha="f"*64 if i == 1 else digest,
+                                      ppe_signals={"login": "native" if day == 4 else "scripted"}))
+            response = self.client.post("/api/sinposmart/events", json=data,
+                                        headers={"X-Credential-Sync-Token": "sync-token"})
+            self.assertEqual(response.status_code, 200)
+            if i == 3:
+                self.assertEqual(auto_repair.shadow_summary(root)[0]["samples"], 1)
+        row, = auto_repair.shadow_summary(root)
+        self.assertEqual((row["events"], row["baseline"], row["changes"]), (5, "scripted", 1))
+        self.assertEqual(self.claim().status_code, 404)
+
+    def test_shadow_extra_sites_are_pinned_and_task_scoped(self):
+        import worker
+        from unittest.mock import Mock
+        from ambulance_bot import selenium_local as local
+        root = backend.artifacts_dir
+        os.environ["AUTO_REPAIR_MODE"] = "shadow"
+        def observe(payload, task):
+            auto_repair.shadow_response(None, root, payload, worker_task=task)
+        for site in ("duty_work_log", "fuel_record", "disinfection", "volunteer_assist", "consumables"):
+            @local.observe_site_task(site)
+            def capture():
+                driver = Mock()
+                driver.execute_script.return_value = "input"
+                local.observe_control(driver, site)
+                self.assertFalse(local.site_evidence("other"))
+                with patch.object(worker, "worker_status_outbox"), (
+                    patch.object(worker, "_enqueue_worker_status_with_retry")
+                ) as enqueue, patch.object(worker, "_flush_status_outbox_locked"):
+                    worker.post_status("offline", "task", site+"_saved", "local", site)
+                return enqueue.call_args.args[1]["body"]
+            payload = capture()
+            self.assertFalse(local.site_evidence(site))
+            self.assertEqual(payload["ppe_signals"], {site: "input"})
+            task = {"task": {"task_id": "first"}}
+            payload.update(site_key=site, status=site+"_saved", package_version=VERSION,
+                           status_event_id=uuid4().hex, claim_id="claim")
+            observe(payload, task)
+            self.assertEqual(len(auto_repair.shadow_summary(root)), 0)
+        os.environ["AUTO_REPAIR_SHADOW_CONSUMABLES"] = VERSION+":"+payload["ppe_source_sha"]
+        for day, variant in enumerate(("input", "input", "input", "button", "select")):
+            task["task"]["task_id"] = str(day)
+            payload.update(status_event_id=uuid4().hex, ppe_signals={site: variant})
+            if day == 4:
+                payload["status"] = site+"_failed"
+            observe(payload, task)
+        row, = auto_repair.shadow_summary(root)
+        self.assertEqual((row["baseline"], row["changes"], row["verify"]), ("input", 1, 1))
+
+    def test_shadow_separates_baselines_and_disables_repairs(self):
+        root = backend.artifacts_dir
+        digest = "b"*64
+        os.environ.update(AUTO_REPAIR_MODE="shadow", AUTO_REPAIR_SHADOW_DESKTOP=VERSION+":"+digest,
+                          AUTO_REPAIR_SHADOW_WORKER=VERSION+":"+digest, CREDENTIAL_SYNC_TOKEN="sync-token")
+        self.assertEqual(self.claim().status_code, 404)
+        headers = {"X-Credential-Sync-Token": "sync-token"}
+        def send(day, variant, verified=True, sha=digest):
+            data = dict(event_id=uuid4().hex, record_type="tool_action_finished",
+                        occurred_at=datetime.now().isoformat(), status="completed" if verified else "failed",
+                        snapshot=dict(app_version=VERSION, tool_name="daily_vehicle",
+                                      ppe_signals={"maintenance_query": variant},
+                                      daily_vehicle_report=dict(target_date=day, ppe_source_sha=sha,
+                                                                verified=verified)))
+            self.assertEqual(self.client.post("/api/sinposmart/events", headers=headers, json=data).status_code, 200)
+        send("2026-12-01", "inline", sha="f"*64)
+        send("2026-12-01", "inline")
+        send("2026-12-01", "inline")
+        send("2026-12-02", "inline")
+        self.assertEqual(auto_repair.shadow_summary(root)[0]["samples"], 2)
+        send("2026-12-03", "inline")
+        self.assertEqual(auto_repair.shadow_summary(root)[0]["last"], "seed")
+        send("2026-12-04", "delegated")
+        self.assertEqual(auto_repair.shadow_summary(root)[0]["last"], "change")
+        send("2026-12-05", "inline", False)
+        row = auto_repair.shadow_summary(root)[0]
+        self.assertEqual((row["last"], row["baseline"]), ("verify", "inline"))
+        self.assertFalse((root / "auto_repair" / "jobs.sqlite3").exists())
+
+    def test_worker_shadow_receives_scoped_outbox_and_rejects_untrusted_events(self):
+        import worker
+        from ambulance_bot import selenium_local as runtime
+        from unittest.mock import Mock
+        button = Mock()
+        button.parent.execute_script.return_value = "delegated"
+
+        @runtime.observe_mileage_task
+        def emit():
+            runtime.observe_mileage_button(button)
+            worker.post_status("offline", "task", "vehicle_mileage_saved", "local", "vehicle_mileage")
+
+        with patch.object(worker, "worker_status_outbox"), patch.object(worker, "_enqueue_worker_status_with_retry") as enqueue, \
+                patch.object(worker, "_flush_status_outbox_locked"):
+            emit()
+        payload = enqueue.call_args.args[1]["body"]
+        button.click.assert_not_called()
+        evidence = {k: payload[k] for k in ("ppe_signals", "ppe_source_sha", "detail")}
+        os.environ.update(AUTO_REPAIR_MODE="shadow", AUTO_REPAIR_SHADOW_WORKER=VERSION+":"+payload["ppe_source_sha"])
+        root = backend.artifacts_dir
+        self.assertEqual(self.report("vehicle_mileage", lab=False, saved=True, authorized=False,
+                                     evidence=evidence)[0].status_code, 403)
+        self.assertFalse(auto_repair.shadow_summary(root))
+        for _ in range(3):
+            result, url, headers, body = self.report("vehicle_mileage", lab=False, saved=True, evidence=evidence)
+            self.assertEqual(result.status_code, 200)
+            self.client.post(url, headers=headers, json=body)
+        row, = auto_repair.shadow_summary(root)
+        self.assertEqual((row["samples"], row["baseline"], row["events"]), (3, "delegated", 3))
+        self.assertNotIn("local", str(row))
+        self.assertEqual(self.claim().status_code, 404)
+
+    def test_shadow_ignores_conflicting_samples_and_survives_storage_failure(self):
+        root = backend.artifacts_dir
+        sha = "b"*64
+        os.environ.update(AUTO_REPAIR_MODE="shadow", AUTO_REPAIR_SHADOW_WORKER=VERSION+":"+sha)
+        for variant in ("inline", "delegated", "delegated", "delegated"):
+            self.report("vehicle_mileage", saved=True, lab=False,
+                        evidence={"ppe_source_sha": sha, "ppe_signals": {"mileage_query": variant}})
+        row, = auto_repair.shadow_summary(root)
+        self.assertIsNone(row["baseline"])
+        self.assertEqual(row["conflicts"], 3)
+        with patch.object(auto_repair, "_shadow_store", side_effect=OSError("blocked")):
+            with self.assertLogs(auto_repair.__name__, level="WARNING"):
+                result = self.report("vehicle_mileage", saved=True, lab=False,
+                                     evidence={"ppe_source_sha": sha, "ppe_signals": {"mileage_query": "inline"}})
+            self.assertEqual(result[0].status_code, 200)
+        self.assertEqual(auto_repair.shadow_summary(root), [row])
 
     def test_only_accepted_lab_failures_enter_queue_and_status_is_deduplicated(self):
         response, url, headers, body = self.report("consumables")

@@ -199,6 +199,8 @@ def _open_consumable_record_for_task(
             _open_consumable_detail_if_needed(driver, href)
             if not _wait_for_consumable_detail_page(driver, wait):
                 raise RuntimeError("consumable detail page did not open; SSO login may be required")
+            from ambulance_bot.selenium_local import observe_control
+            observe_control(driver, "consumables")
             expected_case_id = _normalized_consumable_case_id(request.case_id)
             actual_case_id = _normalized_consumable_case_id(_consumable_detail_case_id(driver))
             if expected_case_id and actual_case_id != expected_case_id:

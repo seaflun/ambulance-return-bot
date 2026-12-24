@@ -1269,6 +1269,8 @@ def _query_civilpower_records(
     wait = _open_io_work_log(driver) if kind == "io" else _open_work_log_form(driver)
     if wait is None:
         wait = WebDriverWait(driver, DEFAULT_WAIT_SECONDS)
+    from ambulance_bot.selenium_local import observe_control
+    observe_control(driver, "volunteer_assist")
     start = window.start - timedelta(days=lookback_days) if kind == "io" else window.start
     end = window.end + timedelta(days=1) if kind == "io" else window.end
     values = {"#txt_Name": plan.member_name, "#txt_Date_S": start.strftime("%Y/%m/%d"), "#txt_Date_E": end.strftime("%Y/%m/%d")}

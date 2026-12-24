@@ -1467,7 +1467,8 @@ def sinposmart_events():
         return jsonify({"ok": False, "error": "invalid_json"}), 400
     event = sinposmart_store().upsert_event(data)
     settle_unreturned_cancellation(event)
-    return jsonify({"ok": True, "ack_id": event["event_id"], "fire_day": event["fire_day"]})
+    response = jsonify({"ok": True, "ack_id": event["event_id"], "fire_day": event["fire_day"]})
+    return auto_repair.shadow_response(response, artifacts_dir, data)
 
 
 @app.post("/api/sinposmart/diagnostics/<digest>")
@@ -2649,7 +2650,8 @@ def worker_task_status(task_id: str):
             auto_repair.store_at(artifacts_dir).ingest(failure, data["package_version"])
         except (OSError, sqlite3.Error):
             return jsonify(ok=False, error="repair_storage_unavailable"), 503
-    return jsonify({"ok": True, "duplicate": duplicate, "payload": payload})
+    response = jsonify({"ok": True, "duplicate": duplicate, "payload": payload})
+    return response if duplicate else auto_repair.shadow_response(response, artifacts_dir, data, worker_task=payload)
 
 
 @app.get("/worker/case-lookup-request")

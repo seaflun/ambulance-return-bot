@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import logging
 from hashlib import sha256
 import hmac
 import json
@@ -431,3 +432,204 @@ def create_blueprint(get_store, get_admin_token):
         return redirect(url_for("auto_repair.dashboard"), code=303)
 
     return bp
+
+
+def button_drift(baseline, variant, verified):
+    """Observation only. A change never constitutes permission to edit or submit."""
+    known = ("inline", "delegated", "class_only")
+    if verified is not True or baseline not in known or variant not in known:
+        return "unknown"
+    return "stable" if baseline == variant else "change"
+
+
+def _collect_signals(components, *sources):
+    result = {}
+    for component in components:
+        values = [s[component] for s in sources if isinstance(s, dict) and component in s]
+        if values:
+            result[component] = values[0] if all(v == values[0] for v in values) else "ambiguous"
+    return result
+
+
+def _mileage_note(detail):
+    prefix = "〔里程查詢按鈕："
+    if not isinstance(detail, str) or prefix not in detail:
+        return {}
+    labels = {"舊版": "inline", "新版": "delegated", "樣式": "class_only",
+              "未知": "unknown", "未確認": "unconfirmed", "混合": "ambiguous"}
+    match = re.search(r"〔里程查詢按鈕：(舊版|新版|樣式|未知|未確認|混合)〕\Z", detail)
+    value = labels[match[1]] if match and detail.count(prefix) == 1 else "ambiguous"
+    return {"mileage_query": value}
+
+
+_SHADOW_WORKER_SITES = ("duty_work_log", "fuel_record", "disinfection", "consumables", "volunteer_assist")
+_SHADOW_TAGS = ("input", "hidden", "button", "select", "textarea")
+_LOGIN_METHODS = ("scripted", "native")
+
+
+def _shadow_store(root, source, version, data, task, event_id, signals, verified, pins, started):
+    # Trusted pins come from the deployment manifest, never from the incident.
+    component_key = next(iter(signals), "")
+    extra = component_key in (*_SHADOW_WORKER_SITES, "login")
+    known = (_LOGIN_METHODS if component_key == "login" else _SHADOW_TAGS) if extra else (
+        "inline", "delegated", "class_only",
+    )
+    if source == "worker":
+        info = data
+        sample = task["task"].get("task_id")
+        if not data.get("claim_id") or data.get("vehicle_key"):
+            return
+    else:
+        if component_key == "login":
+            info = data["snapshot"]
+            from datetime import datetime
+            sample = datetime.fromisoformat(str(data.get("occurred_at"))).date().isoformat()
+        else:
+            info = data["snapshot"]["daily_vehicle_report"]
+            sample = info.get("target_date")
+        if not isinstance(sample, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", sample):
+            return
+    digest = info.get("ppe_source_sha")
+    pin = pins.get((component_key if extra else source).upper())
+    if (not isinstance(sample, str) or not sample or not isinstance(digest, str)
+            or not DIGEST.fullmatch(digest) or pin != version + ":" + digest
+            or data.get("synthetic") or data.get("test") or not signals):
+        return
+    path = root / "auto_repair" / "shadow.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=0)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS observations(
+            event TEXT PRIMARY KEY, scope TEXT, source TEXT, component TEXT, version TEXT,
+            sample TEXT, variant TEXT, decision TEXT, observed INTEGER)""")
+        db.execute("CREATE INDEX IF NOT EXISTS observed_scope ON observations(scope,decision)")
+        db.execute("CREATE TABLE IF NOT EXISTS anchors(scope TEXT PRIMARY KEY, variant TEXT)")
+        now = int(time.time())
+        db.execute("CREATE INDEX IF NOT EXISTS observed_at ON observations(observed)")
+        db.execute("CREATE TABLE IF NOT EXISTS timing(event TEXT PRIMARY KEY, elapsed_us INTEGER)")
+        cutoff = now - 30 * 86400
+        db.execute("DELETE FROM timing WHERE event IN (SELECT event FROM observations WHERE observed < ?)", (cutoff,))
+        db.execute("DELETE FROM observations WHERE observed < ?", (cutoff,))
+        for component, variant in signals.items():
+            if variant not in (*known, "missing", "ambiguous", "unconfirmed", "unknown"):
+                variant = "unknown"
+            if source == "desktop" and variant == "class_only":
+                variant = "unknown"
+            scope = sha256(f"{source}:{component}:{pin}".encode()).hexdigest()
+            key = sha256(f"{source}:{component}:{event_id}".encode()).hexdigest()
+            unit = sha256(f"{scope}:{sample}".encode()).hexdigest()
+            if db.execute("SELECT 1 FROM observations WHERE event=?", (key,)).fetchone():
+                continue
+            anchor = db.execute("SELECT variant FROM anchors WHERE scope=?", (scope,)).fetchone()
+            decision = button_drift(anchor[0] if anchor else None, variant, verified)
+            if not verified:
+                decision = "verify"
+            elif extra and anchor and variant in known:
+                decision = "stable" if variant == anchor[0] else "change"
+            elif not anchor and variant in known:
+                decision = "seed"
+                count, conflicts = db.execute("""SELECT count(DISTINCT sample),
+                    coalesce(sum(variant<>?),0) FROM observations
+                    WHERE scope=? AND decision IN ('seed','conflict') AND sample<>?""",
+                    (variant, scope, unit)).fetchone()
+                conflict = db.execute("""SELECT 1 FROM observations WHERE scope=?
+                    AND sample=? AND variant<>? AND decision IN ('seed','conflict')""",
+                    (scope, unit, variant)).fetchone()
+                if conflicts or conflict:
+                    decision = "conflict"
+                elif count >= 2:
+                    db.execute("INSERT INTO anchors VALUES (?,?)", (scope, variant))
+            db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)",
+                       (key, scope, source, component, version, unit, variant, decision, now))
+            db.execute("INSERT INTO timing VALUES (?,?)", (key, (time.perf_counter_ns() - started) // 1000))
+
+
+def shadow_summary(root):
+    path = root / "auto_repair" / "shadow.sqlite3"
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute("""SELECT o.source, o.component, o.version,
+            substr(o.scope,1,12) AS scope_id, a.variant AS baseline,
+            count(DISTINCT CASE WHEN o.decision='seed' THEN o.sample END) AS samples,
+            count(*) AS events, sum(o.decision='change') AS changes,
+            sum(o.decision='verify') AS verify, sum(o.decision='conflict') AS conflicts,
+            (SELECT decision FROM observations WHERE scope=o.scope ORDER BY rowid DESC LIMIT 1) AS last
+            FROM observations o LEFT JOIN anchors a ON a.scope=o.scope GROUP BY o.scope
+            ORDER BY o.source, o.component, o.version""")]
+
+
+def _observe_shadow(root, data, worker_task, pins, started):
+    """Project accepted reports only. This database cannot feed the release runner."""
+    snapshot = data.get("snapshot")
+    site = data.get("site_key")
+    if worker_task is not None and site in _SHADOW_WORKER_SITES:
+        if (str(worker_task["task"].get("case_id", "")).startswith("REPAIR-LAB-")
+                or data.get("status") not in (site+"_saved", site+"_failed", site+"_prefilled")):
+            return
+        source, event_id, version = "worker", data.get("status_event_id"), data.get("package_version")
+        signals = data.get("ppe_signals")
+        if not isinstance(signals, dict) or set(signals) != {site}:
+            return
+        verified = data["status"] == site+"_saved"
+    elif worker_task is None and data.get("record_type") == "login" and isinstance(snapshot, dict):
+        source, event_id, version = "desktop", data.get("event_id"), snapshot.get("app_version")
+        signals = snapshot.get("ppe_signals")
+        if not isinstance(signals, dict) or set(signals) != {"login"}:
+            return
+        verified = data.get("status") == "ok"
+    elif worker_task is not None:
+        if (str(worker_task["task"].get("case_id", "")).startswith("REPAIR-LAB-")
+                or data.get("site_key") != "vehicle_mileage"
+                or data.get("status") not in ("vehicle_mileage_saved", "vehicle_mileage_failed",
+                                              "vehicle_mileage_prefilled")):
+            return
+        source, components = "worker", ("mileage_query",)
+        event_id, version = data.get("status_event_id"), data.get("package_version")
+        signals = _collect_signals(components, data.get("ppe_signals"), _mileage_note(data.get("detail")))
+        verified = data["status"] == "vehicle_mileage_saved"
+    else:
+        snapshot = data.get("snapshot")
+        if (data.get("record_type") != "tool_action_finished" or not isinstance(snapshot, dict)
+                or snapshot.get("tool_name") != "daily_vehicle"
+                or not isinstance(snapshot.get("daily_vehicle_report"), dict)):
+            return
+        source, components = "desktop", ("maintenance_query", "equipment_query", "maintenance_save")
+        event_id, version = data.get("event_id"), snapshot.get("app_version")
+        report = snapshot["daily_vehicle_report"]
+        signals = _collect_signals(components, report.get("ppe_signals"), snapshot.get("ppe_signals"))
+        verified = data.get("status") == "completed" and report.get("verified") is True
+    if (not isinstance(signals, dict) or not isinstance(event_id, str) or not 0 < len(event_id) <= 256
+            or not isinstance(version, str) or not re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}", version)):
+        return
+    _shadow_store(root, source, version, data, worker_task, event_id, signals, verified, pins, started)
+
+
+def shadow_response(response, root, data, *, worker_task=None):
+    """Only observe completed API calls. No repair queue or release interface."""
+    if not (data.get("record_type") in ("login", "tool_action_finished") if worker_task is None
+            else data.get("site_key") in (*_SHADOW_WORKER_SITES, "vehicle_mileage")
+            and "ppe_signals" in data):
+        return response
+
+    def observe():
+        started = time.perf_counter_ns()
+        try:
+            if os.getenv("AUTO_REPAIR_MODE") == "shadow":
+                pins = {k.removeprefix("AUTO_REPAIR_SHADOW_"): v for k, v in os.environ.items()
+                        if k.startswith("AUTO_REPAIR_SHADOW_")}
+            else:
+                manifest = root / "auto_repair" / "shadow-pins.json"
+                if not manifest.is_file():
+                    return
+                pins = json.loads(manifest.read_text(encoding="utf-8-sig"))
+            _observe_shadow(root, data, worker_task, pins, started)
+        except Exception:
+            logging.getLogger(__name__).warning("Shadow observation unavailable")
+
+    if os.getenv("AUTO_REPAIR_MODE") == "shadow":
+        observe()
+    else:
+        response.call_on_close(observe)
+    return response

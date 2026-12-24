@@ -55,8 +55,11 @@ from ambulance_bot.manual_refresh import (
 )
 from ambulance_bot.models import AmbulanceReturnRequest
 from ambulance_bot.selenium_local import (
+    mileage_evidence,
     mileage_observation_note,
     observe_mileage_task,
+    observe_site_task,
+    site_evidence,
     VolunteerNotConfirmed,
     query_daily_vehicle_mileages,
     query_duty_case_for_civilpower,
@@ -2098,6 +2101,7 @@ def _only_added_volunteer(context, task):
             and all(task.get(k) == after[k] for k in after.keys() - {"task_id", "created_at"}))
 
 
+@observe_site_task("duty_work_log")
 def run_task(
     server_url: str,
     worker_id: str,
@@ -2911,6 +2915,7 @@ def run_vehicle_task(
     return result
 
 
+@observe_site_task("fuel_record")
 def run_fuel_worker_task(
     server_url: str,
     worker_id: str,
@@ -3026,6 +3031,7 @@ def run_fuel_worker_task(
     return result
 
 
+@observe_site_task("volunteer_assist")
 def run_volunteer_assist_worker_task(
     server_url: str,
     worker_id: str,
@@ -3138,6 +3144,7 @@ def _run_worker_disinfection_vehicle(
     )
 
 
+@observe_site_task("disinfection")
 def run_disinfection_worker_task(
     server_url: str,
     worker_id: str,
@@ -3323,6 +3330,7 @@ def _run_worker_consumables_vehicle(
     )
 
 
+@observe_site_task("consumables")
 def run_consumables_worker_task(
     server_url: str,
     worker_id: str,
@@ -3579,6 +3587,9 @@ def post_status(
         "vehicle_mileage_saved", "vehicle_mileage_failed", "vehicle_mileage_prefilled",
     }:
         payload["detail"] = detail + mileage_observation_note()
+        payload.update(mileage_evidence())
+    elif not vehicle_key and status in (f"{site_key}_saved", f"{site_key}_failed", f"{site_key}_prefilled"):
+        payload.update(site_evidence(site_key))
     payload["status_event_id"] = uuid4().hex
     outbox = worker_status_outbox()
     with _STATUS_DELIVERY_LOCK:
