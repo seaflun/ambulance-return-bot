@@ -891,6 +891,8 @@ class OvertimeRuleTests(unittest.TestCase):
         from ambulance_bot.overtime_web import stats_sync_info
         report=dict(state="submitted",start="1151201",end="1151214")
         self.assertIn("已送出，未見完成訊息",stats_sync_info(report,"115-12"))
+        report["state"]="reread"
+        self.assertEqual(stats_sync_info(report,"115-12"),"停休同步 1151201～1151214 · 已送出，統計表已重新讀取")
         report["state"]="confirmed"
         self.assertIn("1151201～1151214 · 系統已確認完成",stats_sync_info(report,"115-12"))
         self.assertIn("日期待核對",stats_sync_info(report,"115-11"))

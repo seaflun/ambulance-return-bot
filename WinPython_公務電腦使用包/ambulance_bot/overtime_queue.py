@@ -39,6 +39,7 @@ def stats_sync_info(report,month):
             or not 1<=int(end[-2:])<=calendar.monthrange(int(month[:3])+1911,int(month[-2:]))[1]):
         return "停休同步日期待核對"
     label = {"confirmed":"系統已確認完成","submitted":"已送出，未見完成訊息",
+             "reread":"已送出，統計表已重新讀取",
              "mismatch":"提示日期不符，未確認同步"}.get(str(state),"結果待核對，請勿重送")
     return f"停休同步 {prefix}01～{end} · {label}"
 
