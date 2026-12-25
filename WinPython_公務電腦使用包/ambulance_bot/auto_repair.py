@@ -674,6 +674,11 @@ def _site_batch(root, data, worker_task, *, standalone=None):
         unit = task.get("task_id")
         verified = data["status"] == f"{flow}_saved"
     pin = json.loads(manifest.read_text(encoding="utf-8-sig"))[source]
+    if source == "worker" and pin.get("realm") == "field" and version != pin["version"]:
+        prior = pin.get("previous")
+        if not isinstance(prior, dict) or prior.get("realm") != "field" or prior.get("version") != version:
+            return
+        pin = prior
     revision = packet["revision"]
     if (not all(isinstance(x, str) and 0 < len(x) <= 256 for x in (unit, event, version, flow))
             or version != pin["version"] or revision != pin["revision"]
@@ -806,7 +811,9 @@ def shadow_response(response, root, data, *, worker_task=None):
                 if bundled.is_file():
                     shipped = json.loads(bundled.read_text(encoding="utf-8-sig"))
                     version = data.get("package_version") or (data.get("snapshot") or {}).get("app_version")
-                    if version and shipped.get("LOGIN", "").startswith(str(version) + ":"):
+                    key = "WORKER" if worker_task is not None else "LOGIN"
+                    if version and any(group.get(key, "").startswith(str(version) + ":")
+                                       for group in (shipped, shipped.get("previous", {}))):
                         pins = shipped
             _observe_shadow(root, data, worker_task, pins, started)
         except Exception:

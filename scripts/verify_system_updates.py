@@ -159,6 +159,93 @@ def verify_git_package(root, archive, ref):
         raise ValueError("ZIP differs from Git: " + ", ".join(mismatches[:12]))
 
 
+WORKER_KEYS = ("WORKER", "DUTY_WORK_LOG", "FUEL_RECORD", "CONSUMABLES", "DISINFECTION", "VOLUNTEER_ASSIST")
+CLIENT = "ambulance_bot/site-observation.json"
+SITES = "ambulance_bot/shadow-sites.json"
+PINS = "ambulance_bot/shadow-pins.json"
+
+
+def sampler_revision(read, config):
+    hashes = {}
+    points = []
+    for name in config["files"]:
+        if not re.fullmatch(r"(?:ambulance_bot/)?[a-zA-Z0-9_]+\.py", name):
+            raise ValueError("Invalid sampler source")
+        raw = read(name).replace(b"\r\n", b"\n")
+        hashes[name] = hashlib.sha256(raw).hexdigest()
+        for call in ast.walk(ast.parse(raw, filename=name)):
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "_site.probe":
+                points.append(ast.literal_eval(call.args[1]))
+    if (not {"worker.py", "ambulance_bot/selenium_local.py"} <= hashes.keys()
+            or len(hashes) != len(config["files"]) or sorted(points) != sorted(config["points"])):
+        raise ValueError("Sampler points changed. Review the observation inventory before building.")
+    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def refresh_sampling(stage):
+    """Only change staged Worker metadata. Retain the last distinct approved receiver."""
+    def read(name):
+        return (stage / name).read_bytes()
+
+    version = read("VERSION.txt").decode("utf-8-sig").strip()
+    config, sites, pins = (json.loads(read(name)) for name in (CLIENT, SITES, PINS))
+    current = sites["worker"]
+    if not re.fullmatch(r"20\d\d\.\d\d\.\d\d\.\d{4}", version) or version < config["version"]:
+        raise ValueError("Invalid or older build version")
+    if any(current.get(k) != value for k, value in config.items()) or config["realm"] != "field":
+        raise ValueError("Worker and NAS disagree before refresh")
+    revision = sampler_revision(read, config)
+    pin = version + ":" + hashlib.sha256(read("ambulance_bot/selenium_local.py")).hexdigest()
+    if version != config["version"]:
+        previous = {k: v for k, v in current.items() if k != "previous"}
+        current["previous"] = previous
+        saved = pins.get("previous", {})
+        pins["previous"] = {**saved, **{k: pins[k] for k in WORKER_KEYS}}
+    elif revision != config["revision"] or pins["WORKER"] != pin:
+        raise ValueError("Changed observation sources require a new version")
+    config.update(version=version, revision=revision, generation="observation-" + version.replace(".", ""))
+    current.update(config)
+    pins.update(dict.fromkeys(WORKER_KEYS, pin))
+    changed = {name: (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+               for name, data in ((CLIENT, config), (SITES, sites), (PINS, pins))}
+    verify_sampling(lambda name: changed[name] if name in changed else read(name), version)
+    for name, data in changed.items():
+        (stage / name).write_bytes(data)
+
+
+def verify_sampling(read, version):
+    """Match the client startup check and NAS admission before releasing a Worker."""
+    config = json.loads(read("ambulance_bot/site-observation.json"))
+    receiver = json.loads(read("ambulance_bot/shadow-sites.json"))["worker"]
+    pins = json.loads(read("ambulance_bot/shadow-pins.json"))
+    if (config["version"] != version or config["realm"] != "field" or not config["generation"]
+            or any(receiver.get(k) != value for k, value in config.items())):
+        raise ValueError("Worker sampler and NAS observation versions must match the release")
+    if config["generation"] != "observation-" + version.replace(".", ""):
+        raise ValueError("Invalid Worker sampling generation")
+    if "previous" in receiver:
+        previous = receiver["previous"]
+        if ("previous" in previous or previous["realm"] != "field" or previous["version"] >= version
+                or previous["generation"] != "observation-" + previous["version"].replace(".", "")
+                or not re.fullmatch(r"[a-f0-9]{64}", previous["revision"])
+                or set(previous["approved"]) != set(previous["flows"])
+                or set().union(*map(set, previous["approved"].values())) != set(previous["points"])
+                or any(not re.fullmatch(re.escape(previous["version"]) + r":[a-f0-9]{64}",
+                                        pins["previous"][k]) for k in WORKER_KEYS)):
+            raise ValueError("Invalid previous Worker handoff")
+    points = set(config["points"])
+    if (not points or len(points) != len(config["points"]) or not config["flows"]
+            or set(receiver["approved"]) != set(config["flows"])
+            or set().union(*map(set, receiver["approved"].values())) != points):
+        raise ValueError("Worker observation coverage mismatch")
+    if sampler_revision(read, config) != config["revision"]:
+        raise ValueError("Worker sampler revision mismatch")
+    pin = version + ":" + hashlib.sha256(read("ambulance_bot/selenium_local.py")).hexdigest()
+    for key in WORKER_KEYS:
+        if pins.get(key) != pin:
+            raise ValueError("Stale Worker evidence pin: " + key)
+
+
 def verify_release_assets(root, version):
     package = root / "ambulance-return-public-package.zip"
     declared = (root / "ambulance-return-version.txt").read_text("utf-8-sig").strip()
@@ -183,9 +270,21 @@ def main():
     parser.add_argument("--assets-dir", type=Path, help="Check all four release assets against Git")
     parser.add_argument("--git-ref")
     parser.add_argument("--duty-history", type=Path, default=runtime / "templates/sinposmart_update_history.json")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--refresh-stage", type=Path)
+    actions.add_argument("--check-stage", type=Path)
     args = parser.parse_args()
+    if args.refresh_stage or args.check_stage:
+        stage = args.refresh_stage or args.check_stage
+        if args.refresh_stage:
+            refresh_sampling(stage)
+        verify_sampling(lambda name: (stage / name).read_bytes(),
+                        (stage / "VERSION.txt").read_text("utf-8-sig").strip())
+        return 0
     version = args.version or (runtime / "VERSION.txt").read_text(encoding="utf-8-sig").strip()
     try:
+        if args.template.resolve() == (runtime / "templates/system_updates.html").resolve():
+            verify_sampling(lambda name: (runtime / name).read_bytes(), version)
         source = args.template.read_bytes()
         verify_notes(source.decode("utf-8-sig"), version)
         duty_source = args.duty_history.read_bytes()
@@ -204,6 +303,8 @@ def main():
                 else:
                     verify_release_inventory(archive.namelist())
                 prefix = "WinPython_公務電腦使用包/"
+                if args.git_ref or prefix + "worker.py" in archive.namelist():
+                    verify_sampling(lambda name: archive.read(prefix + name), version)
                 if archive.read(prefix + "VERSION.txt").decode("utf-8-sig").strip() != version:
                     raise ValueError("Packaged version does not match release version.")
                 if archive.read(prefix + "templates/system_updates.html") != source:

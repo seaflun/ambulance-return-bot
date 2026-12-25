@@ -18,6 +18,62 @@ def card(version=VERSION, item="修正加油總價即時更新"):
 
 
 class SystemUpdatesReleaseTests(unittest.TestCase):
+    def test_sampler_versions_and_sources_must_match(self):
+        from scripts.verify_system_updates import verify_sampling
+
+        runtime = ROOT / "WinPython_公務電腦使用包"
+        version = (runtime / "VERSION.txt").read_text("utf-8-sig").strip()
+
+        def source(name):
+            return (runtime / name).read_bytes()
+
+        verify_sampling(source, version)
+        with self.assertRaises(ValueError):
+            verify_sampling(source, "2099.12.25.2052")
+        for changed in ("worker.py", "ambulance_bot/shadow-pins.json", "ambulance_bot/shadow-sites.json"):
+            def altered(name, target=changed):
+                return b"{}" if name == target else source(name)
+
+            with self.assertRaises((ValueError, KeyError)):
+                verify_sampling(altered, version)
+
+    def test_refresh_preserves_handoff_and_rejects_drift(self):
+        from scripts.verify_system_updates import refresh_sampling, verify_sampling
+
+        runtime = ROOT / "WinPython_公務電腦使用包"
+        with tempfile.TemporaryDirectory() as folder:
+            import shutil
+
+            stage = Path(folder)
+            bot = stage / "ambulance_bot"
+            bot.mkdir()
+            client = bot / "site-observation.json"
+            for name in ("site-observation.json", "shadow-sites.json", "shadow-pins.json"):
+                shutil.copyfile(runtime / "ambulance_bot" / name, bot / name)
+            before = json.loads(client.read_bytes())
+            for name in before["files"]:
+                shutil.copyfile(runtime / name, stage / name)
+            version = "2099.01.01.1000"
+            (stage / "VERSION.txt").write_text(version, encoding="ascii")
+            refresh_sampling(stage)
+            verify_sampling(lambda name: (stage / name).read_bytes(), version)
+            first = (bot / "shadow-sites.json").read_bytes()
+            manifest = json.loads(first)
+            self.assertEqual(manifest["worker"]["previous"]["version"], before["version"])
+            self.assertEqual(manifest["desktop"], json.loads(
+                (runtime / "ambulance_bot/shadow-sites.json").read_bytes())["desktop"])
+            refresh_sampling(stage)
+            self.assertEqual(first, (bot / "shadow-sites.json").read_bytes())
+            (stage / "VERSION.txt").write_text("2099.01.01.1100", encoding="ascii")
+            refresh_sampling(stage)
+            previous = json.loads((bot / "shadow-sites.json").read_bytes())["worker"]["previous"]
+            self.assertEqual(previous["version"], version)
+            self.assertNotIn("previous", previous)
+            with (stage / "worker.py").open("a", encoding="utf8") as stream:
+                stream.write('\n_site.probe(driver, "unexpected-point")\n')
+            with self.assertRaises(ValueError):
+                refresh_sampling(stage)
+
     def check_page(self, page, package_page=None, package_version=VERSION, package_history=None, include_history=True, duty_history=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

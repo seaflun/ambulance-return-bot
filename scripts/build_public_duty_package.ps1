@@ -843,6 +843,8 @@ try {
     New-Item -ItemType Directory -Path $assetStageDir -Force | Out-Null
     Copy-ZipStage -SourceDir $packageDir -DestDir $stagePackageDir
     $Version | Set-Content -LiteralPath (Join-Path $stagePackageDir "VERSION.txt") -Encoding UTF8
+    & py -B -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --refresh-stage $stagePackageDir
+    if ($LASTEXITCODE -ne 0) { throw "Worker observation refresh failed." }
     Write-UpdateManifest -StagePackageDir $stagePackageDir
 
     $zipPath = Join-Path $assetStageDir "$packageName.zip"
@@ -878,6 +880,10 @@ try {
         [PSCustomObject]@{ Source = $updateVersionStagePath; Target = (Join-Path $updateDir "VERSION.txt") }
     )
     if (-not $SkipSourceVersionUpdate) {
+        foreach ($item in @("site-observation.json", "shadow-sites.json", "shadow-pins.json")) {
+            $relative = Join-Path "ambulance_bot" $item
+            $mappings += [PSCustomObject]@{ Source = (Join-Path $stagePackageDir $relative); Target = (Join-Path $packageDir $relative) }
+        }
         $mappings += [PSCustomObject]@{ Source = $sourceVersionStagePath; Target = (Join-Path $packageDir "VERSION.txt") }
     }
     Publish-StagedFiles -Mappings $mappings -RollbackRoot $publishRollbackDir -State $publishState

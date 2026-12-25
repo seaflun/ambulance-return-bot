@@ -371,6 +371,12 @@ Optional LAN-only task entry (rescue/disaster forms):
   installed on the public-duty PC; a NAS-only update cannot change an older GUI.
 '@
 
+    # Older standalone NAS packages did not ship a sampler.
+    if ([string]::CompareOrdinal($sourceVersion, "2026.12.25.1711") -ge 0 -or
+        (Test-Path -LiteralPath (Join-Path $output "ambulance_bot/site_observation.py"))) {
+        & py -B -X utf8 (Join-Path $PSScriptRoot "verify_system_updates.py") --check-stage $output
+        if ($LASTEXITCODE -ne 0) { throw "NAS observation check failed." }
+    }
     $nasVersion = Read-VersionText -Path (Join-Path $output "VERSION.txt")
     Assert-VersionEquals -Label "NAS VERSION.txt" -Actual $nasVersion -Expected $Version
 

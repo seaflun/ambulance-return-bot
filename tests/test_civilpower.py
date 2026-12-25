@@ -865,7 +865,7 @@ class CivilpowerPlanTests(unittest.TestCase):
         self.assertIs(True, report["pagination_complete"])
 
     def test_jqx_option_wait_retries_until_the_linked_option_is_ready(self):
-        from civilpower import _wait_for_jqx_combobox_option
+        from civilpower import _site, _wait_for_jqx_combobox_option
 
         class PollingWait:
             def __init__(self, driver):
@@ -881,7 +881,14 @@ class CivilpowerPlanTests(unittest.TestCase):
                 raise AssertionError("linked option never became ready")
 
         driver = mock.Mock()
-        driver.execute_script.side_effect = [False, True]
+        replies = iter([False, True])
+
+        def respond(script, *args):
+            if script == _site._SCRIPT:
+                return None
+            return next(replies)
+
+        driver.execute_script.side_effect = respond
         wait = PollingWait(driver)
 
         _wait_for_jqx_combobox_option(driver, wait, "#txt_AddServeUnit", "新坡分隊")

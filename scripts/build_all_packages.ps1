@@ -349,6 +349,10 @@ try {
         [PSCustomObject]@{ Kind = "File"; Source = (Join-Path $stagePublicDir "VERSION.txt"); Target = (Join-Path $packageDir "VERSION.txt") },
         [PSCustomObject]@{ Kind = "Directory"; Source = $stageNasDir; Target = $finalNasDir }
     )
+    foreach ($item in @("site-observation.json", "shadow-sites.json", "shadow-pins.json")) {
+        $relative = Join-Path "ambulance_bot" $item
+        $mappings += [PSCustomObject]@{ Kind = "File"; Source = (Join-Path $stagePublicPackageDir $relative); Target = (Join-Path $packageDir $relative) }
+    }
     Publish-StagedBuild -Mappings $mappings -RollbackRoot $stageRollbackDir -State $publishState
 
     $verification = Assert-BuildOutputs `

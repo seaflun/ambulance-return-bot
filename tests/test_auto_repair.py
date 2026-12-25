@@ -87,6 +87,32 @@ class AutoRepairApiTests(unittest.TestCase):
                                 headers={"X-Repair-Token": "repair-test"},
                                 json={"worker_id": "repair-worker"})
 
+    def test_worker_handoff_isolates_generations_and_keeps_desktop(self):
+        root = backend.artifacts_dir
+        folder = root / "auto_repair"
+        folder.mkdir(exist_ok=True)
+        source = Path(auto_repair.__file__).with_name("shadow-sites.json")
+        pins = json.loads(source.read_bytes())
+        new = pins["worker"]
+        previous = new.get("previous") or {**new, "version": "2001.01.01.0000", "generation": "prior-001"}
+        new["previous"] = previous
+        (folder / source.name).write_text(json.dumps(pins), encoding="utf8")
+        flow = "vehicle_mileage"
+        key = next(iter(set(new["approved"][flow]) & set(previous["approved"][flow])))
+        for policy, version in ((previous, previous["version"]), (new, new["version"]),
+                                (new, previous["version"]), (previous, new["version"]),
+                                (new, "2000.01.01.0000")):
+            packet = {"revision": policy["revision"], "generation": policy["generation"],
+                      "flow": flow, "rows": {key: ["a" * 64, "b" * 64, 100]}}
+            task = {"task": {"task_id": uuid4().hex}}
+            data = {"claim_id": "accepted", "status": "vehicle_mileage_saved", "site_key": flow,
+                    "package_version": version, "status_event_id": uuid4().hex, "site_shadow": packet}
+            auto_repair._site_batch(root, data, task)
+        rows = auto_repair.site_shadow_summary(root)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(r["samples"] == 1 for r in rows))
+        self.assertFalse(auto_repair.store_at(root).snapshot()["jobs"])
+
     def test_shadow_previous_version_is_separate(self):
         root = backend.artifacts_dir
         old = "2026.12.24.2158"

@@ -44,7 +44,14 @@ class MileageBackfillTests(unittest.TestCase):
                             edit_existing=edit_existing, start_mileage="10000",
                             start_at=datetime(2026, 9, 7, 10))
                 driver = Mock()
-                driver.execute_script.side_effect = [True, 0]
+                replies = iter([True, 0])
+
+                def respond(script, *args, replies=replies):
+                    if script == runtime._site._SCRIPT:
+                        return None  # Keep the row identity and index replies for the grid.
+                    return next(replies)
+
+                driver.execute_script.side_effect = respond
                 with patch.object(runtime, "_add_vehicle_mileage_row"), \
                      patch.object(runtime, "_fill_vehicle_grid_values") as fill, \
                      patch.object(runtime, "_assert_vehicle_mileage_values_present"):

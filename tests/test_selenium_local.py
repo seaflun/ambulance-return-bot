@@ -3867,6 +3867,8 @@ class SeleniumLocalTests(unittest.TestCase):
                 return []
 
             def execute_script(self, _script, *_args):
+                if _script == selenium_local_module._site._SCRIPT:
+                    return None
                 self.calls += 1
                 if self.calls == 1:
                     return {"ok": False, "vehicle_found": False, "needs_retry": True, "next_page": 2}

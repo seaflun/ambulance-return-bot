@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.25.2153">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.25.2153') }}</p>
+          <h3>更新時持續觀察救護網站變化</h3>
+        </div>
+        <span class="update-card__versions">2026.12.25.2153</span>
+      </header>
+      <ul>
+        <li>打包時同步核對 Worker 與後台的採證版本，避免更新後停止收集網站特徵。</li>
+        <li>交接期間可接收新舊版本的回報，分開累積基準，不改變勤務登打流程。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.25.2100">
       <header class="update-card__header">
         <div>

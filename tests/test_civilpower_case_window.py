@@ -70,7 +70,14 @@ class CivilpowerCaseWindowQueryTests(unittest.TestCase):
              mock.patch.object(selenium_local, "_click_by_text_or_id"):
             for rows in ([ambulance], [engine, ambulance]):
                 with self.subTest(rows=len(rows)):
-                    driver.execute_script.side_effect = [True, True, {"pages": 1, "total": len(rows), "rows": rows}]
+                    replies = iter([True, True, {"pages": 1, "total": len(rows), "rows": rows}])
+
+                    def respond(script, *args, replies=replies):
+                        if script == selenium_local._site._SCRIPT:
+                            return None  # Missing telemetry must not consume a query response.
+                        return next(replies)
+
+                    driver.execute_script.side_effect = respond
                     resolved, window = civilpower._resolve_official_case_plan(request, plan, Path("unused"))
                     self.assertEqual("502", window.source_record_id)
                     self.assertEqual("火警", window.source_duty_item)

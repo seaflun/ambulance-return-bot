@@ -13,6 +13,17 @@ from ambulance_bot.site_diagnostics import make_site_result
 
 
 class ConsumablesCertificateTests(unittest.TestCase):
+    @staticmethod
+    def certificate_responses():
+        replies = iter(["NET::ERR_CERT_AUTHORITY_INVALID", ""])
+
+        def respond(script, *args):
+            if script == consumables_login._site._SCRIPT:
+                return None
+            return next(replies)
+
+        return respond
+
     def login(self, driver):
         with patch.object(consumables_login, "_acs_credential_attempts", return_value=[]), patch.object(
             consumables_login, "_fill_login_form"
@@ -25,7 +36,7 @@ class ConsumablesCertificateTests(unittest.TestCase):
 
     def test_certificate_repair_precedes_credentials_and_rechecks_the_page(self):
         driver = Mock()
-        driver.execute_script.side_effect = ["NET::ERR_CERT_AUTHORITY_INVALID", ""]
+        driver.execute_script.side_effect = self.certificate_responses()
         with patch.object(consumables_login, "repair_consumables_certificate_chain", create=True, return_value=True) as repair:
             fill = self.login(driver)
         repair.assert_called_once_with()
@@ -45,7 +56,7 @@ class ConsumablesCertificateTests(unittest.TestCase):
     def test_webdriver_certificate_navigation_error_can_use_the_same_safe_repair(self):
         driver = Mock()
         driver.get.side_effect = [InsecureCertificateException("insecure certificate"), None]
-        driver.execute_script.side_effect = ["NET::ERR_CERT_AUTHORITY_INVALID", ""]
+        driver.execute_script.side_effect = self.certificate_responses()
         with patch.object(consumables_login, "repair_consumables_certificate_chain", return_value=True) as repair:
             fill = self.login(driver)
         repair.assert_called_once_with()
