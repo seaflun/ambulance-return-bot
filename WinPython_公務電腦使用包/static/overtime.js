@@ -997,6 +997,7 @@ const business={
   all:["全部業務",()=>true],public:["公假紀錄",r=>r.leave.length],
   notices:["公假通報待確認",r=>r.evidence.some(e=>!["符合","訓練已登記"].includes(e.ref.state))],
   stops:["停休紀錄",r=>r.stops.length],pending:["停休用途待查",r=>r.pending],
+  repayment:["待幹部補登",r=>Object.values(r.repayments).some(v=>v.label==="待幹部補登")],
   gaps:["休息時數不足",r=>r.restIssue],monthly:["月輪休異常",r=>r.monthIssue&&(!r.open||r.monthly>r.quota)]
 };
 const abnormal=r=>r.state==="error"||r.state==="review";
@@ -1905,7 +1906,8 @@ function teamReport(group){
       stops.append(line);
     }
     append(row,r.stops.length?stops:"—");
-    const status=el("div"),tag=el("strong",states[r.state]);
+    const waiting=r.state==="review"&&business.repayment[1](r);
+    const status=el("div"),tag=el("strong",waiting?"待幹部補登":states[r.state]);
     tag.className="badge "+r.state;status.append(tag);
     const reasons=r.issues.filter(s=>!s.startsWith("月休息缺 ")).flatMap(s=>s==="排休待核"&&r.differences.length?r.differences:[s])
       .concat(futureNotes(r));
@@ -2094,7 +2096,8 @@ function render(){
   if(audit.shortage)hours.className="shortage";
   $("summary").replaceChildren([states[audit.state],...audit.issues.filter(s=>!s.startsWith("月休息缺 ")),...futureNotes(audit),
     "月輪休 "+audit.monthly+"／"+audit.quota+" 天"].join("　")+"　",hours);
-  if(audit.moves.length&&!audit.gap)$("summary").append("　遞補已完成");
+  const outstanding=Object.values(audit.repayments).filter(v=>v.owed);
+  if(audit.moves.length&&!audit.gap&&!outstanding.length)$("summary").append("　遞補已完成");
   if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
   $("warnings").replaceChildren(...audit.warnings.filter(visibleWarning).map(v=>el("p",v)));
   for(const range of p.office?.ranges||[])
@@ -2123,23 +2126,29 @@ function render(){
       if(day===d&&(kind==="return"||kind==="away"))
         msg.push(from+" 因"+why+"未休 "+slots.length+" 小時，"+(to?"跨月補於 "+to:"跨月待補")+"（本月依原排登打）");
     }
+    const repayment=audit.repayments[d];
+    const covered=repayment||Object.values(audit.repayments).some(v=>v.targets.includes(d));
+    if(repayment){
+      msg.push(repayment.text);
+      if(repayment.label==="待幹部補登")row.className="warn";
+    }
     const adjustment=changeTarget(p,d,plan);
     const reason=current.restReasons?.[selected]?.[d]||audit.moves.find(([src])=>src===d)?.[3]||
       (adjustment?.rows||[]).filter(r=>r[2]==="missed").map(r=>r[3]).join("、");
     if(adjustment?.pending)msg.push("異動表與原班表不符，請核對勤務日及時段");
-    else if(adjustment){
+    else if(adjustment&&!covered){
       if(!adjustment.verified)msg.push("異動表應登 "+(adjustment.target.length?restText(adjustment.target):"休0"));
     }
     const away=verifiedDeparture(p,d);
     const leaveProblem=leaveIssue(p,d);
     if(leaveProblem)msg.push(leaveProblem);
-    for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!audit.moves.some(([src])=>src===day))
+    for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!repayment&&!audit.moves.some(([src])=>src===day))
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，"+to+" 日補回待核":"，待補回"));
     const linked=audit.moves.filter(([from])=>from===d);
     const delayed=reason&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.remaining[d]||0;
     const unscheduled=audit.unscheduled[d]||0;
-    if(p.gaps[d]&&!audit.rotationDays.has(d)){
+    if(p.gaps[d]&&!repayment&&!audit.rotationDays.has(d)){
       if(d>through)msg.push("休息 · "+states.future);
       else if(unscheduled)msg.push("尚缺 "+unscheduled+" 小時");
       else if(!remaining)msg.push("已補足");
@@ -2160,7 +2169,7 @@ function render(){
     if(p.travel?.[d]==="mismatch"&&!p.notices?.[d]?.some(ref=>ref.linkedDay))msg.push("路程假與登打不符");
     const publicDay=plan?.[d]==="公假";
     const {actual,expected,different,split,start,included}=restComparison(p,d,plan);
-    if(different&&!delayed)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
+    if(different&&!delayed&&!covered)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
     const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
@@ -2217,7 +2226,7 @@ function render(){
     }
     showLeaveError(row.cells[5],audit.sourceDays.get(d),true);
     showLeaveError(row.cells[5],audit.leaveErrors.get(d));
-    if(different&&!delayed)for(const i of split?[3]:[3,4])row.cells[i].className="different";
+    if(different&&!delayed&&!covered)for(const i of split?[3]:[3,4])row.cells[i].className="different";
     return row;
   }));
 }
@@ -2280,7 +2289,8 @@ function edit(mode){
   const suggested=suggestedMoves(p,data().rule.extra,personPlan(p),current.restReasons?.[selected]);
   suggested.forEach(addPair);
   $("candidates").textContent="多天可補在同一天，也可分次補回。每列填一筆原日與補回日。\n"+(suggested.length?"已帶入 "+suggested.length+" 筆建議，優先採用異動表。請核對後儲存。\n":"")+
-    (audits[selected].gap?"查核日尚待補回 "+audits[selected].gap+" 小時。":"查核日無待補時數。");
+    (Object.values(audits[selected].repayments).filter(v=>v.owed).map(v=>v.text).join("\n")||
+    (audits[selected].gap?"查核日尚待補回 "+audits[selected].gap+" 小時。":"查核日無待補時數。"));
   $("editor").showModal();
 }
 function addPair(values){

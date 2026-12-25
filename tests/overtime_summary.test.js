@@ -244,6 +244,19 @@ test("連公事由同步到備註和通報，不改動時數或其他假別",()=
   assert.match(r.leave[1],/安全講習/);
   assert.deepEqual(r.calc,run(x).calc);
 });
+test("輪休公假附通報保留輪休假別，同一訓練不與一般公假合併",()=>{
+  const title="化學災害搶救基礎班訓練";
+  const x={top:["○□4□4","公8","○□8"],details:{
+    1:[["輪休","08–20","8",""],["輪休公假","08–12","4",title],["輪休公假","13–17","4",title]],
+    2:[["公假","08–17","8",title]],3:[["輪休公假","08–17","8",title]]},
+    notices:{1:[{source:"a",state:"符合"}]}};
+  assert.equal(run(x).events[0][1],"輪休公假 "+title);
+  assert.match(run(x).leave[0],/輪休公假8小時/);
+  assert.match(run(x).events[2][1],/輪休公假8小時/);
+  const course={title,public:true,reference:"通報甲",start:"2026-12-01",end:"2026-12-03"};
+  const r=run({...x,training:{1:course,2:course,3:course}});
+  assert.equal(notesText([r]),"甲\t12/01、03\t輪休公假 "+title+"\n\t12/02\t公假 "+title);
+});
 test("公假附通報只在備註省略時間，未附通報保留原明細",()=>{
   const x={top:["連公","公","公"],publicReasons:{1:"防火宣導進階班"},
     details:{2:[["公假","08–12","4","車禍救援進階班"],["公假","13–17","4","車禍救援進階班"]],
@@ -281,6 +294,61 @@ test("cross-month repayment stays out of official remarks",()=>{
   assert.equal(notesText([check("06-08")]),"甲\t\t無");
   assert.doesNotMatch(JSON.stringify(check("06-08").events),/跨月|救護/);
   assert.doesNotMatch(JSON.stringify(check("05-07").events),/11.27/);
+});
+test("異動表原日仍照原排且未指定補回日，僅提醒幹部，月底轉異常",()=>{
+  const item={...p,rest_sheet:[[2,1,"救護出勤",0]],rest_changes:[[2,[10],"missed","救護出勤","2026-12-02",""]],
+    details:{2:[["休息","10–12","2",""]]}};
+  const check=(day,changes={})=>auditRow({...item,...changes},rule,12,day,{2:[10,11]});
+  const r=check(2);
+  assert.deepEqual(r.issues,["2 日待幹部補登｜應補回 1 小時、已補回 0 小時、尚欠 1 小時"]);
+  assert.equal(r.state,"review");
+  assert.equal(r.hours,2);
+  assert.equal(r.moves.length,0);
+  assert.equal(r.events.length,0);
+  assert.match(check(3).errors.join(),/補回未完成/);
+  assert.match(check(3,{rest_changes:[[2,[10],"away","救護出勤","2026-12-02",""]]}).errors.join(),/補回未完成/);
+  assert.match(check(2,{details:{2:[["休息","11–13","2",""]]}}).errors.join(),/補回登打差異/);
+  assert.match(check(2,{warnings:["休息異動表未核實"]}).issues.join(),/異動待核/);
+});
+test("分次補回只算已到期且勤務明細相符的時數，結清解除提醒",()=>{
+  const plan={1:[10,11],2:[12,13,14],3:[12,13,14]};
+  const item={...p,workdays:3,top:["休0","休3","休3"],gaps:{1:2},capacity:{2:1,3:1},
+    rest_sheet:[[1,1,"救護",2],[1,1,"救護",3]],rest_changes:[2,3].flatMap(d=>[
+      [1,[8+d],"missed","救護","2026-12-01","2026-12-0"+d],
+      [d,[14],"paid","救護","2026-12-01","2026-12-0"+d]]),
+    details:{2:[["休息","12-15","3",""]],3:[["休息","12-15","3",""]]}};
+  const check=(through,changes={})=>auditRow({...item,...changes},{...rule,monthly:0},12,through,plan);
+  assert.match(check(2).later.join(),/待補回日.*應補回 2 小時、已補回 1 小時、尚欠 1 小時/);
+  assert.equal(check(3).state,"done");
+  assert.equal(check(3).repayments[1].paid,2);
+  const partial=check(3,{top:["休0","休3","休2"],details:{...item.details,3:[["休息","12-14","2",""]]},capacity:{2:1}});
+  assert.match(partial.errors.join(),/補回未完成.*已補回 1 小時、尚欠 1 小時/);
+  assert.equal(partial.issues.length,1);
+  const wrong=check(3,{details:{...item.details,3:[["休息","13-16","3",""]]}});
+  assert.match(wrong.errors.join(),/補回登打差異/);
+  assert.equal(wrong.repayments[1].paid,1);
+  const unrelated=check(3,{details:{...item.details,3:[]}});
+  assert.match(unrelated.issues.join(),/異動待核/);
+  assert.equal(unrelated.repayments[1],undefined);
+});
+test("個人查核只列一筆黃色待補登，保留原始時段，業務可篩選",()=>{
+  const fs=require("node:fs"),vm=require("node:vm");
+  const read=name=>fs.readFileSync(require.resolve("../WinPython_公務電腦使用包/static/"+name+".js"),"utf8");
+  const item={...p,rest_sheet:[[2,1,"救護出勤",0]],rest_changes:[[2,[10],"missed","救護出勤","2026-12-02",""]],
+    details:{2:[["休息","10–12","2",""]]}};
+  const plan={2:[10,11]},audit=auditRow(item,rule,12,2,plan);
+  const nodes={},el=(tag,text)=>({textContent:text,cells:[],append(...v){this.cells.push(...v);},
+    replaceChildren(...v){this.cells=v;}});
+  const ctx={el,$:id=>nodes[id]??=el(),person:()=>item,personPlan:()=>plan,month:()=>"115-12",
+    selected:0,through:2,audits:[audit],current:{},restCache:{},showLeaveError(){},loadRest(){}};
+  const src=read("overtime");
+  vm.runInNewContext(read("overtime_sheet")+"\n"+src.slice(src.indexOf("const states="),src.indexOf("const abnormal="))+
+    src.slice(src.indexOf("function render(){"),src.indexOf('$("copy").onclick'))+"\nrender();this.match=business.repayment[1](audits[0]);",ctx);
+  const day=nodes.days.cells[1];
+  assert.ok(ctx.match);
+  assert.equal(day.className,"warn");
+  assert.equal(day.cells[5].textContent,audit.issues[0]);
+  assert.match(day.cells[4].textContent,/10-12/);
 });
 test("settled carry stays internal even when an old move exists",()=>{
   const item={...p,top:["休2","休4","⊙"],rest_changes:[[1,[12],"away","火警","2026-12-01",""]],
@@ -735,6 +803,31 @@ test("retained personal evidence keeps login warning separate from audit",()=>{
   const missing=run({warnings:[expired],lower:["","公9",""],notices:{2:[{state:"符合"}]}});
   assert.ok(!missing.issues.includes("公假核准時段待確認"));
   assert.ok(!missing.issues.includes("來源待核"));
+});
+test("備註依訓練梯次與假別合併日期，複製同一格且保留逐日查核",()=>{
+  const course={public:true,title:"TP訓",reference:"通報甲",start:"2026-04-13",end:"2026-12-05"};
+  const label={day:1,span:"04/13-12/05",text:"TP訓練公假達內勤連續休假（跨月）",training:true};
+  const details={},training={};
+  for(let d=1;d<=9;d++){
+    details[d]=[d===2||d===4?["連休(公假)","08-20","8",""]:["公假","08-12","4",""]];
+    training[d]=d<=5?course:{...course,start:"2026-12-06",end:"2026-12-09"};
+  }
+  training[7]={...training[7],reference:""};
+  training[8]={...training[8],title:"車救"};
+  details[3].push(["公假","13-17","4","下午"]);
+  const x={top:Array(9).fill("公8"),lower:Array(9).fill(""),details,training,
+    office:{errors:{},pending:{},labels:[label]},notices:{5:[{state:"工時不符"}]}};
+  const r=run(x,9),before=JSON.stringify(r.events),text=notesText([r]);
+  assert.deepEqual(text.split("\n").slice(0,4),[
+    "甲\t04/13-12/05\t"+label.text,"\t12/01、03、05\t公假 TP訓",
+    "\t12/02、04\t連休公假 TP訓","\t12/06、09\t公假 TP訓"]);
+  assert.match(text,/12\/07\t公假4小時\(08-12\)/);
+  assert.match(text,/12\/08\t公假 車救/);
+  assert.equal(text.split("\n").length,6);
+  assert.equal(notesText([r]),text);
+  assert.equal(JSON.stringify(r.events),before);
+  assert.ok(r.events.some(([d])=>d===5));
+  assert.ok(r.issues.includes("通報工時不符"));
 });
 test("training summary precedes dates without changing audit flags",()=>{
   const label={day:1,span:"04/13-12/18",text:"TP訓練公假達內勤連續休假（跨月）",training:true};
