@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from ambulance_bot import site_observation as _observation
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2102,6 +2103,7 @@ def _only_added_volunteer(context, task):
 
 
 @observe_site_task("duty_work_log")
+@_observation.site_scope("duty_work_log")
 def run_task(
     server_url: str,
     worker_id: str,
@@ -2255,10 +2257,12 @@ def _execute_site_groups(server_url, request, site_groups, cancellation_event):
     group_results: list[tuple[object | None, list[object]] | None] = [None] * len(site_groups)
     parallel_limit = parallel_site_groups()
     print(f"[worker] task={request.task_id} parallel_site_groups={parallel_limit}", flush=True)
+    from ambulance_bot import site_observation
+
     with ThreadPoolExecutor(max_workers=parallel_limit) as executor:
         futures = {
             executor.submit(
-                _run_worker_site_group,
+                site_observation.bind(_run_worker_site_group),
                 server_url,
                 request.task_id,
                 site_group,
@@ -2542,14 +2546,17 @@ def _run_worker_site_group(
                     )
                     failed_results.append(result)
                     continue
-            last_result = _run_worker_site_with_browser_recovery(
-                server_url,
-                task_id,
-                site_key,
-                runner,
-                payload,
-                effective_cancellation_event,
-            )
+            from ambulance_bot import site_observation
+
+            with site_observation.site_scope(site_key):
+                last_result = _run_worker_site_with_browser_recovery(
+                    server_url,
+                    task_id,
+                    site_key,
+                    runner,
+                    payload,
+                    effective_cancellation_event,
+                )
             if _result_blocks_progress(last_result):
                 failed_results.append(last_result)
         finally:
@@ -2798,6 +2805,7 @@ def _run_worker_per_vehicle_site(
 
 
 @observe_mileage_task
+@_observation.site_scope("vehicle_mileage")
 def run_vehicle_task(
     server_url: str,
     worker_id: str,
@@ -2916,6 +2924,7 @@ def run_vehicle_task(
 
 
 @observe_site_task("fuel_record")
+@_observation.site_scope("fuel_record")
 def run_fuel_worker_task(
     server_url: str,
     worker_id: str,
@@ -3032,6 +3041,7 @@ def run_fuel_worker_task(
 
 
 @observe_site_task("volunteer_assist")
+@_observation.site_scope("volunteer_assist")
 def run_volunteer_assist_worker_task(
     server_url: str,
     worker_id: str,
@@ -3145,6 +3155,7 @@ def _run_worker_disinfection_vehicle(
 
 
 @observe_site_task("disinfection")
+@_observation.site_scope("disinfection")
 def run_disinfection_worker_task(
     server_url: str,
     worker_id: str,
@@ -3331,6 +3342,7 @@ def _run_worker_consumables_vehicle(
 
 
 @observe_site_task("consumables")
+@_observation.site_scope("consumables")
 def run_consumables_worker_task(
     server_url: str,
     worker_id: str,
@@ -3591,6 +3603,10 @@ def post_status(
     elif not vehicle_key and status in (f"{site_key}_saved", f"{site_key}_failed", f"{site_key}_prefilled"):
         payload.update(site_evidence(site_key))
     payload["status_event_id"] = uuid4().hex
+    if not vehicle_key and site_key and status in (f"{site_key}_saved", f"{site_key}_failed", f"{site_key}_prefilled"):
+        from ambulance_bot import site_observation
+
+        site_observation.attach(payload)
     outbox = worker_status_outbox()
     with _STATUS_DELIVERY_LOCK:
         try:
@@ -3746,7 +3762,11 @@ def _flush_status_outbox_locked(server_url: str, outbox: WorkerStatusOutbox) -> 
         retries = worker_status_post_retries()
         for attempt in range(retries):
             try:
-                _send_worker_status(server_url, task_id, body)
+                from ambulance_bot import site_observation
+
+                outgoing = site_observation.outgoing(body)
+                _send_worker_status(server_url, task_id, outgoing)
+                site_observation.acknowledge(outgoing)
             except urllib.error.HTTPError as exc:
                 last_error = exc
                 if _status_http_error_is_permanent(exc):

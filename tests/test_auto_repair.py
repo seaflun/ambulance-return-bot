@@ -476,5 +476,191 @@ def fixture_execute(workspace, program, arguments, heartbeat):
     return json.loads(result.stdout) if result.returncode == 0 else None
 
 
+class SiteObservationTests(__import__("unittest").TestCase):
+    def test_site_shadow_requires_independent_units_and_trusted_pins(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from ambulance_bot import auto_repair as repair
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "auto_repair"
+            folder.mkdir()
+            pin = dict(version="2026.12.25.1341", revision="a" * 64,
+                       flows=["login"], points=["login.1"])
+            info = dict(revision=pin["revision"], flow="login",
+                        rows={"login.1": ["b" * 64, "c" * 64, 30]})
+            body = dict(snapshot={"app_version": pin["version"]}, status="ok",
+                        event_id="first", occurred_at="2026-12-01", record_type="login",
+                        site_shadow=info)
+            repair._site_batch(root, body, None)
+            self.assertFalse(repair.site_shadow_summary(root))
+            (folder / "shadow-sites.json").write_text(json.dumps({"desktop": pin}))
+            for i, day in enumerate((1, 1, 2, 3, 4)):
+                body.update(event_id=str(i), occurred_at=f"2026-12-{day:02}")
+                repair._site_batch(root, body, None)
+            row, = repair.site_shadow_summary(root)
+            self.assertEqual((row["events"], row["samples"], row["last"]), (4, 3, "stable"))
+            self.assertEqual(row["baseline_state"], "ready")
+            # A new server-approved generation never inherits old samples.
+            field = dict(pin, realm="field", generation="20261225-01",
+                         approved={"login": ["login.1"]})
+            (folder / "shadow-sites.json").write_text(json.dumps({"desktop": field}))
+            body.update(event_id="new", occurred_at="2026-12-05")
+            repair._site_batch(root, body, None)
+            self.assertEqual(len(repair.site_shadow_summary(root)), 1)
+            info["generation"] = field["generation"]
+            repair._site_batch(root, body, None)
+            rows = repair.site_shadow_summary(root)
+            self.assertEqual({r["baseline_state"] for r in rows}, {"ready", "learning"})
+            self.assertEqual(sum(r["samples"] for r in rows), 4)
+            (folder / "shadow-sites.json").write_text(json.dumps({"desktop": pin}))
+            info.pop("generation")
+            info["rows"]["login.1"][0] = "d" * 64
+            body.update(event_id="next", occurred_at="2026-12-05")
+            repair._site_batch(root, body, None)
+            self.assertIn("control", [r["last"] for r in repair.site_shadow_summary(root)])
+            body.update(event_id="rejected", occurred_at="2026-12-06")
+            info["revision"] = "e" * 64
+            repair._site_batch(root, body, None)
+            self.assertEqual(sum(r["events"] for r in repair.site_shadow_summary(root)), 6)
+
+    def test_packaged_entrypoint_and_deferred_delivery(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock, patch
+        from ambulance_bot import site_observation as site
+
+        pin = dict(revision="a" * 64, points=["form.read.1"], realm="field",
+                   generation="sample-1234", version="2026.12.25.1711")
+        sampler = site.Sampler(pin)
+        driver = Mock()
+        driver.execute_script.return_value = ["kind", "structure"]
+
+        @site.observed("query")
+        def read_page():
+            site.probe(driver, "form.read.1")
+            return True
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(site, "installed", return_value=sampler):
+            with patch.object(site, "_queue_path", return_value=Path(tmp) / "test.db"):
+                self.assertTrue(read_page())
+                data = site.outgoing({"event_id": "next"})
+                self.assertEqual(data["site_reports"][0]["packet"]["flow"], "query")
+                self.assertEqual(data["site_reports"][0]["result"], "ok")
+                self.assertNotIn("structure", str(data))
+                site.acknowledge(data)
+                self.assertNotIn("site_reports", site.outgoing({}))
+
+    def test_rotating_thread_handoff_and_slow_probe(self):
+        from ambulance_bot import site_observation as site
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import Mock
+
+        keys = ["form." + str(i) for i in range(20)]
+        sampler = site.Sampler({"revision": "a" * 64, "points": keys})
+        driver = Mock()
+        driver.execute_script.return_value = ["input", "form"]
+        seen = set()
+
+        def collect():
+            for key in keys:
+                site.probe(driver, key)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for i in range(3):
+                ticks = iter(i * 61 + n // 2 for n in range(100))
+                with sampler.run("login", clock=lambda: next(ticks)):
+                    bound = site.bind(collect)
+                    pool.submit(bound).result()
+                    payload = {}
+                    site.attach(payload)
+                    seen.update(payload["site_shadow"]["rows"])
+                count = driver.execute_script.call_count
+                pool.submit(bound).result()
+                pool.submit(collect).result()
+                self.assertEqual(driver.execute_script.call_count, count)
+        self.assertEqual(seen, set(keys))
+
+    def test_shadow_sampling_is_bounded_and_context_local(self):
+        from ambulance_bot import site_observation as site
+        from unittest.mock import Mock
+
+        driver = Mock()
+        driver.execute_script.return_value = ["button", "form"]
+        points = ["login." + str(i) for i in range(12)]
+        sampler = site.Sampler({"revision": "a" * 64, "points": points})
+        times = iter(i // 2 for i in range(200))
+        payload = {}
+        with sampler.run("login", clock=lambda: next(times)):
+            for key in points:
+                site.probe(driver, key)
+            site.attach(payload)
+        self.assertEqual(driver.execute_script.call_count, 8)
+        self.assertEqual(len(payload["site_shadow"]["rows"]), 8)
+        other = {}
+        site.attach(other)
+        self.assertEqual(other, {})
+        with sampler.run("login", clock=lambda: 0):
+            for key in points:
+                site.probe(driver, key)
+        self.assertEqual(driver.execute_script.call_count, 9)
+
+    def test_isolation_and_consensus(self):
+        from ambulance_bot import site_observation as site
+        from unittest.mock import Mock
+
+        driver = Mock()
+        driver.execute_script.return_value = ["input", "form"]
+        site.probe(driver, "login")
+        driver.execute_script.assert_not_called()
+        book = site.Book()
+        for unit in ("a", "a", "b", "c", "d"):
+            with book.session(unit):
+                site.probe(driver, "login")
+                site.probe(driver, "login")
+        self.assertEqual(book.results[-1][-1], "stable")
+        self.assertEqual(len(book.results), 4)
+        for index, (signals, expected) in enumerate((
+            (["button", "form"], "control"),
+            (["input", "table"], "layout"),
+            (["button", "table"], "both"),
+            (None, "unknown"),
+        )):
+            driver.execute_script.return_value = signals
+            with book.session(str(index)):
+                site.probe(driver, "login")
+            self.assertEqual(book.results[-1][-1], expected)
+        driver.execute_script.side_effect = RuntimeError("private")
+        with book.session("failed"):
+            site.probe(driver, "login")
+        self.assertEqual(book.results[-1][-1], "unknown")
+        self.assertNotIn("private", repr(book.results))
+
+    def test_conflicting_units_cannot_teach_the_detector(self):
+        from ambulance_bot import site_observation as site
+
+        book = site.Book()
+        for unit, shape in enumerate(("a", "b", "a", "a")):
+            with book.session(str(unit)):
+                site.record("form", ["input", shape])
+        self.assertEqual(book.results[-1][-1], "conflict")
+
+    def test_scopes_and_failed_inputs(self):
+        from ambulance_bot import site_observation as site
+
+        book = site.Book()
+        with self.assertRaises(ValueError):
+            with book.session(""):
+                pass
+        with self.assertRaises(RuntimeError):
+            with book.session("one"):
+                site.record("login", ["a", ""])
+                raise RuntimeError()
+        site.record("disabled", ["input", "form"])
+        self.assertEqual(book.results, [("login", (), "unknown")])
+
+
 if __name__ == "__main__":
     unittest.main()

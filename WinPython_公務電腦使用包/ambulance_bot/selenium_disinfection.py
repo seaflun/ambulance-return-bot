@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import re
 import time
 from datetime import datetime
@@ -16,6 +17,7 @@ from .selenium_forms import normalize_hhmm_local
 def _set_disinfection_query_date(driver: webdriver.Chrome, date_text: str) -> None:
     from_value = f"{date_text} 00:00:00"
     to_value = f"{date_text} 23:59:59"
+    _site.probe(driver, "selenium_disinfection._set_disinfection_query_date.1")
     changed = driver.execute_script(
         """
         const fromValue = arguments[0];
@@ -41,6 +43,7 @@ def _set_disinfection_query_date(driver: webdriver.Chrome, date_text: str) -> No
 
 
 def _click_disinfection_query(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_disinfection._click_disinfection_query.1", ('_btnQuery',))
     return bool(
         driver.execute_script(
             """
@@ -58,6 +61,7 @@ def _click_disinfection_query(driver: webdriver.Chrome) -> bool:
 def _wait_for_disinfection_query_fields(driver: webdriver.Chrome, timeout: float = 4) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _site.probe(driver, "selenium_disinfection._wait_for_disinfection_query_fields.1", ('_txtFromDate', '_txtToDate'))
         if driver.execute_script("return !!document.getElementById('_txtFromDate') && !!document.getElementById('_txtToDate');"):
             return
         time.sleep(0.2)
@@ -67,6 +71,7 @@ def _wait_for_disinfection_query_fields(driver: webdriver.Chrome, timeout: float
 def _wait_for_disinfection_query_completed(driver: webdriver.Chrome, timeout: float = 3) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _site.probe(driver, "selenium_disinfection._wait_for_disinfection_query_completed.1")
         text = driver.execute_script("return document.body ? document.body.innerText : '';") or ""
         if "查無資料" in str(text):
             raise WebDriverException("missing disinfection detail: query returned no data")
@@ -79,6 +84,7 @@ def _wait_for_disinfection_query_completed(driver: webdriver.Chrome, timeout: fl
 def _wait_for_disinfection_detail_ready(driver: webdriver.Chrome, timeout: float = 3) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _site.probe(driver, "selenium_disinfection._wait_for_disinfection_detail_ready.1")
         ready = driver.execute_script(
             """
             return Array.from(document.querySelectorAll('select, input, button'))
@@ -122,6 +128,7 @@ def _open_disinfection_detail_for_case(
 
 
 def _disinfection_detail_rows(driver: webdriver.Chrome) -> list[dict[str, object]]:
+    _site.probe(driver, "selenium_disinfection._disinfection_detail_rows.1")
     rows = driver.execute_script(
         """
         return Array.from(document.querySelectorAll('tr')).map((tr, index) => ({
@@ -134,6 +141,7 @@ def _disinfection_detail_rows(driver: webdriver.Chrome) -> list[dict[str, object
 
 
 def _open_disinfection_detail_row(driver: webdriver.Chrome, row_index: int) -> bool:
+    _site.probe(driver, "selenium_disinfection._open_disinfection_detail_row.1")
     return bool(
         driver.execute_script(
                 """
@@ -299,6 +307,7 @@ def _set_disinfection_item_statuses(driver: webdriver.Chrome, items: list[str], 
     selected_ids = _disinfection_item_ids(items)
     if not selected_ids:
         return 0
+    _site.probe(driver, "selenium_disinfection._set_disinfection_item_statuses.1")
     return int(
         driver.execute_script(
             """

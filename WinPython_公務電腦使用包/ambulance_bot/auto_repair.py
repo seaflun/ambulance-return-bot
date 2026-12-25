@@ -627,24 +627,187 @@ def _observe_shadow(root, data, worker_task, pins, started):
     _shadow_store(root, source, version, data, worker_task, event_id, signals, verified, pins, started)
 
 
+def _site_batch(root, data, worker_task, *, standalone=None):
+    """Project accepted reports into shadow storage only. Never enqueue a repair."""
+    from datetime import datetime, timedelta, timezone
+
+    packet = data.get("site_shadow")
+    if not isinstance(packet, dict) or set(packet) - {"generation"} != {"revision", "flow", "rows"}:
+        return
+    directory = root / "auto_repair"
+    manifest = directory / "shadow-sites.json"
+    if not manifest.is_file():
+        manifest = Path(__file__).with_name("shadow-sites.json")
+    if not manifest.is_file():
+        return
+    if standalone is not None:
+        source, item = standalone
+        flow = packet["flow"]
+        event = item["id"]
+        unit = datetime.strptime(item["day"], "%Y-%m-%d").date().isoformat()
+        if (not re.fullmatch("[0-9a-f]{32}", event)
+                or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*[.][a-zA-Z0-9_]+|unbound", flow)):
+            return
+        version = data["version"]
+        verified = source == "desktop" and flow != "unbound" and item["result"] == "ok"
+    elif worker_task is None:
+        source = "desktop"
+        flow = data.get("record_type")
+        version = (data.get("snapshot") or {}).get("app_version")
+        event = data.get("event_id")
+        day = datetime.fromisoformat(data["occurred_at"])
+        if day.tzinfo:
+            day = day.astimezone(timezone(timedelta(hours=8)))
+        unit = day.date().isoformat()
+        verified = data.get("status") in ("ok", "completed")
+    else:
+        source = "worker"
+        task = worker_task["task"]
+        if (not data.get("claim_id") or data.get("vehicle_key")
+                or str(task.get("case_id", "")).startswith("REPAIR-LAB-")):
+            return
+        flow = data.get("site_key")
+        if data.get("status") not in (f"{flow}_saved", f"{flow}_failed", f"{flow}_prefilled"):
+            return
+        version = data.get("package_version")
+        event = data.get("status_event_id")
+        unit = task.get("task_id")
+        verified = data["status"] == f"{flow}_saved"
+    pin = json.loads(manifest.read_text(encoding="utf-8-sig"))[source]
+    revision = packet["revision"]
+    if (not all(isinstance(x, str) and 0 < len(x) <= 256 for x in (unit, event, version, flow))
+            or version != pin["version"] or revision != pin["revision"]
+            or not re.fullmatch("[0-9a-f]{64}", revision)
+            or packet["flow"] != flow or flow not in pin["flows"]):
+        return
+    realm = pin.get("realm", "isolated")
+    generation = pin.get("generation", "")
+    points = set(pin["points"])
+    if realm == "field":
+        if (not isinstance(generation, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,48}", generation)
+                or packet.get("generation") != generation):
+            return
+        points.intersection_update(pin.get("approved", {}).get(flow, []))
+    elif realm != "isolated" or generation or "generation" in packet:
+        return
+    rows = packet["rows"]
+    if not isinstance(rows, dict) or not 1 <= len(rows) <= 8:
+        return
+    for key, values in rows.items():
+        if (key not in points or not isinstance(values, list) or len(values) not in (1, 3)
+                or type(values[-1]) is not int or not 0 <= values[-1] <= 60000000
+                or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in values[:-1])):
+            return
+
+    directory.mkdir(exist_ok=True, parents=True)
+    sample = sha256(unit.encode()).hexdigest()
+    event_hash = sha256(event.encode()).hexdigest()
+    with closing(sqlite3.connect(directory / "shadow-sites.sqlite3", timeout=0.05)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS site_history(
+            scope TEXT, source TEXT, version TEXT, flow TEXT, point TEXT, sample TEXT,
+            event TEXT, control TEXT, layout TEXT, elapsed_us INTEGER, decision TEXT,
+            PRIMARY KEY(scope,event), UNIQUE(scope,sample))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS site_baseline(
+            scope TEXT PRIMARY KEY, realm TEXT, generation TEXT, state TEXT,
+            control TEXT, layout TEXT)""")
+        for key, values in rows.items():
+            identity = [source, version, revision, flow, key, realm, generation]
+            scope = sha256(json.dumps(identity).encode()).hexdigest()
+            a, b = values[:2] if len(values) == 3 else (None, None)
+            anchor = db.execute("SELECT state,control,layout FROM site_baseline WHERE scope=?",
+                                (scope,)).fetchone()
+            if not verified:
+                status = "verify"
+            elif not a:
+                status = "unknown"
+            elif not anchor or anchor[0] == "learning":
+                status = "seed"
+            elif anchor[0] == "conflict":
+                status = "conflict"
+            else:
+                status = ("stable", "control", "layout", "both")[
+                    (a != anchor[1]) + 2 * (b != anchor[2])
+                ]
+            inserted = db.execute("INSERT OR IGNORE INTO site_history VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                  (scope, source, version, flow, key, sample, event_hash, a, b, values[-1], status))
+            if not inserted.rowcount:
+                continue
+            if status == "seed":
+                seeds = db.execute("""SELECT control,layout FROM site_history
+                    WHERE scope=? AND decision='seed' LIMIT 3""", (scope,)).fetchall()
+                state = "conflict" if len(set(seeds)) > 1 else "ready" if len(seeds) == 3 else "learning"
+                db.execute("INSERT OR REPLACE INTO site_baseline VALUES(?,?,?,?,?,?)",
+                           (scope, realm, generation, state, a if state == "ready" else None,
+                            b if state == "ready" else None))
+            elif not anchor:
+                db.execute("INSERT OR IGNORE INTO site_baseline VALUES(?,?,?,'learning',NULL,NULL)",
+                           (scope, realm, generation))
+
+
+def site_shadow_summary(root):
+    path = root / "auto_repair" / "shadow-sites.sqlite3"
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+        db.row_factory = sqlite3.Row
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='site_baseline'").fetchone():
+            db.execute("""CREATE TEMP VIEW site_baseline AS SELECT NULL AS scope, NULL AS state,
+                       NULL AS realm, NULL AS generation WHERE 0""")
+        return [dict(row) for row in db.execute("""SELECT source,version,flow,point AS component,
+            coalesce(b.state,'legacy') AS baseline_state, b.realm, b.generation,
+            substr(scope,1,12) AS scope_id,count(*) AS events,sum(decision='seed') AS samples,
+            sum(decision IN ('control','layout','both')) AS changes,
+            sum(decision='verify') AS verify,sum(decision='unknown') AS unknown,
+            sum(decision='conflict') AS conflicts,avg(elapsed_us) AS mean_us,
+            (SELECT decision FROM site_history WHERE scope=h.scope ORDER BY rowid DESC LIMIT 1) AS last
+            FROM site_history h LEFT JOIN site_baseline b USING(scope) GROUP BY scope ORDER BY source,flow,point""")]
+
+
 def shadow_response(response, root, data, *, worker_task=None):
     """Only observe completed API calls. No repair queue or release interface."""
-    if not (data.get("record_type") in ("login", "tool_action_finished") if worker_task is None
+    if "site_reports" not in data and "site_shadow" not in data and not (data.get("record_type") in ("login", "tool_action_finished") if worker_task is None
             else data.get("site_key") in (*_SHADOW_WORKER_SITES, "vehicle_mileage")
             and "ppe_signals" in data):
         return response
 
     def observe():
         started = time.perf_counter_ns()
+        if data.get("synthetic") or data.get("test"):
+            return
+        reports = data.get("site_reports")
+        if isinstance(reports, list) and 0 < len(reports) <= 4:
+            for item in reports:
+                try:
+                    if worker_task is None:
+                        source, version = "desktop", data["snapshot"]["app_version"]
+                    else:
+                        if (not data.get("claim_id")
+                                or str(worker_task["task"].get("case_id", "")).startswith("REPAIR-LAB-")):
+                            continue
+                        source, version = "worker", data["package_version"]
+                    _site_batch(root, {"version": version, "site_shadow": item["packet"]},
+                                None, standalone=(source, item))
+                except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
+                    logging.getLogger(__name__).warning("Deferred site observation unavailable")
+        if "site_shadow" in data:
+            try:
+                _site_batch(root, data, worker_task)
+            except Exception:  # noqa: BLE001 - keep optional telemetry independent of legacy observations
+                logging.getLogger(__name__).warning("Site shadow unavailable")
         try:
             if os.getenv("AUTO_REPAIR_MODE") == "shadow":
                 pins = {k.removeprefix("AUTO_REPAIR_SHADOW_"): v for k, v in os.environ.items()
                         if k.startswith("AUTO_REPAIR_SHADOW_")}
             else:
                 manifest = root / "auto_repair" / "shadow-pins.json"
-                if not manifest.is_file():
-                    return
-                pins = json.loads(manifest.read_text(encoding="utf-8-sig"))
+                pins = json.loads(manifest.read_text(encoding="utf-8-sig")) if manifest.is_file() else {}
+                bundled = Path(__file__).with_name("shadow-pins.json")
+                if bundled.is_file():
+                    shipped = json.loads(bundled.read_text(encoding="utf-8-sig"))
+                    version = data.get("package_version") or (data.get("snapshot") or {}).get("app_version")
+                    if version and shipped.get("LOGIN", "").startswith(str(version) + ":"):
+                        pins = shipped
             _observe_shadow(root, data, worker_task, pins, started)
         except Exception:
             logging.getLogger(__name__).warning("Shadow observation unavailable")

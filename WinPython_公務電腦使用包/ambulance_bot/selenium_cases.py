@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 from datetime import datetime, timedelta
 
 from selenium import webdriver
@@ -39,6 +40,7 @@ def _extract_selected_case_form(driver: webdriver.Chrome) -> dict[str, object]:
       personnel: Array.from(new Set(people)),
     };
     """
+    _site.probe(driver, "selenium_cases._extract_selected_case_form.1")
     result = driver.execute_script(script)
     return dict(result or {})
 
@@ -76,6 +78,7 @@ def _set_case_query_date_range(
         start_at = end_at - timedelta(hours=24)
     start_date = _roc_date(start_at)
     end_date = _roc_date(end_at)
+    _site.probe(driver, "selenium_cases._set_case_query_date_range.1")
     driver.execute_script(
         """
         const startDate = arguments[0];
@@ -165,6 +168,7 @@ def _extract_emergency_cases(driver: webdriver.Chrome) -> list[dict[str, str]]:
     }
     return cases;
     """
+    _site.probe(driver, "selenium_cases._extract_emergency_cases.1")
     cases = driver.execute_script(script)
     if not isinstance(cases, list):
         return []
@@ -189,6 +193,7 @@ def _case_lookup_total_pages(driver: webdriver.Chrome) -> int:
     return Number.isFinite(total) ? Math.max(1, Math.ceil(total / 10)) : 1;
     """
     try:
+        _site.probe(driver, "selenium_cases._case_lookup_total_pages.1")
         return max(1, int(driver.execute_script(script)))
     except (TypeError, ValueError, WebDriverException):
         return 1
@@ -228,6 +233,7 @@ def _click_next_page_if_present(driver: webdriver.Chrome) -> bool:
     return true;
     """
     try:
+        _site.probe(driver, "selenium_cases._click_next_page_if_present.1")
         return bool(driver.execute_script(script))
     except WebDriverException:
         return False

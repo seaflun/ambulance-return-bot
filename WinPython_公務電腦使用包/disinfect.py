@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import os
 import re
 from io import BytesIO
@@ -51,6 +52,7 @@ def wait_until_logged_in(driver: webdriver.Chrome, timeout: int = 15) -> None:
             raise RuntimeError("帳號、密碼或驗證碼錯誤，消毒系統拒絕登入")
         return state == "success"
 
+    _site.probe(wait, "disinfect.wait_until_logged_in.1")
     wait.until(login_completed)
 
 
@@ -102,6 +104,7 @@ def login_and_get_driver(
 
                 if attempt < MAX_LOGIN_ATTEMPTS:
                     driver.get(URL)
+                    _site.probe(driver, "disinfect.login_and_get_driver.open.1")
 
         raise RuntimeError("消毒紀錄登入失敗，已重新整理並重試 3 次：" + "；".join(errors))
     except TaskCancellationError:
@@ -178,17 +181,22 @@ def _mask_login_account(account: str) -> str:
 
 def _login_once(driver: webdriver.Chrome, account: str, password: str, attempt: int) -> None:
     driver.get(URL)
+    _site.probe(driver, "disinfect._login_once.open.1")
     wait = WebDriverWait(driver, 15)
 
+    _site.probe(wait, "disinfect._login_once.1")
     username = wait.until(EC.element_to_be_clickable((By.ID, "_txtUsername")))
     username.clear()
     username.send_keys(account)
 
+    _site.probe(wait, "disinfect._login_once.2")
     password_input = wait.until(EC.element_to_be_clickable((By.ID, "_txtPassword")))
     password_input.clear()
     password_input.send_keys(password)
 
+    _site.probe(wait, "disinfect._login_once.3")
     captcha = wait.until(EC.visibility_of_element_located((By.ID, "capt")))
+    _site.probe(wait, "disinfect._login_once.4", ('capt',))
     wait.until(
         lambda d: d.execute_script(
             """
@@ -207,14 +215,17 @@ def _login_once(driver: webdriver.Chrome, account: str, password: str, attempt: 
     if not code:
         raise RuntimeError("驗證碼 OCR 未辨識到數字")
 
+    _site.probe(wait, "disinfect._login_once.5")
     code_input = wait.until(EC.element_to_be_clickable((By.ID, "txtUserCode")))
     code_input.clear()
     code_input.send_keys(code)
 
+    _site.probe(wait, "disinfect._login_once.6")
     wait.until(EC.element_to_be_clickable((By.ID, "_btnOK"))).click()
 
 
 def _is_login_page(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "disinfect._is_login_page.1", ('_btnOK', 'capt'))
     return bool(
         driver.execute_script(
             """
@@ -233,6 +244,7 @@ def _is_disinfection_login_error_page(driver: webdriver.Chrome) -> bool:
 
 
 def _disinfection_login_state(driver: webdriver.Chrome) -> str:
+    _site.probe(driver, "disinfect._disinfection_login_state.1", ('R_content', '_btnOK', '_txtPassword', '_txtUsername', 'capt'))
     snapshot = driver.execute_script(
         """
         return {

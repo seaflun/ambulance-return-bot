@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import re
 import time
 from decimal import Decimal, InvalidOperation
@@ -22,6 +23,7 @@ from .selenium_forms import (
 
 def _fuel_query_period(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "selenium_fuel._fuel_query_period.1", ('FuelUseYM',))
         return str(
             driver.execute_script(
                 "return document.getElementById('FuelUseYM') ? document.getElementById('FuelUseYM').value : '';"
@@ -39,6 +41,7 @@ def ensure_fuel_query_period(
     read_period: Callable[[webdriver.Chrome], str],
     results_refreshed: Callable[[webdriver.Chrome, str], bool],
 ) -> str:
+    _site.probe(driver, "selenium_fuel.ensure_fuel_query_period.1", ('FuelUseYM', 'grid'))
     query_result = dict(
         driver.execute_script(
             """
@@ -170,6 +173,7 @@ def ensure_fuel_query_period(
 
 def _fuel_query_results_refreshed(driver: webdriver.Chrome, target_period: str) -> bool:
     try:
+        _site.probe(driver, "selenium_fuel._fuel_query_results_refreshed.1")
         result = dict(
             driver.execute_script(
                 """
@@ -216,6 +220,7 @@ def _click_fuel_card_register(driver: webdriver.Chrome, vehicle_labels: str | li
     result: dict[str, object] = {}
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
+        _site.probe(driver, "selenium_fuel._click_fuel_card_register.1")
         result = dict(
             driver.execute_script(
                 """
@@ -256,6 +261,7 @@ def _click_fuel_card_register(driver: webdriver.Chrome, vehicle_labels: str | li
 
 
 def _click_fuel_add_row(driver: webdriver.Chrome) -> None:
+    _site.probe(driver, "selenium_fuel._click_fuel_add_row.1")
     clicked = bool(
         driver.execute_script(
             """
@@ -285,6 +291,7 @@ def _wait_for_fuel_driver_value(
     deadline = time.monotonic() + max(float(timeout), 0)
     candidate_names: list[str] = []
     while True:
+        _site.probe(driver, "selenium_fuel._wait_for_fuel_driver_value.1")
         script_text = str(
             driver.execute_script(
                 "return Array.from(document.scripts).map(script => String(script.textContent || '')).join('\\n');"
@@ -321,6 +328,7 @@ def _fuel_grid_matching_row_indices(
     driver: webdriver.Chrome,
     request: AmbulanceReturnRequest,
 ) -> list[int]:
+    _site.probe(driver, "selenium_fuel._fuel_grid_matching_row_indices.1", ('grid',))
     rows = driver.execute_script(
         """
         const grid = window.jQuery ? jQuery('#grid').data('kendoGrid') : null;
@@ -385,6 +393,7 @@ def _fill_fuel_grid_record(
     fuel = request.fuel_record
     driver_name = fuel.driver or request.driver
     driver_value = _wait_for_fuel_driver_value(driver, driver_name)
+    _site.probe(driver, "selenium_fuel._fill_fuel_grid_record.1", ('grid',))
     result = driver.execute_script(
         """
         const fuel = arguments[0];
@@ -448,6 +457,7 @@ def _fill_fuel_grid_record(
 
 def _assert_fuel_grid_record_present(driver: webdriver.Chrome, request: AmbulanceReturnRequest) -> None:
     fuel = request.fuel_record
+    _site.probe(driver, "selenium_fuel._assert_fuel_grid_record_present.1")
     present = bool(
         driver.execute_script(
             """

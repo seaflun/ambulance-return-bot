@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import errno
 import hashlib
 from contextvars import ContextVar
@@ -452,6 +453,7 @@ def run_vehicle_mileage_task(
             _release_selenium_session(f"vehicle_mileage {request.task_id}")
 
 
+@_site.observed("selenium_local.query_daily_vehicle_mileages", completed=True)
 def query_daily_vehicle_mileages(
     targets: list[dict[str, object]],
     artifacts_dir: Path,
@@ -569,6 +571,7 @@ def _read_daily_vehicle_mileage_for_month(
     target_month: str,
 ) -> dict[str, str]:
     driver.get("https://ppe.tyfd.gov.tw/CarRecord/List")
+    _site.probe(driver, "selenium_local._read_daily_vehicle_mileage_for_month.open.1")
     if not _wait_for_ppe_vehicle_mileage_page(driver, timeout=12):
         raise WebDriverException("PPE session returned to login page before vehicle mileage query")
     _select_daily_vehicle_mileage_month(driver, target_month)
@@ -602,6 +605,7 @@ def _daily_vehicle_mileage_record_matches_month(record: dict[str, str], target_m
 def _select_daily_vehicle_mileage_month(driver: webdriver.Chrome, target_month: str) -> None:
     # PPE restores the previous form state before completing its initial query.
     # Wait for that query so the delayed restore cannot overwrite the chosen month.
+    _site.probe(driver, "selenium_local._select_daily_vehicle_mileage_month.1", ('grid',))
     WebDriverWait(driver, 20).until(
         lambda current: current.execute_script(
             """
@@ -611,6 +615,7 @@ def _select_daily_vehicle_mileage_month(driver: webdriver.Chrome, target_month: 
         ),
         "車輛里程查詢頁的初始查詢尚未完成。",
     )
+    _site.probe(driver, "selenium_local._select_daily_vehicle_mileage_month.2", ('period',))
     result = dict(
         driver.execute_script(
             r"""
@@ -658,6 +663,7 @@ def _daily_vehicle_mileage_failure(target: dict[str, object], exc: Exception) ->
 
 
 def _extract_latest_vehicle_mileage_record(driver: webdriver.Chrome) -> dict[str, str]:
+    _site.probe(driver, "selenium_local._extract_latest_vehicle_mileage_record.1", ('grid',))
     result = driver.execute_script(
         """
         const grid = window.$ && $("#grid").data("kendoGrid");
@@ -908,6 +914,7 @@ def run_disinfection_task(
             _release_selenium_session(f"disinfection {request.task_id}")
 
 
+@_site.observed("selenium_local.query_duty_emergency_cases", completed=True)
 def query_duty_emergency_cases(
     artifacts_dir: Path,
     lookup_range: str = "24h",
@@ -1008,6 +1015,7 @@ class VolunteerNotConfirmed(RuntimeError):
 def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
     case_token = f"(^w^){record['case_id']}(^w^)"
     prefix = f"Submit_SetSelectedRowData(frm,'wap119.RPS04060U','{record['record_id']}{case_token}"
+    _site.probe(driver, "selenium_local._open_volunteer_edit.1", ('_btnUpdate',))
     buttons = [button for button in driver.find_elements(By.ID, "_btnUpdate")
                if case_token in (button.get_dom_attribute("onclick") or "")]
     if len(buttons) != 1 or not buttons[0].get_dom_attribute("onclick").strip().startswith(prefix):
@@ -1015,13 +1023,17 @@ def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
     if buttons[0].get_attribute("value") != "修改":
         raise RuntimeError("無法唯一定位原工作紀錄修改按鈕。")
     buttons[0].click()
+    _site.probe(driver, "selenium_local._open_volunteer_edit.2")
     WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
+    _site.probe(driver, "selenium_local._open_volunteer_edit.3")
     WebDriverWait(driver, 12).until(EC.visibility_of_element_located((By.ID, "_areStatus")))
     snapshot = _duty_work_log_snapshot(driver)
+    _site.probe(driver, "selenium_local._open_volunteer_edit.4", ('_selDeptno',))
     unit = Select(driver.find_element(By.ID, "_selDeptno")).first_selected_option.text.strip()
     if ("RPS04060U" not in driver.title or unit != record["unit"]
             or any(record.get(k) != v for k, v in snapshot.items())):
         raise RuntimeError("修改表單與原工作紀錄不符，停止補登。")
+    _site.probe(driver, "selenium_local._open_volunteer_edit.5", ('_areStatus',))
     field = driver.find_element(By.ID, "_areStatus")
     if field.get_property("value") != record["status"]:
         raise RuntimeError("原處理情形已變動，停止補登。")
@@ -1031,11 +1043,14 @@ def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
 
 
 def _save_volunteer_update(driver) -> None:
+    _site.probe(driver, "selenium_local._save_volunteer_update.1", ('_btnSave',))
     buttons = driver.find_elements(By.ID, "_btnSave")
     if len(buttons) != 1 or buttons[0].get_attribute("value") != "儲存":
         raise RuntimeError("無法唯一定位修改頁儲存按鈕。")
     buttons[0].click()
+    _site.probe(driver, "selenium_local._save_volunteer_update.2")
     WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
+    _site.probe(driver, "selenium_local._save_volunteer_update.3")
     WebDriverWait(driver, 12).until(EC.text_to_be_present_in_element((By.TAG_NAME, "body"), "UPD-000"))
 
 
@@ -1074,6 +1089,7 @@ def _append_duty_volunteer(driver, request, record, artifacts_dir, cancel_check,
     return saved[0]
 
 
+@_site.observed("selenium_local.query_duty_case_for_civilpower", completed=True)
 def query_duty_case_for_civilpower(
     request: AmbulanceReturnRequest,
     artifacts_dir: Path,
@@ -1137,6 +1153,7 @@ def query_duty_case_for_civilpower(
         _quit_driver(driver)
 
 
+@_site.observed("selenium_local.lookup_synced_credential_id_number", completed=True)
 def lookup_synced_credential_id_number(artifacts_dir: Path, lookup_range: str = "24h") -> SyncedCredentialIdLookupResult:
     credentials = list_saved_duty_automation_credentials()
     if not credentials:
@@ -1628,6 +1645,7 @@ def _open_duty_work_log_case_picker(
         )
 
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
+    _site.probe(driver, "selenium_local._open_duty_work_log_case_picker.open.1")
     _click_by_text_or_id(driver, ["_btnInsert"], ["\u65b0\u589e"])
     _click_by_text_or_id(driver, ["_btnReCallntman"], ["\u7531\u6848\u4ef6\u5e36\u5165"])
     _switch_to_window_containing(driver, "_txtSDATE")
@@ -1650,6 +1668,7 @@ def _add_duty_work_log_entry(
 ) -> SeleniumRunResult:
     _report_progress(progress, "新增工作紀錄")
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
+    _site.probe(driver, "selenium_local._add_duty_work_log_entry.open.1")
     _click_by_text_or_id(driver, ["_btnInsert"], ["\u65b0\u589e"])
     _report_progress(progress, "由案件帶入")
     _click_by_text_or_id(driver, ["_btnReCallntman"], ["\u7531\u6848\u4ef6\u5e36\u5165"])
@@ -1840,6 +1859,7 @@ def _duty_work_log_logout_notice(text: object) -> bool:
 
 
 def _duty_work_log_page_signed_out(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_local._duty_work_log_page_signed_out.1", ('_txtPassword', '_txtUsername'))
     page = driver.execute_script(
         "return {login: !!document.getElementById('_txtUsername') "
         "&& !!document.getElementById('_txtPassword'), "
@@ -1979,17 +1999,21 @@ def _query_duty_work_logs_once(
                         f"{end_day.year - 1911:03d}{end_day:%m%d}")
     try:
         driver.get(_ap_url(DUTY_WORK_LOG_AP))
+        _site.probe(driver, "selenium_local._query_duty_work_logs_once.open.1")
     except TimeoutException as exc:
         raise TimeoutException("開啟工作紀錄查詢頁逾時") from exc
 
     def query_form_ready(d: webdriver.Chrome) -> bool:
+        _site.probe(d, "selenium_local.query_form_ready.1", ('_btnQuery',))
         if d.find_elements(By.ID, "_btnQuery"):
             return True
         if _duty_work_log_page_signed_out(d):
             raise _DutyWorkLogSignedOut("勤務網站顯示已登出或要求重新登入。")
         return False
 
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.1")
     WebDriverWait(driver, 12).until(query_form_ready, "工作紀錄查詢頁載入逾時（等待查詢按鈕 _btnQuery）")
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.2")
     ready = driver.execute_script(
         """
         const values = {_txtSDATE: arguments[0], _txtEDATE: arguments[1] || arguments[0],
@@ -2005,14 +2029,17 @@ def _query_duty_work_logs_once(
     if cancel_check:
         cancel_check()
     observe_control(driver, "duty_work_log")
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.3", ('_btnQuery',))
     query_button = driver.find_element(By.ID, "_btnQuery")
     try:
         _click_by_text_or_id(driver, ["_btnQuery"], ["查詢"])
     except TimeoutException as exc:
         raise TimeoutException("送出工作紀錄查詢逾時（點選 _btnQuery）") from exc
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.4")
     WebDriverWait(driver, 12).until(EC.staleness_of(query_button), "工作紀錄查詢送出後頁面更新逾時（等待原查詢按鈕 _btnQuery 失效）")
 
     def query_result_ready(d: webdriver.Chrome) -> bool:
+        _site.probe(d, "selenium_local.query_result_ready.1", ('_btnQuery',))
         page = d.execute_script(
             "if (document.readyState !== 'complete' || !document.body) return false; "
             "const text = document.body.innerText; "
@@ -2024,9 +2051,11 @@ def _query_duty_work_logs_once(
             raise _DutyWorkLogSignedOut("查詢工作紀錄時，勤務網站顯示已登出或要求重新登入。")
         return page is True
 
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.5")
     WebDriverWait(driver, 30).until(
         query_result_ready, "工作紀錄查詢結果確認逾時（文件未載入完成或未取得查詢完成／查無資料回覆）",
     )
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.6", ('_btnUpdate', 'pageSelect'))
     payload = driver.execute_script(
         """
         const page = document.getElementById('pageSelect');
@@ -2047,6 +2076,7 @@ def _query_duty_work_logs_once(
 
 
 def _duty_work_log_snapshot(driver: webdriver.Chrome) -> dict[str, str]:
+    _site.probe(driver, "selenium_local._duty_work_log_snapshot.1")
     result = driver.execute_script(
         """
         function value(id) { const el = document.getElementById(id); return el ? String(el.value || '') : null; }
@@ -2152,17 +2182,23 @@ def _ensure_ppe_session(
         raise WebDriverException("missing PPE login credentials")
     for username, password in credential_attempts:
         driver.get(target_url)
+        _site.probe(driver, "selenium_local._ensure_ppe_session.open.1")
         if wait_for_target(driver, timeout=8):
             return True
         if not _is_ppe_login_page(driver):
             continue
+        _site.probe(driver, "selenium_local._ensure_ppe_session.1", ('Account',))
         driver.find_element(By.ID, "Account").clear()
+        _site.probe(driver, "selenium_local._ensure_ppe_session.2", ('Account',))
         driver.find_element(By.ID, "Account").send_keys(username)
+        _site.probe(driver, "selenium_local._ensure_ppe_session.3", ('Password',))
         driver.find_element(By.ID, "Password").clear()
+        _site.probe(driver, "selenium_local._ensure_ppe_session.4", ('Password',))
         driver.find_element(By.ID, "Password").send_keys(password)
         _click_ppe_login(driver)
         if _wait_for_ppe_login_result(driver, timeout=12):
             driver.get(target_url)
+            _site.probe(driver, "selenium_local._ensure_ppe_session.open.2")
         if wait_for_target(driver, timeout=12):
             return True
         time.sleep(1)
@@ -2212,6 +2248,7 @@ def _append_ppe_duty_attempts(attempts: list[tuple[str, str]], candidates: list[
 
 
 def _click_ppe_login(driver: webdriver.Chrome) -> None:
+    _site.probe(driver, "selenium_local._click_ppe_login.1", ('btnSubmit',))
     clicked = driver.execute_script(
         """
         const candidates = [
@@ -2228,6 +2265,7 @@ def _click_ppe_login(driver: webdriver.Chrome) -> None:
         """
     )
     if not clicked:
+        _site.probe(driver, "selenium_local._click_ppe_login.2", ('Password',))
         driver.find_element(By.ID, "Password").submit()
 
 
@@ -2264,6 +2302,7 @@ def _click_duty_work_log_save(
     _assert_automation_write_allowed()
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "selenium_local._click_duty_work_log_save.1")
     result = driver.execute_script(
         """
         const controls = Array.from(document.querySelectorAll('input, button, a'));
@@ -2296,6 +2335,7 @@ def _click_duty_work_log_save(
 
 
 def _is_ppe_login_page(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_local._is_ppe_login_page.1", ('Account', 'Password'))
     return bool(
         driver.execute_script(
             "return !!document.getElementById('Account') && !!document.getElementById('Password');"
@@ -2304,6 +2344,7 @@ def _is_ppe_login_page(driver: webdriver.Chrome) -> bool:
 
 
 def _is_ppe_vehicle_mileage_page(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_local._is_ppe_vehicle_mileage_page.1", ('Account', 'Password'))
     return bool(
         driver.execute_script(
             """
@@ -2317,6 +2358,7 @@ def _is_ppe_vehicle_mileage_page(driver: webdriver.Chrome) -> bool:
 
 
 def _is_ppe_fuel_record_page(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_local._is_ppe_fuel_record_page.1", ('Account', 'FuelUseYM', 'Password'))
     return bool(
         driver.execute_script(
             """
@@ -2329,6 +2371,7 @@ def _is_ppe_fuel_record_page(driver: webdriver.Chrome) -> bool:
 
 
 def _is_ppe_fuel_record_detail_page(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "selenium_local._is_ppe_fuel_record_detail_page.1", ('Account', 'Password', 'grid'))
     return bool(
         driver.execute_script(
             """
@@ -2347,6 +2390,7 @@ def _is_ppe_fuel_record_detail_page(driver: webdriver.Chrome) -> bool:
 
 def _wait_for_ppe_vehicle_mileage_page(driver: webdriver.Chrome, timeout: int = 12) -> bool:
     try:
+        _site.probe(driver, "selenium_local._wait_for_ppe_vehicle_mileage_page.1")
         WebDriverWait(driver, timeout).until(
             lambda current: _is_ppe_vehicle_mileage_page(current) or _is_ppe_login_page(current)
         )
@@ -2357,6 +2401,7 @@ def _wait_for_ppe_vehicle_mileage_page(driver: webdriver.Chrome, timeout: int = 
 
 def _wait_for_ppe_fuel_record_page(driver: webdriver.Chrome, timeout: int = 12) -> bool:
     try:
+        _site.probe(driver, "selenium_local._wait_for_ppe_fuel_record_page.1")
         WebDriverWait(driver, timeout).until(
             lambda current: _is_ppe_fuel_record_page(current) or _is_ppe_login_page(current)
         )
@@ -2367,6 +2412,7 @@ def _wait_for_ppe_fuel_record_page(driver: webdriver.Chrome, timeout: int = 12) 
 
 def _wait_for_ppe_fuel_record_detail_page(driver: webdriver.Chrome, timeout: int = 12) -> bool:
     try:
+        _site.probe(driver, "selenium_local._wait_for_ppe_fuel_record_detail_page.1")
         WebDriverWait(driver, timeout).until(
             lambda current: _is_ppe_fuel_record_detail_page(current) or _is_ppe_login_page(current)
         )
@@ -2377,6 +2423,7 @@ def _wait_for_ppe_fuel_record_detail_page(driver: webdriver.Chrome, timeout: int
 
 def _wait_for_ppe_login_result(driver: webdriver.Chrome, timeout: int = 12) -> bool:
     try:
+        _site.probe(driver, "selenium_local._wait_for_ppe_login_result.1")
         WebDriverWait(driver, timeout).until(
             lambda current: _is_ppe_login_error_page(current)
             or _is_ppe_vehicle_mileage_page(current)
@@ -2389,6 +2436,7 @@ def _wait_for_ppe_login_result(driver: webdriver.Chrome, timeout: int = 12) -> b
 
 def _is_ppe_login_error_page(driver: webdriver.Chrome) -> bool:
     try:
+        _site.probe(driver, "selenium_local._is_ppe_login_error_page.1")
         return _is_ppe_login_error_text(
             driver.execute_script("return document.body ? document.body.innerText : ''; ")
         )
@@ -2484,6 +2532,7 @@ def _prepare_fuel_record_form(
     fuel.validate_unit_price()
     _report_progress(progress, "開啟登打油耗")
     driver.get("https://ppe.tyfd.gov.tw/FUC04100/Query")
+    _site.probe(driver, "selenium_local._prepare_fuel_record_form.open.1")
     if not _wait_for_ppe_fuel_record_page(driver, timeout=12):
         raise WebDriverException("PPE session returned to login page before fuel record query")
     previous_request = _previous_vehicle_request_for_update(
@@ -2576,6 +2625,7 @@ def _verify_saved_fuel_record(
     if cancel_check:
         cancel_check()
     driver.get("https://ppe.tyfd.gov.tw/FUC04100/Query")
+    _site.probe(driver, "selenium_local._verify_saved_fuel_record.open.1")
     if not _wait_for_ppe_fuel_record_page(driver, timeout=12):
         raise WebDriverException("加油回查返回登入頁。")
     period = f"{request.fuel_record.date[:4]}/{request.fuel_record.date[4:6]}"
@@ -2591,6 +2641,7 @@ def _verify_saved_fuel_record(
     amount = int((Decimal(request.fuel_record.quantity) * Decimal(request.fuel_record.unit_price)).quantize(
         Decimal("1"), rounding="ROUND_HALF_UP",
     ))
+    _site.probe(driver, "selenium_local._verify_saved_fuel_record.1", ('grid',))
     persisted = driver.execute_script(
         """
         const grid = window.jQuery && jQuery('#grid').data('kendoGrid');
@@ -2613,6 +2664,7 @@ def _load_fuel_detail_records(
     if cancel_check:
         cancel_check()
     period = request.fuel_record.date[:6]
+    _site.probe(driver, "selenium_local._load_fuel_detail_records.1")
     called = driver.execute_script(
         """
         const period = arguments[0];
@@ -2661,6 +2713,7 @@ def _load_fuel_detail_records(
     def completed(current):
         if cancel_check:
             cancel_check()
+        _site.probe(current, "selenium_local.completed.1", ('grid',))
         return current.execute_script(
             """
             const state = window.__sinpoFuelDetailQueryState;
@@ -2673,6 +2726,7 @@ def _load_fuel_detail_records(
             """, period,
         )
 
+    _site.probe(driver, "selenium_local._load_fuel_detail_records.2")
     result = WebDriverWait(driver, 30).until(completed, "加油明細資料查詢確認逾時，未將空表格判為零筆。")
     if not isinstance(result, dict) or result.get("ready") is not True:
         message = compact_failure_text(str(result.get("message", ""))) if isinstance(result, dict) else ""
@@ -2696,6 +2750,7 @@ def _save_fuel_record_form(
     _assert_automation_write_allowed()
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "selenium_local._save_fuel_record_form.1")
     called = bool(
         driver.execute_script(
             """
@@ -3373,6 +3428,7 @@ def _load_vehicle_mileage_month(
     artifacts_dir: Path | None = None,
 ) -> list[dict]:
     driver.get("https://ppe.tyfd.gov.tw/CarRecord/List")
+    _site.probe(driver, "selenium_local._load_vehicle_mileage_month.open.1")
     if not _wait_for_ppe_vehicle_mileage_page(driver, timeout=12):
         raise WebDriverException("PPE session returned to login page during mileage history query")
     _select_daily_vehicle_mileage_month(driver, month)
@@ -3385,6 +3441,7 @@ def _load_vehicle_mileage_month(
             )(current)
             if not button:
                 return False
+            _site.probe(current, "selenium_local.click_query_when_ready.1", ('grid',))
             previous_rows[:] = current.find_elements(By.CSS_SELECTOR, "#grid tbody")
             button.click()
             observe_mileage_button(button)
@@ -3394,6 +3451,7 @@ def _load_vehicle_mileage_month(
             return False
 
     try:
+        _site.probe(driver, "selenium_local._load_vehicle_mileage_month.1")
         WebDriverWait(driver, 20).until(
             click_query_when_ready, "車輛里程查詢按鈕仍被載入畫面遮擋或尚未就緒，請稍後重試。"
         )
@@ -3401,7 +3459,9 @@ def _load_vehicle_mileage_month(
         observe_mileage_button(None)
         raise
     if previous_rows:
+        _site.probe(driver, "selenium_local._load_vehicle_mileage_month.2")
         WebDriverWait(driver, 12).until(EC.staleness_of(previous_rows[0]), "里程查詢後原列表未更新。")
+    _site.probe(driver, "selenium_local._load_vehicle_mileage_month.3", ('grid',))
     WebDriverWait(driver, 12).until(
         lambda current: current.execute_script(
             "return Boolean(window.$ && $('#grid').data('kendoGrid'));"
@@ -3420,6 +3480,7 @@ def _load_vehicle_mileage_month(
 
 
 def _wait_for_vehicle_mileage_detail(driver: webdriver.Chrome, month: str) -> list[dict]:
+    _site.probe(driver, "selenium_local._wait_for_vehicle_mileage_detail.1")
     WebDriverWait(driver, 12).until(
         lambda current: "/CarRecord/Edit" in current.current_url,
         "車輛里程明細頁未開啟。",
@@ -3432,6 +3493,7 @@ def _wait_for_vehicle_mileage_detail(driver: webdriver.Chrome, month: str) -> li
         ) or "未提供"
         raise WebDriverException(f"登打頁月份與案件查詢月份不一致。預期：{month}；實際：{actual}。")
     def completed_history(current):
+        _site.probe(current, "selenium_local.completed_history.1", ('grid',))
         return current.execute_script(
             """
             if (document.readyState !== 'complete') return null;
@@ -3452,6 +3514,7 @@ def _wait_for_vehicle_mileage_detail(driver: webdriver.Chrome, month: str) -> li
             """
         )
 
+    _site.probe(driver, "selenium_local._wait_for_vehicle_mileage_detail.2")
     result = WebDriverWait(driver, 20).until(
         completed_history, "里程明細尚未載入完成，未將空表格判為零筆。"
     )
@@ -3499,6 +3562,7 @@ def _write_vehicle_mileage_backfill(
                        if row and row["month"] == plan["start_at"].strftime("%Y/%m"))
     if include_following and plan["following"]:
         targets.append(plan["following"])
+    _site.probe(driver, "selenium_local._write_vehicle_mileage_backfill.1", ('grid',))
     result = driver.execute_script(
         """
         const grid = window.$ && $('#grid').data('kendoGrid');
@@ -3518,6 +3582,7 @@ def _write_vehicle_mileage_backfill(
         if plan["existing"] is None:
             _add_vehicle_mileage_row(driver)
         else:
+            _site.probe(driver, "selenium_local._write_vehicle_mileage_backfill.2", ('grid',))
             row_index = driver.execute_script(
                 "const rows = Array.from($('#grid').data('kendoGrid').dataSource.data()); "
                 "return rows.findIndex(row => String(row.Id) === String(arguments[0]));",
@@ -3529,6 +3594,7 @@ def _write_vehicle_mileage_backfill(
         _fill_vehicle_grid_values(driver, values, row_index=row_index)
         _assert_vehicle_mileage_values_present(driver, values, row_index=row_index)
     if include_following and plan["following"]:
+        _site.probe(driver, "selenium_local._write_vehicle_mileage_backfill.3", ('grid',))
         result = driver.execute_script(
             """
             const grid = window.$ && $('#grid').data('kendoGrid');
@@ -3585,6 +3651,7 @@ def _open_disinfection_page(
     current_url = driver.current_url.lower()
     if "emsdt.tyfd.gov.tw/emmweb" not in current_url:
         driver.get(SITE_DEFINITION_BY_KEY["disinfection"].url)
+        _site.probe(driver, "selenium_local._open_disinfection_page.open.1")
         time.sleep(1.5)
     _save_artifacts(driver, output_dir, request.task_id, "disinfection_opened")
     _assert_disinfection_not_login(driver, "opened")
@@ -3626,6 +3693,7 @@ def _save_disinfection_probe(driver: webdriver.Chrome, output_dir: Path, task_id
     html_path.write_text(driver.page_source, encoding="utf-8")
     driver.save_screenshot(str(png_path))
 
+    _site.probe(driver, "selenium_local._save_disinfection_probe.1")
     controls = driver.execute_script(
         """
         const textOf = el => [
@@ -3660,6 +3728,7 @@ def _prepare_disinfection_record(
     _report_progress(progress, "查詢案件")
     driver.switch_to.default_content()
     driver.get(_ems_ap_url(EMS_DISINFECTION_AP))
+    _site.probe(driver, "selenium_local._prepare_disinfection_record.open.1")
     _switch_to_disinfection_content_if_present(driver, cancel_check=cancel_check)
     _wait_for_disinfection_query_fields(driver)
     observe_control(driver, "disinfection")
@@ -3740,6 +3809,7 @@ def _switch_to_disinfection_content_if_present(
         if cancel_check:
             cancel_check()
         try:
+            _site.probe(driver, "selenium_local._switch_to_disinfection_content_if_present.1", ('R_content', '_txtFromDate', '_txtToDate'))
             context = driver.execute_script(
                 """
                 return {
@@ -3792,6 +3862,7 @@ def _verify_saved_disinfection_record(
         cancel_check()
     driver.switch_to.default_content()
     driver.get(_ems_ap_url(EMS_DISINFECTION_AP))
+    _site.probe(driver, "selenium_local._verify_saved_disinfection_record.open.1")
     _switch_to_disinfection_content_if_present(driver, cancel_check=cancel_check)
     _wait_for_disinfection_query_fields(driver)
     _assert_disinfection_not_login(driver, "readback query")
@@ -3811,6 +3882,7 @@ def _verify_saved_disinfection_record(
     ids = _disinfection_item_ids(items)
     if not ids or len(ids) != len(items):
         raise WebDriverException("消毒回查品項無法完整辨識。")
+    _site.probe(driver, "selenium_local._verify_saved_disinfection_record.1")
     saved = driver.execute_script(
         """
         return arguments[0].every(id => {
@@ -3893,6 +3965,7 @@ def _wait_for_disinfection_save_confirmations(
                 raise TimeoutException("disinfection save confirmation did not settle")
             continue
         try:
+            _site.probe(driver, "selenium_local._wait_for_disinfection_save_confirmations.1")
             snapshot = driver.execute_script(
                 """
                 const overlay = document.querySelector('.swal-overlay--show-modal');
@@ -3979,6 +4052,7 @@ def _accept_alert_if_present(driver: webdriver.Chrome, timeout: float = 4) -> st
 def _confirm_sweetalert_if_present(driver: webdriver.Chrome, timeout: float = 4) -> str:
     deadline = time.time() + timeout
     while time.time() < deadline:
+        _site.probe(driver, "selenium_local._confirm_sweetalert_if_present.1")
         result = driver.execute_script(
             """
             const overlay = document.querySelector('.swal-overlay--show-modal');
@@ -4006,6 +4080,7 @@ def _confirm_sweetalert_if_present(driver: webdriver.Chrome, timeout: float = 4)
 
 def _click_text_if_present(driver: webdriver.Chrome, texts: list[str]) -> bool:
     for text in texts:
+        _site.probe(driver, "selenium_local._click_text_if_present.1")
         controls = driver.find_elements(
             By.XPATH,
             f"//button[contains(normalize-space(), '{text}')] | //a[contains(normalize-space(), '{text}')] | //input[contains(@value, '{text}')]",
@@ -4028,6 +4103,7 @@ def _click_text_if_present(driver: webdriver.Chrome, texts: list[str]) -> bool:
     target.click();
     return true;
     """
+    _site.probe(driver, "selenium_local._click_text_if_present.2")
     return bool(driver.execute_script(script, texts))
 
 
@@ -4054,6 +4130,7 @@ def _click_vehicle_mileage_save(
     _assert_automation_write_allowed()
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "selenium_local._click_vehicle_mileage_save.1")
     clicked = bool(
         driver.execute_script(
             """
@@ -4173,6 +4250,7 @@ def _click_disinfection_save(
     _assert_automation_write_allowed()
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "selenium_local._click_disinfection_save.1", ('_btnSave',))
     clicked = bool(
         driver.execute_script(
             """
@@ -4214,21 +4292,26 @@ def _click_save_control_in_child_frames(
 ) -> bool:
     try:
         driver.switch_to.default_content()
+        _site.probe(driver, "selenium_local._click_save_control_in_child_frames.1")
         frame_count = len(driver.find_elements(By.CSS_SELECTOR, "iframe,frame"))
     except Exception:
         return False
     for index in range(frame_count):
         try:
             driver.switch_to.default_content()
+            _site.probe(driver, "selenium_local._click_save_control_in_child_frames.2")
             frame = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")[index]
             driver.switch_to.frame(frame)
             if _click_save_control_in_current_frame(driver, cancel_check=cancel_check):
                 return True
+            _site.probe(driver, "selenium_local._click_save_control_in_child_frames.3")
             nested_count = len(driver.find_elements(By.CSS_SELECTOR, "iframe,frame"))
             for nested_index in range(nested_count):
                 driver.switch_to.default_content()
+                _site.probe(driver, "selenium_local._click_save_control_in_child_frames.4")
                 frame = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")[index]
                 driver.switch_to.frame(frame)
+                _site.probe(driver, "selenium_local._click_save_control_in_child_frames.5")
                 nested_frame = driver.find_elements(By.CSS_SELECTOR, "iframe,frame")[nested_index]
                 driver.switch_to.frame(nested_frame)
                 if _click_save_control_in_current_frame(driver, cancel_check=cancel_check):
@@ -4244,6 +4327,7 @@ def _click_save_control_in_current_frame(
 ) -> bool:
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "selenium_local._click_save_control_in_current_frame.1")
     clicked = bool(
         driver.execute_script(
             """
@@ -4317,10 +4401,12 @@ def _select_vehicle_record(driver: webdriver.Chrome, vehicle_label: str) -> None
         By.XPATH,
         f"//tr[.//td[contains(normalize-space(), '{vehicle_label}')]]//button[contains(normalize-space(), '\u767b\u6253')]",
     )
+    _site.probe(driver, "selenium_local._select_vehicle_record.1")
     buttons = driver.find_elements(*vehicle_button_locator)
     if buttons:
         def click_vehicle_record_when_ready(current):
             try:
+                _site.probe(current, "selenium_local.click_vehicle_record_when_ready.1")
                 current_buttons = current.find_elements(*vehicle_button_locator)
                 if not current_buttons:
                     return False
@@ -4330,6 +4416,7 @@ def _select_vehicle_record(driver: webdriver.Chrome, vehicle_label: str) -> None
                 # PPE can show an enabled edit button underneath its loading overlay.
                 return False
 
+        _site.probe(driver, "selenium_local._select_vehicle_record.2")
         WebDriverWait(driver, 20).until(
             click_vehicle_record_when_ready,
             f"車輛 {vehicle_label} 登打按鈕仍被載入畫面遮擋或尚未就緒，請稍後重試。",
@@ -4438,6 +4525,7 @@ def _select_vehicle_record(driver: webdriver.Chrome, vehicle_label: str) -> None
     return {ok: false, vehicle_found: false};
     """
     for _ in range(10):
+        _site.probe(driver, "selenium_local._select_vehicle_record.3")
         result = driver.execute_script(script, vehicle_label)
         if isinstance(result, dict):
             if result.get("ok"):
@@ -4555,6 +4643,7 @@ def _vehicle_mileage_matching_row_indices(
         "Destination": clean_case_address(matched_request.case_address),
         "DriverName": str(matched_request.driver or "").strip(),
     }
+    _site.probe(driver, "selenium_local._vehicle_mileage_matching_row_indices.1", ('grid',))
     result = driver.execute_script(
         """
         const expected = arguments[0];
@@ -4615,6 +4704,7 @@ def _find_vehicle_mileage_row_index(driver: webdriver.Chrome, previous_request: 
 
 def _delete_vehicle_mileage_row(driver: webdriver.Chrome, previous_request: AmbulanceReturnRequest) -> str:
     row_index = _find_vehicle_mileage_row_index(driver, previous_request)
+    _site.probe(driver, "selenium_local._delete_vehicle_mileage_row.1", ('grid',))
     result = driver.execute_script(
         """
         const rowIndex = arguments[0];
@@ -4658,6 +4748,7 @@ def _extract_latest_end_mileage(driver: webdriver.Chrome) -> str:
     const nums = document.body.innerText.match(/\\d{4,7}/g);
     return nums && nums.length ? nums[nums.length - 1] : '';
     """
+    _site.probe(driver, "selenium_local._extract_latest_end_mileage.1")
     value = str(driver.execute_script(script) or "").strip()
     if not value:
         raise WebDriverException("latest end mileage not found")
@@ -4665,6 +4756,7 @@ def _extract_latest_end_mileage(driver: webdriver.Chrome) -> str:
 
 
 def _add_vehicle_mileage_row(driver: webdriver.Chrome) -> None:
+    _site.probe(driver, "selenium_local._add_vehicle_mileage_row.1")
     added = driver.execute_script(
         """
         if (typeof addRow === 'function') {
@@ -4691,6 +4783,7 @@ def _vehicle_mileage_driver_value(
     driver_name: str,
     row_index: int = 0,
 ) -> str:
+    _site.probe(driver, "selenium_local._vehicle_mileage_driver_value.1", ('grid',))
     context = driver.execute_script(
         """
         const rowIndex = arguments[0] || 0;
@@ -4722,6 +4815,7 @@ def _vehicle_mileage_driver_value(
 def _fill_vehicle_grid_values(driver: webdriver.Chrome, values: dict[str, str], row_index: int = 0) -> None:
     driver_name = str(values.get("駕駛人") or "").strip()
     driver_value = _vehicle_mileage_driver_value(driver, driver_name, row_index=row_index)
+    _site.probe(driver, "selenium_local._fill_vehicle_grid_values.1", ('grid',))
     missing = driver.execute_script(
         """
         const values = arguments[0];
@@ -4812,6 +4906,7 @@ def _fill_form_by_labels(driver: webdriver.Chrome, values: dict[str, str]) -> No
     }
     return missing;
     """
+    _site.probe(driver, "selenium_local._fill_form_by_labels.1")
     missing = driver.execute_script(script, values)
     if missing:
         raise WebDriverException(f"vehicle mileage fields not found: {missing}")
@@ -4832,6 +4927,7 @@ def _assert_vehicle_mileage_values_present(driver: webdriver.Chrome, values: dic
     const values = Array.from(document.querySelectorAll('input, textarea, select')).map(el => String(el.value || ''));
     return expected.filter(item => !values.includes(String(item)));
     """
+    _site.probe(driver, "selenium_local._assert_vehicle_mileage_values_present.1")
     missing = driver.execute_script(script, expected, row_index)
     if missing:
         raise WebDriverException(f"vehicle mileage values not filled: {missing}")
@@ -4839,6 +4935,7 @@ def _assert_vehicle_mileage_values_present(driver: webdriver.Chrome, values: dic
 
 def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -> dict[str, set[str]]:
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
+    _site.probe(driver, "selenium_local._read_duty_personnel_ids.open.1")
     _click_by_text_or_id(driver, ["_btnInsert"], ["新增"])
     read_rows = """
     const wanted = new Set(arguments[0]);
@@ -4862,6 +4959,7 @@ def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -
     """
 
     def collect() -> None:
+        _site.probe(driver, "selenium_local.collect.1")
         for row in driver.execute_script(read_rows, names) or ():
             if not isinstance(row, dict):
                 continue
@@ -4876,6 +4974,7 @@ def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -
         return matches
 
     # Read the separate personnel picker using the same authenticated session.
+    _site.probe(driver, "selenium_local._read_duty_personnel_ids.1", ('_btnOpenWin',))
     if not driver.execute_script("return !!document.getElementById('_btnOpenWin');"):
         return matches
     main_handle = driver.current_window_handle
@@ -4883,10 +4982,12 @@ def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -
     popup = None
     try:
         _click_by_text_or_id(driver, ["_btnOpenWin"], [])
+        _site.probe(driver, "selenium_local._read_duty_personnel_ids.2")
         new_handles = WebDriverWait(driver, 6).until(lambda current: set(current.window_handles) - before)
         if len(new_handles) == 1:
             popup = next(iter(new_handles))
             driver.switch_to.window(popup)
+            _site.probe(driver, "selenium_local._read_duty_personnel_ids.3")
             WebDriverWait(driver, 6).until(
                 lambda current: current.execute_script(
                     "return document.readyState === 'complete' && !!document.querySelector('input[name=_chkUser]');"
@@ -4904,6 +5005,7 @@ def _read_duty_personnel_ids(driver: webdriver.Chrome, names: tuple[str, ...]) -
 
 def _open_case_query(driver: webdriver.Chrome, lookup_range: str = "24h") -> None:
     driver.get(_ap_url(DUTY_WORK_LOG_AP))
+    _site.probe(driver, "selenium_local._open_case_query.open.1")
     time.sleep(1)
     _click_by_text_or_id(driver, ["_btnInsert"], ["\u65b0\u589e"])
     time.sleep(1)
@@ -4965,6 +5067,7 @@ def _ensure_duty_login(
     request_or_preferred: AmbulanceReturnRequest | list[str] | None = None,
 ) -> bool:
     driver.get(f"{BASE_URL}/login119")
+    _site.probe(driver, "selenium_local._ensure_duty_login.open.1")
     time.sleep(1)
     if _looks_logged_in(driver):
         return True
@@ -4975,6 +5078,7 @@ def _ensure_duty_login(
         if _attempt_duty_login(driver, credential):
             return True
         driver.get(f"{BASE_URL}/login119")
+        _site.probe(driver, "selenium_local._ensure_duty_login.open.2")
         time.sleep(1)
     return False
 
@@ -4982,12 +5086,15 @@ def _ensure_duty_login(
 def _attempt_duty_login(driver: webdriver.Chrome, credential) -> bool:
     try:
         wait = WebDriverWait(driver, 10)
+        _site.probe(wait, "selenium_local._attempt_duty_login.1")
         username = wait.until(EC.presence_of_element_located((By.ID, "_txtUsername")))
+        _site.probe(driver, "selenium_local._attempt_duty_login.2", ('_txtPassword',))
         password = driver.find_element(By.ID, "_txtPassword")
         username.clear()
         username.send_keys(credential.user_id)
         password.clear()
         password.send_keys(credential.password)
+        _site.probe(driver, "selenium_local._attempt_duty_login.3", ('login',))
         driver.find_element(By.NAME, "login").click()
         deadline = time.time() + 8
         while time.time() < deadline:
@@ -4997,6 +5104,7 @@ def _attempt_duty_login(driver: webdriver.Chrome, credential) -> bool:
                 return False
             time.sleep(1)
         driver.get(_ap_url(DUTY_WORK_LOG_AP))
+        _site.probe(driver, "selenium_local._attempt_duty_login.open.1")
         time.sleep(1.5)
         if _login_form_present(driver):
             return False
@@ -5007,6 +5115,7 @@ def _attempt_duty_login(driver: webdriver.Chrome, credential) -> bool:
 
 def _login_form_present(driver: webdriver.Chrome) -> bool:
     try:
+        _site.probe(driver, "selenium_local._login_form_present.1", ('_txtPassword', '_txtUsername'))
         return bool(
             driver.execute_script(
                 "return !!document.getElementById('_txtUsername') && !!document.getElementById('_txtPassword');"
@@ -5018,6 +5127,7 @@ def _login_form_present(driver: webdriver.Chrome) -> bool:
 
 def _login_error_text(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "selenium_local._login_error_text.1")
         text = driver.execute_script("return document.body ? document.body.innerText : '';") or ""
     except WebDriverException:
         return ""
@@ -5030,6 +5140,7 @@ def _login_error_text(driver: webdriver.Chrome) -> str:
 
 def _looks_logged_in(driver: webdriver.Chrome) -> bool:
     try:
+        _site.probe(driver, "selenium_local._looks_logged_in.1")
         text = driver.execute_script(
             """
             const parts = [];
@@ -5081,9 +5192,11 @@ def _click_by_text_or_id(driver: webdriver.Chrome, ids: list[str], texts: list[s
     return {ok: false};
     """
     def click_when_ready(current):
+        _site.probe(current, "selenium_local.click_when_ready.1")
         result = current.execute_script(script, ids, texts)
         return result if isinstance(result, dict) and result.get("ok") else False
 
+    _site.probe(driver, "selenium_local._click_by_text_or_id.1")
     WebDriverWait(driver, 12).until(click_when_ready, f"control not found: {ids} {texts}")
 
 
@@ -5101,6 +5214,7 @@ def _switch_to_newest_window(driver: webdriver.Chrome) -> None:
 
 
 def _switch_to_window_containing(driver: webdriver.Chrome, text: str) -> None:
+    _site.probe(driver, "selenium_local._switch_to_window_containing.1")
     WebDriverWait(driver, 10).until(
         lambda current: _try_switch_to_window_containing(current, text),
         f"window containing text not found: {text}",
@@ -5112,6 +5226,7 @@ def _try_switch_to_window_containing(driver: webdriver.Chrome, text: str) -> boo
         driver.switch_to.window(handle)
         try:
             if text.startswith("_"):
+                _site.probe(driver, "selenium_local._try_switch_to_window_containing.1")
                 if driver.execute_script(
                     "return document.readyState === 'complete' && !!document.getElementById(arguments[0]);", text
                 ):
@@ -5130,6 +5245,7 @@ def _switch_to_work_log_form(driver: webdriver.Chrome) -> None:
         for handle in driver.window_handles:
             driver.switch_to.window(handle)
             try:
+                _site.probe(driver, "selenium_local._switch_to_work_log_form.1", ('_areMan', '_areStatus'))
                 if driver.execute_script("return !!document.getElementById('_areMan') || !!document.getElementById('_areStatus');"):
                     return
             except WebDriverException:
@@ -5146,6 +5262,7 @@ def _switch_to_work_log_form_for_case(driver: webdriver.Chrome, case: dict[str, 
         for handle in driver.window_handles:
             driver.switch_to.window(handle)
             try:
+                _site.probe(driver, "selenium_local._switch_to_work_log_form_for_case.1", ('_areDescription', '_areMan', '_areStatus'))
                 matched = driver.execute_script(
                     """
                     const address = arguments[0];
@@ -5196,6 +5313,7 @@ def _click_case_choose(driver: webdriver.Chrome, case_id: str) -> bool:
     """
     def try_click(current_driver):
         try:
+            _site.probe(current_driver, "selenium_local.try_click.1")
             result = current_driver.execute_script(script, case_id)
             if isinstance(result, dict):
                 return result if result.get("ready") else False
@@ -5204,11 +5322,14 @@ def _click_case_choose(driver: webdriver.Chrome, case_id: str) -> bool:
             return False
 
     def choose_on_page():
+        _site.probe(driver, "selenium_local.choose_on_page.1")
         result = WebDriverWait(driver, 10, poll_frequency=0.25).until(try_click)
         return bool(result.get("clicked"))
 
     def wait_for_page_reload(previous_query, expected_page):
+        _site.probe(driver, "selenium_local.wait_for_page_reload.1")
         WebDriverWait(driver, 12).until(EC.staleness_of(previous_query))
+        _site.probe(driver, "selenium_local.wait_for_page_reload.2", ('_btnQuery', 'pageSelect'))
         WebDriverWait(driver, 12).until(lambda current: current.execute_script(
             """
             const page = document.querySelector('select[name="pageSelect"]');
@@ -5228,7 +5349,9 @@ def _click_case_choose(driver: webdriver.Chrome, case_id: str) -> bool:
     if total_pages <= 1:
         return False
     try:
+        _site.probe(driver, "selenium_local._click_case_choose.1", ('_btnQuery',))
         previous_query = driver.find_element(By.ID, "_btnQuery")
+        _site.probe(driver, "selenium_local._click_case_choose.2", ('pageSelect',))
         reset = driver.execute_script(
             """
             const page = document.querySelector('select[name="pageSelect"]');
@@ -5252,6 +5375,7 @@ def _click_case_choose(driver: webdriver.Chrome, case_id: str) -> bool:
                 pass
             if page_number >= total_pages:
                 break
+            _site.probe(driver, "selenium_local._click_case_choose.3", ('_btnQuery',))
             previous_query = driver.find_element(By.ID, "_btnQuery")
             if not _click_next_page_if_present(driver):
                 return False
@@ -5309,6 +5433,7 @@ def _attach_case_form_details(
 
 
 def _click_query_if_present(driver: webdriver.Chrome) -> None:
+    _site.probe(driver, "selenium_local._click_query_if_present.1", ('_btnQuery',))
     previous_query = driver.find_element(By.ID, "_btnQuery")
     _click_by_text_or_id(driver, ["_btnQuery"], ["\u67e5\u8a62"])
     _wait_for_case_query_page(driver, expected_page=1, previous_query=previous_query)
@@ -5319,9 +5444,11 @@ def _wait_for_case_query_page(
     previous_query=None,
 ) -> dict[str, int | list[str]]:
     if previous_query is not None:
+        _site.probe(driver, "selenium_local._wait_for_case_query_page.1")
         WebDriverWait(driver, 12).until(
             EC.staleness_of(previous_query), "案件查詢或翻頁後文件尚未更新。",
         )
+    _site.probe(driver, "selenium_local._wait_for_case_query_page.2", ('_btnQuery', 'pageSelect', 'selectedPage'))
     state = WebDriverWait(driver, 12).until(
         lambda current: current.execute_script(
             r"""
@@ -5371,6 +5498,7 @@ def _extract_all_emergency_cases(driver: webdriver.Chrome) -> list[dict[str, str
         seen.update(case_ids)
         if page_number == total_pages:
             break
+        _site.probe(driver, "selenium_local._extract_all_emergency_cases.1", ('_btnQuery',))
         previous_query = driver.find_element(By.ID, "_btnQuery")
         if not _click_next_page_if_present(driver):
             raise WebDriverException(f"案件清單無法前往第 {page_number + 1} 頁，尚未完成全部查詢。")

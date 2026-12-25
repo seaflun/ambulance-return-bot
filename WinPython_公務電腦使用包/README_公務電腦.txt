@@ -1,4 +1,4 @@
-﻿# SinpoSmart - 救災救護Worker 公務電腦使用包
+# SinpoSmart - 救災救護Worker 公務電腦使用包
 
 ## 第一次設定
 

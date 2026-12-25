@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import os
 import re
 import time
@@ -332,8 +333,10 @@ def _open_sso_login_page(driver: webdriver.Chrome) -> None:
         navigation_error = None
         try:
             driver.get(SSO_URL)
+            _site.probe(driver, "consumables_login._open_sso_login_page.open.1")
         except (InsecureCertificateException, TimeoutException) as exc:
             navigation_error = exc
+        _site.probe(driver, "consumables_login._open_sso_login_page.1", ('error-code',))
         error_text = driver.execute_script(
             "return document.querySelector('#error-code, .error-code')?.textContent || '';"
         )
@@ -428,14 +431,17 @@ def _fill_login_form(
     password_text: str,
     attempt: int,
 ) -> None:
+    _site.probe(wait, "consumables_login._fill_login_form.1")
     account = wait.until(EC.element_to_be_clickable((By.ID, "account")))
     account.clear()
     account.send_keys(account_text)
 
+    _site.probe(wait, "consumables_login._fill_login_form.2")
     password = wait.until(EC.element_to_be_clickable((By.ID, "password-input")))
     password.clear()
     password.send_keys(password_text)
 
+    _site.probe(wait, "consumables_login._fill_login_form.3")
     Select(wait.until(EC.presence_of_element_located((By.ID, "country")))).select_by_value("03")
 
     captcha = _find_captcha_image(driver, wait)
@@ -447,10 +453,12 @@ def _fill_login_form(
     if not digits:
         raise RuntimeError(f"一站通驗證碼辨識失敗，第 {attempt} 次。")
 
+    _site.probe(wait, "consumables_login._fill_login_form.4")
     code = wait.until(EC.element_to_be_clickable((By.ID, "verificationCode")))
     code.clear()
     code.send_keys(digits)
 
+    _site.probe(wait, "consumables_login._fill_login_form.5")
     submit = wait.until(
         EC.element_to_be_clickable((By.CSS_SELECTOR, "form[action='/SSO/login'] input[type='submit'], button[type='submit']"))
     )
@@ -458,14 +466,17 @@ def _fill_login_form(
 
 
 def _sso_login_succeeded(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._sso_login_succeeded.1")
     return "/ACS/" in driver.current_url or bool(driver.find_elements(By.CSS_SELECTOR, "img.cardImg[src*='ACS.jpg']"))
 
 
 def _login_error_text(driver: webdriver.Chrome) -> str:
     for selector in (".alert", ".error", ".text-danger", "#error", "[role='alert']"):
+        _site.probe(driver, "consumables_login._login_error_text.1")
         texts = [item.text.strip() for item in driver.find_elements(By.CSS_SELECTOR, selector) if item.text.strip()]
         if texts:
             return " ".join(texts)
+    _site.probe(driver, "consumables_login._login_error_text.2")
     for body in driver.find_elements(By.TAG_NAME, "body"):
         for line in body.text.splitlines():
             if re.sub(r"\s+", "", line).startswith("登入失敗"):
@@ -474,10 +485,13 @@ def _login_error_text(driver: webdriver.Chrome) -> str:
 
 
 def _find_captcha_image(driver: webdriver.Chrome, wait: WebDriverWait):
+    _site.probe(wait, "consumables_login._find_captcha_image.1")
     wait.until(EC.presence_of_element_located((By.ID, "verificationCode")))
+    _site.probe(driver, "consumables_login._find_captcha_image.2", ('verificationCode',))
     exact = driver.find_elements(By.CSS_SELECTOR, "img#verificationCode[src*='/SSO/file/Verification']")
     if exact:
         return exact[0]
+    _site.probe(driver, "consumables_login._find_captcha_image.3")
     for image in driver.find_elements(By.CSS_SELECTOR, "img[src*='/SSO/file/Verification']"):
         if image.is_displayed():
             return image
@@ -518,6 +532,7 @@ def _capture_consumables_failure(
 
 
 def _wait_until_sso_login_finished(driver: webdriver.Chrome, wait: WebDriverWait) -> None:
+    _site.probe(wait, "consumables_login._wait_until_sso_login_finished.1")
     wait.until(
         lambda d: d.current_url != SSO_URL
         or not d.find_elements(By.ID, "verificationCode")
@@ -528,12 +543,15 @@ def _wait_until_sso_login_finished(driver: webdriver.Chrome, wait: WebDriverWait
 def _is_sso_page(driver: webdriver.Chrome) -> bool:
     if "/SSO/" in driver.current_url:
         return True
+    _site.probe(driver, "consumables_login._is_sso_page.1", ('verificationCode',))
     return bool(driver.find_elements(By.ID, "verificationCode"))
 
 
 def _open_acs_system(driver: webdriver.Chrome, wait: WebDriverWait) -> None:
     if "/ACS/" not in driver.current_url:
+        _site.probe(wait, "consumables_login._open_acs_system.1")
         wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
+        _site.probe(driver, "consumables_login._open_acs_system.2")
         cards = driver.find_elements(By.CSS_SELECTOR, "img.cardImg[src*='ACS.jpg']")
         if cards:
             try:
@@ -544,11 +562,14 @@ def _open_acs_system(driver: webdriver.Chrome, wait: WebDriverWait) -> None:
                     f"目前網址：{_navigation_current_url(driver)}；"
                     f"{exc.__class__.__name__}: {str(exc).strip() or '無訊息'}）"
                 ) from exc
+            _site.probe(wait, "consumables_login._open_acs_system.3")
             wait.until(lambda d: "/ACS/" in d.current_url)
         else:
             driver.get("https://nfaemsap3.nfa.gov.tw/ACS/ACS13001")
+            _site.probe(driver, "consumables_login._open_acs_system.open.1")
             wait.until(lambda d: "/ACS/" in d.current_url)
 
+    _site.probe(wait, "consumables_login._open_acs_system.4")
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     if _is_sso_page(driver):
         raise RuntimeError("ACS system returned to SSO login page")
@@ -564,6 +585,7 @@ def _open_consumable_maintenance_page(driver: webdriver.Chrome, wait: WebDriverW
     for attempt in range(1, 4):
         try:
             driver.get(ACS_URL)
+            _site.probe(driver, "consumables_login._open_consumable_maintenance_page.open.1")
         except TimeoutException as exc:
             navigation_errors.append(
                 f"第 {attempt} 次導向逾時（目前網址：{_navigation_current_url(driver)}；"
@@ -576,6 +598,7 @@ def _open_consumable_maintenance_page(driver: webdriver.Chrome, wait: WebDriverW
                 f"{exc.__class__.__name__}: {str(exc).strip() or '無訊息'}）"
             ) from exc
         try:
+            _site.probe(wait, "consumables_login._open_consumable_maintenance_page.1")
             wait.until(
                 lambda d: _is_sso_page(d) or _is_consumable_maintenance_page_ready(d)
             )
@@ -599,6 +622,7 @@ def _open_consumable_maintenance_page(driver: webdriver.Chrome, wait: WebDriverW
 
 
 def _consumable_list_context(driver: webdriver.Chrome, document_token: str = "") -> dict | None:
+    _site.probe(driver, "consumables_login._consumable_list_context.1")
     state = driver.execute_script(
         """
         const state = window.__ambulanceAcsList;
@@ -670,6 +694,7 @@ def _navigation_current_url(driver: webdriver.Chrome) -> str:
 
 
 def _is_consumable_maintenance_page_ready(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._is_consumable_maintenance_page_ready.1")
     return (
         _is_consumable_maintenance_page(driver)
         and driver.execute_script("return document.readyState") == "complete"
@@ -689,6 +714,7 @@ def _is_consumable_maintenance_page(driver: webdriver.Chrome) -> bool:
 def _is_consumable_detail_page(driver: webdriver.Chrome) -> bool:
     if "ACS15002" in driver.current_url:
         return True
+    _site.probe(driver, "consumables_login._is_consumable_detail_page.1")
     text = driver.find_element(By.TAG_NAME, "body").text
     return "TEMSISID" in text or "emmTemsisid" in text
 
@@ -704,6 +730,7 @@ def _wait_for_consumable_detail_page(driver: webdriver.Chrome, wait: WebDriverWa
         return _is_sso_page(current_driver) or _consumable_detail_payload_ready(current_driver)
 
     try:
+        _site.probe(wait, "consumables_login._wait_for_consumable_detail_page.1")
         wait.until(ready_or_sso)
     except TimeoutException:
         return False
@@ -719,6 +746,7 @@ def _has_consumable_navigation_state(state) -> bool:
 
 def _read_consumable_detail_state(driver: webdriver.Chrome) -> dict | None:
     try:
+        _site.probe(driver, "consumables_login._read_consumable_detail_state.1", ('callNo', 'csNo', 'emmTemsisid', 'verificationCode'))
         return driver.execute_script(
             """
             const currentUrl = location.href;
@@ -787,6 +815,7 @@ def _open_consumable_detail_if_needed(driver: webdriver.Chrome, href: str) -> No
     ):
         return
     driver.get(target.geturl())
+    _site.probe(driver, "consumables_login._open_consumable_detail_if_needed.open.1")
 
 
 def _find_consumable_detail_href(driver: webdriver.Chrome, request: AmbulanceReturnRequest) -> str:
@@ -795,6 +824,7 @@ def _find_consumable_detail_href(driver: webdriver.Chrome, request: AmbulanceRet
 
 def _find_consumable_detail_hrefs(driver: webdriver.Chrome, request: AmbulanceReturnRequest) -> list[str]:
     wait = WebDriverWait(driver, 15)
+    _site.probe(wait, "consumables_login._find_consumable_detail_hrefs.1")
     wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "a.btn_t02[href^='/ACS/ACS15002?emmTemsisid=']")) > 0)
     candidates = _collect_consumable_candidates(driver, request)
     if not candidates:
@@ -968,6 +998,7 @@ def _observe_complete_consumable_candidates(
         return refreshed is not None
 
     try:
+        _site.probe(driver, "consumables_login._observe_complete_consumable_candidates.1")
         WebDriverWait(driver, 15).until(complete_list_ready)
     except TimeoutException as exc:
         raise RuntimeError("耗材正式重新查詢結果尚未就緒，停止整批填寫。") from exc
@@ -978,6 +1009,7 @@ def _observe_complete_consumable_candidates(
 
 def _prepare_consumable_list_snapshot(driver: webdriver.Chrome, wait: WebDriverWait) -> bool:
     try:
+        _site.probe(driver, "consumables_login._prepare_consumable_list_snapshot.1", ('search', 'trauma'))
         state = driver.execute_script(
             """
             const $ = window.jQuery;
@@ -1022,6 +1054,7 @@ def _prepare_consumable_list_snapshot(driver: webdriver.Chrome, wait: WebDriverW
         )
         if state is not True:
             return False
+        _site.probe(wait, "consumables_login._prepare_consumable_list_snapshot.2")
         wait.until(
             lambda d: d.execute_script(
                 """
@@ -1042,6 +1075,7 @@ def _read_complete_consumable_candidates(driver: webdriver.Chrome) -> list[dict[
     try:
         if not _is_consumable_maintenance_page(driver):
             return None
+        _site.probe(driver, "consumables_login._read_complete_consumable_candidates.1", ('result-datatable',))
         state = driver.execute_script(
             """
             const unavailable = {complete: false};
@@ -1128,6 +1162,7 @@ def _read_complete_consumable_candidates(driver: webdriver.Chrome) -> list[dict[
 
 def _reset_consumable_page_to_first(driver: webdriver.Chrome) -> None:
     previous_signature = _consumable_candidates_signature(_read_consumable_candidates(driver))
+    _site.probe(driver, "consumables_login._reset_consumable_page_to_first.1", ('result-datatable_first',))
     state = driver.execute_script(
         """
         const first = document.querySelector('#result-datatable_first, a.paginate_button.first');
@@ -1170,6 +1205,7 @@ def _wait_for_consumable_page_change(
 
 
 def _click_next_consumable_page_if_present(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._click_next_consumable_page_if_present.1", ('result-datatable_next',))
     return bool(
         driver.execute_script(
             """
@@ -1201,6 +1237,7 @@ def _consumable_page_is_older_than_case(case_id: str, candidates: list[dict[str,
 
 
 def _read_consumable_candidates(driver: webdriver.Chrome) -> list[dict[str, str]]:
+    _site.probe(driver, "consumables_login._read_consumable_candidates.1")
     raw_candidates = driver.execute_script(
         """
         return Array.from(document.querySelectorAll("a.btn_t02[href^='/ACS/ACS15002?emmTemsisid=']")).map((link) => {
@@ -1226,6 +1263,7 @@ def _read_consumable_candidates(driver: webdriver.Chrome) -> list[dict[str, str]
 def _consumable_list_ui_ready(driver: webdriver.Chrome) -> bool:
     if not _is_consumable_maintenance_page(driver):
         return False
+    _site.probe(driver, "consumables_login._consumable_list_ui_ready.1", ('result-datatable', 'result-datatable_processing'))
     return driver.execute_script(
         """
         const $ = window.jQuery, state = window.__ambulanceAcsList;
@@ -1282,6 +1320,7 @@ def _consumable_list_ui_ready(driver: webdriver.Chrome) -> bool:
 
 
 def _stable_consumable_candidates(driver: webdriver.Chrome) -> list[dict[str, str]]:
+    _site.probe(driver, "consumables_login._stable_consumable_candidates.1")
     WebDriverWait(driver, 15).until(_consumable_list_ui_ready)
     candidates = _read_consumable_candidates(driver)
     if any(not item.get("href") or not item.get("sid") or not str(item.get("text") or "").strip()
@@ -1413,6 +1452,7 @@ def _vehicle_match_tokens(vehicle: str) -> list[str]:
 
 def _consumable_detail_vehicle_label(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "consumables_login._consumable_detail_vehicle_label.1", ('callNo',))
         state = driver.execute_script(
             """
             const field = document.querySelector('#callNo');
@@ -1439,6 +1479,7 @@ def _consumable_detail_vehicle_label(driver: webdriver.Chrome) -> str:
 
 def _consumable_detail_case_id(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "consumables_login._consumable_detail_case_id.1", ('csNo',))
         return str(
             driver.execute_script(
                 "return String(document.querySelector('#csNo')?.value || '').trim();"
@@ -1458,6 +1499,7 @@ def _normalized_consumable_case_id(value: object) -> str:
 
 def _consumable_detail_body_text(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "consumables_login._consumable_detail_body_text.1")
         return str(driver.find_element(By.TAG_NAME, "body").text or "")
     except Exception:
         return ""
@@ -1465,6 +1507,7 @@ def _consumable_detail_body_text(driver: webdriver.Chrome) -> str:
 
 def _consumable_detail_control_text(driver: webdriver.Chrome) -> str:
     try:
+        _site.probe(driver, "consumables_login._consumable_detail_control_text.1")
         return str(driver.execute_script(
             """
             return Array.from(document.querySelectorAll('input, select, textarea')).flatMap((node) => {
@@ -1607,6 +1650,7 @@ def _resolve_consumable_item_id(
         or classification_context["window"] != driver.current_window_handle
     ):
         raise RuntimeError("耗材分類查詢的登入帳號或 session 已變更，停止處理。")
+    _site.probe(driver, "consumables_login._resolve_consumable_item_id.1")
     result = driver.execute_script(
         """
         const classType = arguments[0];
@@ -1688,6 +1732,7 @@ def _resolve_consumable_item_id(
 
 def _open_add_new_goods_box(driver: webdriver.Chrome, wait: WebDriverWait) -> None:
     before_count = _consumable_row_count(driver)
+    _site.probe(driver, "consumables_login._open_add_new_goods_box.1", ('addNewGoodsBox',))
     ok = driver.execute_script(
         """
         const link = document.querySelector('a[href="#addNewGoodsBox"]');
@@ -1707,8 +1752,10 @@ def _open_add_new_goods_box(driver: webdriver.Chrome, wait: WebDriverWait) -> No
     if not ok:
         raise RuntimeError("找不到新增一種按鈕。")
     if before_count > 0:
+        _site.probe(wait, "consumables_login._open_add_new_goods_box.2")
         wait.until(lambda d: _consumable_row_count(d) > before_count)
     else:
+        _site.probe(wait, "consumables_login._open_add_new_goods_box.3")
         wait.until(lambda d: _consumable_row_count(d) > 0 or _add_new_box_visible(d))
 
 
@@ -1741,6 +1788,7 @@ def _clear_existing_consumables(driver: webdriver.Chrome, wait: WebDriverWait) -
     _remove_consumable_rows_by_trash_button(driver, wait)
     if _consumable_payload_row_count(driver) > 0:
         _remove_consumable_rows_from_dom(driver)
+    _site.probe(wait, "consumables_login._clear_existing_consumables.1")
     wait.until(lambda d: _consumable_row_count(d) == 0 and _consumable_payload_row_count(d) == 0)
     remaining = _read_consumable_payload_rows(driver, include_blank=True)
     if remaining:
@@ -1748,6 +1796,7 @@ def _clear_existing_consumables(driver: webdriver.Chrome, wait: WebDriverWait) -
 
 
 def _inject_consumables_for_save(driver: webdriver.Chrome, item_quantities: list[dict[str, str]]) -> None:
+    _site.probe(driver, "consumables_login._inject_consumables_for_save.1", ('itemQuantity',))
     ok = driver.execute_script(
         """
         const list = document.querySelector('.goods_list > ul');
@@ -1790,12 +1839,14 @@ def _remove_consumable_rows_by_trash_button(driver: webdriver.Chrome, wait: WebD
         if not clicked:
             return
         try:
+            _site.probe(wait, "consumables_login._remove_consumable_rows_by_trash_button.1")
             wait.until(lambda d: _consumable_payload_row_count(d) < before_count)
         except TimeoutException:
             return
 
 
 def _remove_consumable_rows_from_dom(driver: webdriver.Chrome) -> None:
+    _site.probe(driver, "consumables_login._remove_consumable_rows_from_dom.1")
     driver.execute_script(
         """
         const list = document.querySelector('.goods_list > ul');
@@ -1816,6 +1867,7 @@ def _save_consumables_direct(
     account = _load_acs_credentials()[0]
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "consumables_login._save_consumables_direct.1", ('emmTemsisid',))
     result = driver.execute_async_script(
         """
         const itemQuantities = arguments[0];
@@ -1876,7 +1928,9 @@ def _save_consumables_direct(
         raise RuntimeError(f"耗材直接儲存失敗：{detail}")
     time.sleep(0.8)
     driver.refresh()
+    _site.probe(driver, "consumables_login._save_consumables_direct.open.1")
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
+    _site.probe(wait, "consumables_login._save_consumables_direct.2")
     wait.until(lambda d: _consumable_row_count(d) >= len(item_quantities))
     _verify_saved_consumables(driver, item_quantities)
 
@@ -1895,6 +1949,7 @@ def _reopen_consumable_detail_for_readback(
     expected_sid: str,
 ) -> None:
     driver.get(detail_url)
+    _site.probe(driver, "consumables_login._reopen_consumable_detail_for_readback.open.1")
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     if not _wait_for_consumable_detail_page(driver, wait):
         raise RuntimeError("耗材儲存後無法重新開啟內容頁讀回。")
@@ -1933,6 +1988,7 @@ def _normalize_consumable_pairs(items: list[dict[str, str]]) -> list[tuple[str, 
 
 
 def _read_consumable_payload_rows(driver: webdriver.Chrome, include_blank: bool = False) -> list[dict[str, str]]:
+    _site.probe(driver, "consumables_login._read_consumable_payload_rows.1", ('itemQuantity',))
     rows = driver.execute_script(
         """
         return Array.from(document.querySelectorAll('.snu_one')).map((snu) => {
@@ -1958,16 +2014,19 @@ def _read_consumable_payload_rows(driver: webdriver.Chrome, include_blank: bool 
 
 
 def _click_consumable_row_delete(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._click_consumable_row_delete.1")
     buttons = driver.find_elements(By.CSS_SELECTOR, ".goods_list > ul > li .goods_box_remove")
     if not buttons:
         return False
     button = buttons[0]
+    _site.probe(driver, "consumables_login._click_consumable_row_delete.2")
     driver.execute_script("arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", button)
     try:
         ActionChains(driver).move_to_element(button).click().perform()
         return True
     except Exception:
         pass
+    _site.probe(driver, "consumables_login._click_consumable_row_delete.3")
     return bool(
         driver.execute_script(
             """
@@ -1989,6 +2048,7 @@ def _click_consumable_row_delete(driver: webdriver.Chrome) -> bool:
 
 
 def _filled_consumable_row_count(driver: webdriver.Chrome) -> int:
+    _site.probe(driver, "consumables_login._filled_consumable_row_count.1")
     return int(
         driver.execute_script(
             """
@@ -2005,10 +2065,13 @@ def _save_consumables(
     wait: WebDriverWait,
     cancel_check: Callable[[], None] | None = None,
 ) -> str:
+    _site.probe(wait, "consumables_login._save_consumables.1")
     button = wait.until(EC.presence_of_element_located((By.ID, "addAcsEmmForm")))
+    _site.probe(driver, "consumables_login._save_consumables.2")
     driver.execute_script("arguments[0].scrollIntoView({block: 'center', inline: 'nearest'});", button)
     if cancel_check is not None:
         cancel_check()
+    _site.probe(driver, "consumables_login._save_consumables.3")
     driver.execute_script(
         """
         const button = arguments[0];
@@ -2023,6 +2086,7 @@ def _save_consumables(
         raise RuntimeError(f"耗材儲存失敗：{alert_text}")
     if not re.fullmatch(r"(?:儲存成功|存檔成功|成功儲存|操作成功|儲存完成|存檔完成)[。.!！]?", alert_text.strip()):
         time.sleep(1.0)
+    _site.probe(wait, "consumables_login._save_consumables.4")
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     return alert_text
 
@@ -2063,10 +2127,12 @@ def _ensure_blank_consumable_row(driver: webdriver.Chrome, wait: WebDriverWait) 
     if _has_blank_consumable_row(driver):
         return
     _open_add_new_goods_box(driver, wait)
+    _site.probe(wait, "consumables_login._ensure_blank_consumable_row.1")
     wait.until(lambda d: _has_blank_consumable_row(d))
 
 
 def _has_blank_consumable_row(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._has_blank_consumable_row.1")
     return bool(
         driver.execute_script(
             """
@@ -2087,6 +2153,7 @@ def _fill_blank_consumable_row(
     item_name: str,
     quantity: int,
 ) -> None:
+    _site.probe(driver, "consumables_login._fill_blank_consumable_row.1")
     ok = driver.execute_script(
         """
         const row = Array.from(document.querySelectorAll('select.acs_class_type'))
@@ -2118,6 +2185,7 @@ def _fill_blank_consumable_row(
     _select_row_option(driver, wait, "select.acs_class_id", class_id_prefix, item_name)
     _select_row_option(driver, wait, "select.acs_series_id", series_prefix, item_name)
     _select_row_option(driver, wait, "select.acs_item_id", item_prefix, item_name)
+    _site.probe(driver, "consumables_login._fill_blank_consumable_row.2", ('itemQuantity',))
     ok = driver.execute_script(
         """
         const row = window.__acsFillTargetRow;
@@ -2140,7 +2208,9 @@ def _fill_blank_consumable_row(
 
 
 def _select_row_option(driver: webdriver.Chrome, wait: WebDriverWait, selector: str, prefix: str, item_name: str) -> None:
+    _site.probe(wait, "consumables_login._select_row_option.1")
     wait.until(lambda d: _row_option_available(d, selector, prefix))
+    _site.probe(driver, "consumables_login._select_row_option.2")
     ok = driver.execute_script(
         """
         const row = window.__acsFillTargetRow;
@@ -2172,6 +2242,7 @@ def _select_row_option(driver: webdriver.Chrome, wait: WebDriverWait, selector: 
 
 
 def _row_option_available(driver: webdriver.Chrome, selector: str, prefix: str) -> bool:
+    _site.probe(driver, "consumables_login._row_option_available.1")
     return bool(
         driver.execute_script(
             """
@@ -2193,6 +2264,7 @@ def _row_option_available(driver: webdriver.Chrome, selector: str, prefix: str) 
 
 
 def _goods_box_count(driver: webdriver.Chrome) -> int:
+    _site.probe(driver, "consumables_login._goods_box_count.1")
     return int(
         driver.execute_script(
             "return document.querySelectorAll('.goods_box, .goodsBox, [class*=\"goods_box\"]').length;"
@@ -2201,14 +2273,17 @@ def _goods_box_count(driver: webdriver.Chrome) -> int:
 
 
 def _consumable_row_count(driver: webdriver.Chrome) -> int:
+    _site.probe(driver, "consumables_login._consumable_row_count.1")
     return int(driver.execute_script("return document.querySelectorAll('select.acs_class_type').length;"))
 
 
 def _consumable_payload_row_count(driver: webdriver.Chrome) -> int:
+    _site.probe(driver, "consumables_login._consumable_payload_row_count.1")
     return int(driver.execute_script("return document.querySelectorAll('.snu_one').length;"))
 
 
 def _add_new_box_visible(driver: webdriver.Chrome) -> bool:
+    _site.probe(driver, "consumables_login._add_new_box_visible.1", ('addNewGoodsBox',))
     return bool(
         driver.execute_script(
             """

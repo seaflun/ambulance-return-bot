@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ambulance_bot import site_observation as _site
 import html
 import re
 import time
@@ -183,6 +184,7 @@ def _fill_duty_work_log_return_time(driver: webdriver.Chrome, request: Ambulance
         const el = document.getElementById('_areDescription');
         return el ? String(el.value || '') : null;
     """
+    _site.probe(driver, "selenium_work_log._fill_duty_work_log_return_time.1")
     summary = driver.execute_script(read_summary)
     if summary is None:
         return False
@@ -192,6 +194,7 @@ def _fill_duty_work_log_return_time(driver: webdriver.Chrome, request: Ambulance
         return False
     if corrected == summary:
         return True
+    _site.probe(driver, "selenium_work_log._fill_duty_work_log_return_time.2", ('_areDescription',))
     written = driver.execute_script(
         """
         const el = document.getElementById('_areDescription');
@@ -206,6 +209,7 @@ def _fill_duty_work_log_return_time(driver: webdriver.Chrome, request: Ambulance
         summary,
         corrected,
     )
+    _site.probe(driver, "selenium_work_log._fill_duty_work_log_return_time.3")
     return bool(written) and driver.execute_script(read_summary) == corrected
 
 
@@ -221,6 +225,7 @@ def _work_log_summary_with_disaster_reason(summary: str, reason: str) -> str:
 
 
 def _select_work_log_item(driver, request, duty_item, accept_alert):
+    _site.probe(driver, "selenium_work_log._select_work_log_item.1", ('_areDescription',))
     imported_summary = str(
         driver.execute_script(
             """
@@ -231,6 +236,7 @@ def _select_work_log_item(driver, request, duty_item, accept_alert):
         or ""
     )
     try:
+        _site.probe(driver, "selenium_work_log._select_work_log_item.2", ('_btnChangeList', '_selList'))
         item_missing = driver.execute_script(
             """
         const value = arguments[0];
@@ -273,6 +279,7 @@ def _select_work_log_item(driver, request, duty_item, accept_alert):
     if not item_missing:
         accept_alert(driver, timeout=4)
         try:
+            _site.probe(driver, "selenium_work_log._select_work_log_item.3", ('_areDescription',))
             WebDriverWait(driver, 6).until(
                 lambda current: current.execute_script(
                     "return document.readyState === 'complete' && !!document.getElementById('_areDescription');"
@@ -280,6 +287,7 @@ def _select_work_log_item(driver, request, duty_item, accept_alert):
             )
         except TimeoutException:
             time.sleep(1)
+        _site.probe(driver, "selenium_work_log._select_work_log_item.4", ('_selList',))
         selected_duty_item = bool(
             driver.execute_script(
                 """
@@ -305,6 +313,7 @@ def _select_work_log_item(driver, request, duty_item, accept_alert):
                     imported_summary,
                     request.case_reason,
                 )
+            _site.probe(driver, "selenium_work_log._select_work_log_item.5", ('_areDescription',))
             summary_restored = driver.execute_script(
                 """
                 const value = arguments[0];
@@ -325,12 +334,14 @@ def _select_work_log_item(driver, request, duty_item, accept_alert):
 def _select_work_log_reason(driver, request, item_missing, skip_reason):
     if not item_missing and not skip_reason:
         try:
+            _site.probe(driver, "selenium_work_log._select_work_log_reason.1", ('_selList2',))
             WebDriverWait(driver, 6).until(
                 lambda current: len(current.find_elements(By.CSS_SELECTOR, "#_selList2 option")) > 1
             )
         except TimeoutException:
             time.sleep(1)
 
+    _site.probe(driver, "selenium_work_log._select_work_log_reason.2", ('_selList2',))
     reason_missing = [] if skip_reason else driver.execute_script(
         """
         const value = arguments[0];
@@ -389,6 +400,7 @@ def _select_work_log_reason(driver, request, item_missing, skip_reason):
     if not reason_missing:
         time.sleep(1.2)
         try:
+            _site.probe(driver, "selenium_work_log._select_work_log_reason.3", ('_areStatus',))
             WebDriverWait(driver, 6).until(
                 lambda current: current.execute_script(
                     "return document.readyState === 'complete' && !!document.getElementById('_areStatus');"
@@ -403,6 +415,7 @@ def _set_work_log_status(driver, status_text):
     final_values = {
         "status": status_text,
     }
+    _site.probe(driver, "selenium_work_log._set_work_log_status.1", ('_areStatus',))
     missing = driver.execute_script(
         """
         const values = arguments[0];
