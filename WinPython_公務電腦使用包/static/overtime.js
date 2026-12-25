@@ -1877,7 +1877,10 @@ function teamReport(group){
           editAnnotation(actions,r.p,label);
           if(labels.length>1)actions.lastElementChild.prepend(label.span+" ");
         }
-        body.lastElementChild.lastElementChild.append(actions);
+        const cell=body.lastElementChild.lastElementChild;
+        const line=el("div",undefined,"noteWithActions");
+        line.append(el("span",cell.textContent),actions);
+        cell.replaceChildren(line);
       }
       continue;
     }

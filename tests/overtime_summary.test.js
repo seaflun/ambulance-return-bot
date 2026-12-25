@@ -914,3 +914,19 @@ test("超勤三個報表頁籤均有對應的 SVG 圖示",()=>{
     assert.ok(page.includes('data-page="'+key+'"><svg aria-hidden="true"><use href="#'+id+'"/></svg>'));
   }
 });
+test("同一訓練通報或手動通報按假別合併日期，保留輪休公假與各日查核",()=>{
+  const title="化學災害搶救基礎班訓練";
+  const ref={title:"訓練通知",state:"符合",source:"a",tab:26,row:4,month:"115-11"};
+  const item={top:["公8","○□8","公8"],details:{
+    1:[["公假","08-17","8",title]],2:[["輪休公假","08-17","8",title]],3:[["公假","08-17","8",title]]}};
+  const check=(a,b=a)=>run({...item,notices:{1:[a],2:[a],3:[b]}});
+  const r=check(ref);
+  assert.equal(notesText([r]),"甲\t12/01、03\t公假 "+title+"\n\t12/02\t輪休公假 "+title);
+  assert.equal(r.events.length,3);
+  assert.equal(notesText([check(ref,{...ref,row:5})]).split("\n").length,3);
+  assert.equal(notesText([check(ref,{...ref,state:"工時不符"})]).split("\n").length,3);
+  const manual={manual:true,title:"宣導班訓練",source:"manual-a",state:"符合"};
+  const reg=run({top:["連公","連公","連公"],details:{1:[["連休(公假)","08-20","8",""]],
+    2:[["連休(公假)","08-20","8",""]]},notices:{1:[manual],2:[manual]}});
+  assert.match(notesText([reg]),/12\/01、02\t連休公假 宣導班訓練/);
+});

@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.25.2355">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.25.2355') }}</p>
+          <h3>首次登入讀取改善、停休名冊與訓練備註</h3>
+        </div>
+        <span class="update-card__versions">2026.12.25.2355</span>
+      </header>
+      <ul>
+        <li>登入後驗證 Excel 前先釋放資料庫鎖，避免載入幹部名單逾時。</li>
+        <li>停休統計排除替代役和實習生，備註依同一訓練通報和假別合併日期，修改按鈕與文字垂直置中。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.25.2153">
       <header class="update-card__header">
         <div>

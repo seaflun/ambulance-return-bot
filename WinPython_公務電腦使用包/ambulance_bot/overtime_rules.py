@@ -360,10 +360,17 @@ def stop_report(months, overrides):
     def bucket():
         return dict(hours=0,count=0,days=0,paid=0,comp=0,pending=0,rescue=0,reasons=Counter())
     report = dict(bucket(),rows=[],daily=[],heat=[0]*24,unplaced=0,teams={},months=[])
+    def eligible(role):
+        return not re.search("替代役|實習",str(role))
+
+    def include(p, roster):
+        roles = [role for n,name,role in roster if str(n)==str(p["number"]).lstrip("0") and name==p["name"]]
+        return eligible(roles[0] if len(roles)==1 else p.get("role"))
+
     people, identities = {}, {}
-    for data, _, _, _ in months:
+    for data, roster, _, _ in months:
         for p in data["people"]:
-            if p.get("personId"):
+            if include(p,roster) and p.get("personId"):
                 key = (p["name"],str(p["number"] or "").lstrip("0"))
                 identities.setdefault(key,set()).add(p["personId"])
     for data, roster, red, plans in months:
@@ -374,13 +381,16 @@ def stop_report(months, overrides):
         limit = min(end,int(date[-2:])) if date[:7]==prefix else end if date[:7]>prefix else 0
         monthly = dict(bucket(),month=month,through=limit,end=end,queried=data["queried"])
         observed = {(str(p["number"] or "").lstrip("0"),p["name"]) for p in data["people"]}
-        monthly["roster"] = len(roster)
-        monthly["missingNumbers"] = [n for n,name,_ in roster if (str(n),name) not in observed]
+        included = [(n,name) for n,name,role in roster if eligible(role)]
+        monthly["roster"] = len(included)
+        monthly["missingNumbers"] = [n for n,name in included if (str(n),name) not in observed]
         report["months"].append(monthly)
         daily = [dict(date=f"{month}-{i:02}",hours=0,rescue=0,holiday=i in red if red else None)
                  for i in range(1,limit+1)]
         report["daily"].extend(daily)
         for p in data["people"]:
+            if not include(p,roster):
+                continue
             no,name = str(p["number"] or ""), p["name"]
             candidates = identities.get((name,no.lstrip("0")),set())
             known = next(iter(candidates)) if no and len(candidates)==1 else None

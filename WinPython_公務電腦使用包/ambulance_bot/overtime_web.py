@@ -622,28 +622,31 @@ def _make_month_reader(storage, logger, response):
 def month_books(db, month, row, data, action, now, *, team_row, response):
     selected, files, folder = book_list(db, month)
     name = data.get("name")
-    if action != "books":
-        if not isinstance(name, str) or name not in files:
-            abort(400)
-        try:
-            members = book_roster(book_bytes(folder, name), month)
-        except WorkbookProblem:
-            raise
-        except Exception:
-            abort(422)
-        if action == "roster":
-            return response(members=members)
-        active = team_row(db, now)
-        if ((row and row["state"] in ("queued","running")) or
-                (active and active["month"] == month and active["state"] in
-                 ("queued","previewing","confirmed","writing"))):
-            abort(409)
-        if active and active["month"] == month and active["state"] == "ready" and name != selected:
-            db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
-        selected = name
-        db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
+    if not isinstance(name, str) or name not in files:
+        abort(400)
+    try:
+        members = book_roster(book_bytes(folder, name), month)
+    except WorkbookProblem:
+        raise
+    except Exception:
+        abort(422)
+    if action == "roster":
+        return response(members=members)
+    active = team_row(db, now)
+    if ((row and row["state"] in ("queued","running")) or
+            (active and active["month"] == month and active["state"] in
+             ("queued","previewing","confirmed","writing"))):
+        abort(409)
+    if active and active["month"] == month and active["state"] == "ready" and name != selected:
+        db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
+    selected = name
+    db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
+    return book_response(selected,files,folder,False,response)
+
+
+def book_response(selected,files,folder,validate,response):
     problem = ""
-    if action=="books" and selected in files:
+    if validate and selected in files:
         try:
             book_bytes(folder,selected)
         except WorkbookProblem as exc:
@@ -1246,6 +1249,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         month = data.get("month")
         if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
             abort(400)
+        if data.get("action")=="books":
+            # Cold workbook validation can exceed SQLite's busy timeout. Close
+            # even the read transaction before parsing so leaders can commit.
+            with transaction(read_at=int(time.time()),snapshot_only=True) as db:
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"books")
+                selected,files,folder = book_list(db,month)
+            return book_response(selected,files,folder,True,response)
         if data.get("action")=="stopReport":
             annual = data.get("annual") is True
             with transaction(read_at=int(time.time()),snapshot_only=True) as db:
@@ -1398,7 +1408,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if action in ("noticeSearch","noticeSearchStatus","noticeSheetSave"):
                     return response(**search_notice_api(db,row,data,owner,now))
                 return response(**manual_notice_api(db,row,data,owner,now,decoded=decoded))
-            if action in ("books","selectBook","roster"):
+            if action in ("selectBook","roster"):
                 return month_books(db, month, row, data, action, now, team_row=team_row, response=response)
             if action == "restartWorker":
                 active = team_row(db, now)

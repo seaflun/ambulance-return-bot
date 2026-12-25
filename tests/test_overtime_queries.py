@@ -10,6 +10,32 @@ from unittest import mock
 
 
 class OvertimeConcurrencyTests(unittest.TestCase):
+    def test_books_does_not_lock_out_leaders_during_excel_validation(self):
+        import sqlite3
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app=Flask("first-access",static_folder=None)
+        web.install_overtime(app,lambda:root,lambda:"test",lambda:False)
+        client=app.test_client()
+        headers={"X-Sinpo-Overtime":"1"}
+        def books():
+            return client.post("/admin/overtime/month",headers=headers,json=dict(action="books",month="115-12"))
+        self.assertEqual(books().status_code,403)
+        client.post("/admin/overtime/access",headers=headers,
+                    json=dict(action="setup",username="lead01",password="local-test-password",admin="test"))
+        def validate(*args):
+            with contextlib.closing(sqlite3.connect(root/"overtime"/"audit.sqlite",timeout=0)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE officers SET updated=updated")
+                db.commit()
+            raise web.WorkbookProblem("測試檔案異常")
+        with mock.patch.object(web,"book_list",return_value=("a",{"a":1},root)), \
+                mock.patch.object(web,"book_bytes",side_effect=validate):
+            response=books()
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json["bookProblem"],"測試檔案異常")
+
     def test_missing_readback_once_bound_to_completed_snapshot(self):
         import sqlite3
         from ambulance_bot import overtime_queue as queue
@@ -229,13 +255,29 @@ class StopReportTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(dbpath)) as db:
             self.assertEqual(db.execute("SELECT state,job,result FROM months").fetchone(),("done","saved","{}"))
 
+    def test_exclude_only_trainees_by_role(self):
+        from ambulance_bot.overtime_rules import stop_report
+        for role in ("替代役","實習生","替代役實習生"):
+            roster=[(1,"測試甲","A班"),(29,"測試丙",role)]
+            extra=dict(self.p,name="測試丙",number="29",personId="c")
+            data=dict(self.data,people=[self.p,extra])
+            r=stop_report([(data,roster,None,{})],{})
+            self.assertEqual((r["hours"],r["active"],r["days"]),(2,1,1))
+            self.assertEqual(len(r["people"]),1)
+            self.assertEqual(len(r["rows"]),1)
+            self.assertEqual(r["months"][0]["missingNumbers"],[])
+        roster[1]=(29,"測試丙","B班")
+        self.assertEqual(stop_report([(data,roster,None,{})],{})["hours"],4)
+        extra["role"]="實習生"
+        self.assertEqual(stop_report([(data,[],None,{})],{})["hours"],2)
+
     def test_annual_identity_and_incomplete_roster(self):
         import copy
         from ambulance_bot.overtime_rules import stop_report
         old=copy.deepcopy(self.data)
         old.update(month="115-11",queried="2026-11-02T02:00:00")
         old["people"][0].pop("personId")
-        roster=[(1,"測試甲","A班"),(29,"測試丙","實習生")]
+        roster=[(1,"測試甲","A班"),(29,"測試丙","B班")]
         r=stop_report([(old,roster,None,{}),(self.data,roster,None,{})],{})
         self.assertEqual(len(r["people"]),1)
         self.assertEqual(r["active"],1)

@@ -836,13 +836,20 @@ function noteRows(r){
   for(const event of r.events){
     const [day,body,date,label]=event;
     const training=r.p?.training?.[day];
-    const backed=training?.public&&(training.reference?.trim()||
-      r.p.notices?.[day]?.some(ref=>ref.source&&!ref.linkedDay&&!ref.travel));
-    if(label||!backed||!["公假 "+training.title,"輪休公假 "+training.title,"連休公假 "+training.title].includes(body)){
+    const notices=(r.p?.notices?.[day]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
+    const ref=notices.length===1?notices[0]:null;
+    const kind=/^(公假|輪休公假|連休公假) (.+)$/.exec(body);
+    let key;
+    if(!label&&kind&&training?.public&&kind[2]===training.title&&(training.reference?.trim()||notices.length)){
+      key=JSON.stringify(["registered",training.start,training.end,training.reference,body]);
+    }else if(!label&&kind&&!training&&ref?.state==="符合"&&/訓練|受訓|講習|研習/.test(kind[2]+ref.title)&&
+             (ref.manual||(ref.month&&ref.tab&&ref.row))){
+      key=JSON.stringify(["notice",ref.source,ref.month,ref.tab,ref.row,ref.title,body]);
+    }
+    if(!key){
       rows.push(event);
       continue;
     }
-    const key=JSON.stringify([training.start,training.end,training.reference,body]);
     if(!groups.has(key)){
       const row=[...event];
       groups.set(key,{row,dates:new Set([date])});
