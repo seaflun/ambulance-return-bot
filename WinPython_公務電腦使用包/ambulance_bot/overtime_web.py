@@ -713,6 +713,129 @@ def read_worker_book(db, data, team, job, lease, *, response):
                     chunk=base64.b64encode(raw[offset:offset+786432]).decode())
 
 
+
+def stop_history(db, month, annual):
+    """Copy only saved results while holding the read transaction. Excel is read afterwards."""
+    year, number = map(int,month.split("-"))
+    previous = f"{year:03}-{number-1:02}" if number>1 else f"{year-1:03}-12"
+    start = f"{year:03}-01" if annual else previous
+    saved = []
+    for row in db.execute("SELECT month,result,state FROM months WHERE month BETWEEN ? AND ? ORDER BY month",
+                          (start,month)):
+        data = safe_result(row)
+        if not data or not data["people"]:
+            continue
+        key = row["month"]
+        for p,d,choice in stop_settings(db,key,data["people"]):
+            p.setdefault("stopChoices",{})[d] = choice
+        book = db.execute("SELECT name FROM books WHERE month=?",(key,)).fetchone()
+        saved.append((data,row["state"],book[0] if book else None))
+    return saved
+
+
+def stop_summary(saved, month, annual, folder, overrides):
+    from .overtime_rules import stop_report, STOP_GROUPS
+    if (not isinstance(overrides,dict) or len(overrides)>256 or
+            any(not re.fullmatch("[a-f0-9]{64}",k) or v not in STOP_GROUPS for k,v in overrides.items())):
+        abort(400)
+    try:
+        calendar_data = json.loads((folder/"office_calendar.json").read_text("utf8"))
+    except (ValueError,OSError):
+        calendar_data = {}
+    samples, notes, previous = [], [], None
+    for data,state,book in saved:
+        key = data["month"]
+        if not annual and key!=month:
+            previous = stop_report([(data,[],None,{})],{})["months"][0]
+            previous["state"] = state
+            continue
+        if state!="done":
+            notes.append(key+" 沿用上次保存結果")
+        red = data.get("redDays") or (calendar_data.get(key) if isinstance(calendar_data,dict) else None)
+        if not isinstance(red,list) or not all(type(d)==int and 1<=d<=31 for d in red):
+            red = None
+        roster, plans = [], {}
+        year, n = map(int,key.split("-"))
+        name = book or f"新坡勤務表{year}年{n}月.xlsm"
+        path = BOOK_ROOT/str(year)/f"{n}月"
+        try:
+            if Path(name).name!=name or path.is_symlink() or path.parent.is_symlink():
+                raise ValueError
+            raw = book_bytes(path,name)
+            roster = book_roster(raw,key)
+            if any("停" in v and not re.search("[○⊙]",v) for p in data["people"] for v in p["top"]):
+                plans = {(str(no),who):plan for no,who,plan in book_roster(raw,key,with_hours=True)}
+        except (OSError,ValueError,WorkbookProblem,HTTPException,TypeError,IndexError,KeyError):
+            notes.append(key+" Excel 無法核對，班別或時段待核")
+        samples.append((data,roster,red,plans))
+    if not samples:
+        abort(409)
+    report = stop_report(samples,overrides)
+    for item in report["months"]:
+        absent = item["missingNumbers"]
+        if absent:
+            notes.append(f'{item["month"]} 名冊 {item["roster"]} 人，'+
+                         "、".join(map(str,absent))+" 番缺查詢資料，未列入統計")
+    available = {x["month"] for x in report["months"]}
+    missing = [f"{month[:3]}-{n:02}" for n in range(1,int(month[-2:])+1)] if annual else [month]
+    report.update(notes=notes,missing=[m for m in missing if m not in available],
+                  previous=previous,groups=STOP_GROUPS)
+    return report
+
+
+def stop_workbook(report, title):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+    book = Workbook()
+    def sheet(name, headers, rows, widths):
+        page = book.active if name=="全隊統計" else book.create_sheet()
+        page.title = name
+        for i,values in enumerate([headers,*rows],1):
+            for j,value in enumerate(values,1):
+                if isinstance(value,str):
+                    value = ILLEGAL_CHARACTERS_RE.sub("",value)
+                cell = page.cell(i,j,value)
+                if isinstance(value,str):
+                    cell.data_type = "s"
+                cell.alignment = Alignment(vertical="center",wrap_text=True)
+                if i==1:
+                    cell.font = Font(color="FFFFFF",bold=True)
+                    cell.fill = PatternFill("solid",fgColor="15596B")
+            page.row_dimensions[i].height = 28 if i==1 else 36
+        for i,width in enumerate(widths,1):
+            page.column_dimensions[get_column_letter(i)].width = width
+        page.freeze_panes = "B2"
+        page.auto_filter.ref = page.dimensions
+    def metrics(r):
+        return [r["hours"],r["count"],r["days"],round(r["hours"]/r["days"],2) if r["days"] else "—",
+                r["paid"],r["comp"],r["pending"],r["rescue"]]
+    heads = ["停休時數","筆數","勤務人日","每勤務日","超勤加班費","補休","用途待核","救護"]
+    rows = [[title,*metrics(report)]]+[[team,*metrics(r)] for team,r in report["teams"].items()]
+    rows.extend([[m["month"]+" 截至 "+str(m["through"])+" 日",*metrics(m)] for m in report["months"]])
+    rows.extend([[m+" 缺資料"] for m in report["missing"]])
+    rows.extend([[n] for n in report["notes"]])
+    rows.append(["無逐筆明細以人日計，衝突未計入者見明細"])
+    rows.append(["未分配時段 "+str(report["unplaced"])+" 小時"])
+    rows.extend([[m["month"]+" 查詢於 "+m["queried"]] for m in report["months"]])
+    sheet("全隊統計",["範圍",*heads],rows,[36,15,14,14,24,14,14,14,14])
+    cats = sorted(report["reasons"],key=report["reasons"].get,reverse=True)
+    sheet("個人統計",["番號","姓名","班別",*heads,*[c+"時數" for c in cats]],
+          [[p["number"],p["name"],"、".join(p["teams"]),*metrics(p),*[p["reasons"].get(c,0) for c in cats]]
+           for p in report["people"]],[10,16,18]+[16]*(len(heads)+len(cats)))
+    reasons = [[c,report["reasons"][c],f'{report["reasons"][c]/report["hours"]:.1%}',
+                *[m["reasons"].get(c,0) for m in report["months"]]] for c in cats]
+    sheet("原因分析",["停休原因","時數","占比",*[m["month"] for m in report["months"]]],
+          reasons,[26,16,16]+[16]*len(report["months"]))
+    keys = ("date","number","name","team","span","raw","hours","use","category","reason","warning","source")
+    sheet("原始停休明細",["勤務日","番號","姓名","班別","時段","原時數","計入時數","用途","原因分類","基準表事由","查核","來源"],
+          [[e[k] for k in keys] for e in report["rows"]],[16,10,15,12,19,12,12,16,16,48,42,18])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
     @app.errorhandler(WorkbookProblem)
     def invalid_book(exc):
@@ -727,7 +850,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         ready = False
 
     @contextmanager
-    def transaction(*, read_at=None):
+    def transaction(*, read_at=None, snapshot_only=False):
         if not ready:
             abort(503)
         root = storage() / "overtime"
@@ -739,7 +862,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 db.execute("BEGIN IMMEDIATE")
             else:
                 db.execute("BEGIN")
-                if db.execute("SELECT 1 FROM months WHERE " + _EXPIRED_MONTH + " LIMIT 1",
+                if not snapshot_only and db.execute("SELECT 1 FROM months WHERE " + _EXPIRED_MONTH + " LIMIT 1",
                               _expired_cutoffs(read_at)).fetchone():
                     # Never upgrade a shared lock in place. Recheck after acquiring the writer.
                     db.rollback()
@@ -793,7 +916,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             abort(403)
         if actor["role"]!="owner" and action in ("restartWorker","rules","schedule"):
             abort(403)
-        if actor["role"]=="viewer" and action not in ("read","leaders","books","restPlan","noticeImage"):
+        if actor["role"]=="viewer" and action not in ("read","leaders","books","restPlan","noticeImage","stopReport"):
             abort(403)
         return nonce
 
@@ -1123,6 +1246,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         month = data.get("month")
         if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
             abort(400)
+        if data.get("action")=="stopReport":
+            annual = data.get("annual") is True
+            with transaction(read_at=int(time.time()),snapshot_only=True) as db:
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"stopReport")
+                saved = stop_history(db,month,annual)
+            report = stop_summary(saved,month,annual,storage()/"overtime",data.get("categories",{}))
+            if data.get("export") is True:
+                title = month+(" 年度累計" if annual else " 全隊")
+                return response(workbook=base64.b64encode(stop_workbook(report,title)).decode("ascii"))
+            return response(report=report)
         if data.get("action") == "restPlan":
             with transaction() as db:
                 require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"restPlan")

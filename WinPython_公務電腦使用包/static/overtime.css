@@ -419,3 +419,48 @@ th{background:#102338;color:#b3cbe1}
 #preview:not(.notesTable) th:last-child{width:26%}
 #preview:not(.notesTable) th:nth-child(6){width:22%}
 dialog::backdrop{background:#030914aa}
+
+/* 停休統計表 */
+#stopReport{padding:14px 0;line-height:1.5;font-variant-numeric:tabular-nums}
+#stopReport h2,#stopReport h3{margin:0 auto 0 0;font-size:17px}
+.stopHead,.stopBox h3{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.stopBox h3{padding-bottom:10px}
+.stopBox h3 input{width:180px}
+#stopReport .stopHint{font-size:13px;color:var(--muted);margin:6px 0 4px 10px}
+#stopReport .warn{padding:6px 12px;border-radius:8px}
+.stopCards,.stopGrid,.stopHeat{display:grid;gap:9px;grid-template-columns:repeat(6,minmax(0,1fr));margin:14px 0}
+.stopGrid{grid-template-columns:1fr 1fr}
+.stopBox,#stopReport .stopMetric{border:1px solid var(--edge);background:var(--panel);padding:14px;border-radius:12px;min-width:0}
+#stopReport>.stopBox{margin:12px 0}
+#stopReport .stopMetric{display:block;color:var(--muted);font-size:14px;text-align:left}
+.stopMetric strong{display:block;font-size:24px;color:var(--ink);margin-top:6px}
+.stopMetric:first-child strong,.stopRank strong{color:var(--cyan)}
+.stopMetric:last-child strong,.stopRed{color:var(--amber)}
+#stopReport :is(.stopRank,.stopBar,.stopDay,.stopHour){border:0;background:transparent;color:var(--ink);padding:6px;min-width:0;box-shadow:none}
+#stopReport :is(.stopRank,.stopBar){display:grid;align-items:center;width:100%;gap:5px 10px;text-align:left;grid-template-columns:76px 1fr 48px 54px}
+.stopBar span{height:9px;border-radius:8px;background:var(--edge);overflow:hidden}
+.stopBar i{display:block;height:100%;background:var(--cyan);border-radius:8px}
+.stopBar small,.stopRank small{color:var(--muted);font-weight:400}
+#stopReport .stopRank{grid-template-columns:24px 1fr auto;border-bottom:1px solid var(--line)}
+.stopRank small{grid-column:2/-1}
+.stopScroll{max-height:450px;overflow:auto}
+.stopScroll table{font-size:14px}
+.stopScroll :is(td,th){padding:7px;white-space:nowrap}
+.stopScroll th{position:sticky;top:0}
+.stopDetails td:nth-child(7),.stopDetails td:nth-child(9){min-width:140px;white-space:normal;overflow-wrap:anywhere}
+.stopDetails select{max-width:126px}
+.stopDaily{display:flex;overflow-x:auto;gap:2px}
+#stopReport .stopDay{flex:1 0 24px;display:grid;gap:4px;padding:3px 1px;justify-items:center;font-size:14px}
+.stopDay i{display:flex;align-items:end;position:relative;height:90px;width:65%}
+.stopDay span{position:absolute;bottom:0;width:100%;background:#4887c9;border-radius:4px 4px 0 0}
+.stopDay span+span{background:#38cbbb}
+.stopHeat{grid-template-columns:repeat(12,minmax(0,1fr));gap:4px}
+#stopReport .stopHour{background:color-mix(in srgb,#127388 var(--level),var(--line));font-weight:400;font-size:13px}
+.stopHour b{display:block;font-size:17px}
+#stopReport button:hover{outline:1px solid var(--cyan);outline-offset:-1px}
+
+.stopBox details{padding:10px;color:var(--muted);font-size:14px}
+.stopBox details summary{cursor:pointer}
+.stopBox details button{display:block;white-space:normal;overflow-wrap:anywhere;text-align:left}
+#stopReport .stopRank strong{display:grid;place-items:center;background:var(--tint);border-radius:50%;aspect-ratio:1}
+#stopReport .stopRank small{grid-column:2/-1}

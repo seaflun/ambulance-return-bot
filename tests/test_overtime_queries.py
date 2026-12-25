@@ -134,6 +134,141 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM notice_images").fetchone()[0], 1)
 
 
+
+class StopReportTests(unittest.TestCase):
+    def setUp(self):
+        self.p = dict(name="測試甲", number="1", personId="a", role="隊員",
+                      top=["○停2","休2","⊙停1"], lower=["停2","","停1"],
+                      details={"1":[["停休","23–01","2","支援火警"]]},
+                      stats={"1":[[2,0]]}, approvals={}, pending=[])
+        self.data = dict(month="115-12", queried="2026-12-02T20:00:00", people=[self.p])
+        self.roster = [(1,"測試甲","A班"),(2,"測試乙","B班")]
+
+    def report(self, overrides=None):
+        from ambulance_bot.overtime_rules import stop_report
+        return stop_report([(self.data,self.roster,{1}, {})],overrides or {})
+
+    def test_cutoff_zero_shift_and_heat(self):
+        self.data["people"].append(dict(self.p, number="2", name="測試乙", personId="b",
+                                       top=["○","休2","○"], lower=["","",""], details={}, stats={}))
+        r = self.report()
+        self.assertEqual((r["hours"],r["count"],r["active"],r["comp"]),(2,1,1,2))
+        self.assertEqual([p["hours"] for p in r["people"]],[2,0])
+        self.assertEqual(r["teams"]["B班"]["days"],1)
+        self.assertEqual(r["teams"]["A班"]["hours"],2)
+        self.assertEqual(r["heat"][23],1)
+        self.assertEqual(r["heat"][0],1)
+        self.assertEqual(r["daily"][0]["holiday"],True)
+        self.assertEqual(r["reasons"],{"火警":2})
+        self.assertEqual(self.report({r["rows"][0]["key"]:"勤務支援"})["reasons"],{"勤務支援":2})
+
+    def test_sources_do_not_add_or_replace_reason(self):
+        self.p["approvals"]={"1":[[2,"補休","23:00–01:00","救護"]]}
+        self.assertEqual(self.report()["reasons"],{"火警":2})
+        self.p["stats"]={"1":[[2,2]]}
+        self.assertEqual(self.report()["pending"],2)
+        self.p["details"]["1"]*=2
+        r=self.report()
+        self.assertEqual(r["hours"],2)
+        self.assertIn("疑似重複",r["rows"][0]["warning"])
+        self.p["details"]={}
+        self.p["approvals"]={}
+        r=self.report()
+        self.assertEqual(r["reasons"],{"事由待補":2})
+        self.assertEqual(r["unplaced"],2)
+
+    def test_missing_and_conflicting(self):
+        self.p["lower"][0]="停1"
+        self.p["stats"]={}
+        self.p["details"]["1"][0][2]="1"
+        r=self.report()
+        self.assertEqual(r["hours"],0)
+        self.assertIn("時數",r["rows"][0]["warning"])
+        self.p["details"]={}
+        self.p["lower"][0]="停2"
+        self.p["stopChoices"]={"1":dict(fallback=True,use="補休")}
+        self.assertEqual(self.report()["comp"],2)
+
+
+    def test_report_route_and_workbook(self):
+        import base64
+        import io
+        import openpyxl
+        import sqlite3
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app = Flask("stop-report",static_folder=None)
+        web.install_overtime(app,lambda:root,lambda:"test",lambda:False)
+        client = app.test_client()
+        headers = {"X-Sinpo-Overtime":"1"}
+        def post(**options):
+            return client.post("/admin/overtime/month",headers=headers,
+                               json=dict(month="115-12",action="stopReport",**options))
+        self.assertEqual(post().status_code,403)
+        client.post("/admin/overtime/access",headers=headers,
+                    json=dict(action="setup",username="lead01",password="local-test-password",admin="test"))
+        dbpath = root/"overtime"/"audit.sqlite"
+        with contextlib.closing(sqlite3.connect(dbpath)) as db, db:
+            db.execute("INSERT INTO months(month,job,state,result) VALUES('115-12','saved','done','{}')")
+        self.p["details"]["1"][0][3]="=1+2"
+        with mock.patch.object(web,"safe_result",return_value=self.data), \
+                mock.patch.object(web,"BOOK_ROOT",root),mock.patch.object(web,"book_bytes",side_effect=OSError):
+            self.assertEqual(post(categories={"bad":"任意"}).status_code,400)
+            result = post(annual=True)
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(len(result.json["report"]["missing"]),11)
+            self.assertIn("待核",result.json["report"]["teams"])
+            raw = base64.b64decode(post(export=True).json["workbook"])
+            book = openpyxl.load_workbook(io.BytesIO(raw))
+            self.assertEqual(book.sheetnames,["全隊統計","個人統計","原因分析","原始停休明細"])
+            cell = book.worksheets[3]["J2"]
+            self.assertEqual((cell.value,cell.data_type),("=1+2","s"))
+            self.assertEqual(book.active["B2"].value,2)
+            book.close()
+        with contextlib.closing(sqlite3.connect(dbpath)) as db:
+            self.assertEqual(db.execute("SELECT state,job,result FROM months").fetchone(),("done","saved","{}"))
+
+    def test_annual_identity_and_incomplete_roster(self):
+        import copy
+        from ambulance_bot.overtime_rules import stop_report
+        old=copy.deepcopy(self.data)
+        old.update(month="115-11",queried="2026-11-02T02:00:00")
+        old["people"][0].pop("personId")
+        roster=[(1,"測試甲","A班"),(29,"測試丙","實習生")]
+        r=stop_report([(old,roster,None,{}),(self.data,roster,None,{})],{})
+        self.assertEqual(len(r["people"]),1)
+        self.assertEqual(r["active"],1)
+        self.assertEqual(r["people"][0]["hours"],4)
+        self.assertEqual(r["months"][1]["missingNumbers"],[29])
+        self.assertEqual(r["months"][1]["roster"],2)
+        other=copy.deepcopy(self.data)
+        other["people"][0]["personId"]="second"
+        r=stop_report([(old,roster,None,{}),(self.data,roster,None,{}),(other,roster,None,{})],{})
+        self.assertEqual(len(r["people"]),3)
+
+    def test_team_change_overlap_and_split(self):
+        from ambulance_bot.overtime_rules import stop_report
+        import copy
+        self.p["details"]["1"]=[["停休","08-09","1","火警"],["停休","09-10","1","救護"]]
+        self.p["approvals"]={"1":[[1,"補休","08-09",""],[1,"超勤加班費","09-10",""]]}
+        self.p["stats"]={"1":[[2,1]]}
+        prior=copy.deepcopy(self.data)
+        prior["month"]="115-11"
+        prior["queried"]="2026-11-02T20:00:00"
+        r=stop_report([(prior,[(1,"測試甲","B班")],None,{}),(self.data,self.roster,{1},{})],{})
+        self.assertEqual((r["active"],r["comp"],r["paid"]),(1,2,2))
+        self.assertEqual(r["people"][0]["teams"],["B班","A班"])
+        self.assertEqual(r["teams"]["B班"]["hours"],2)
+        self.p["details"]["1"][1][1]="08-09"
+        self.assertEqual(self.report()["hours"],0)
+        self.p["details"]["1"]=[["停休","08-10","2","火警"]]
+        self.p["top"][0]="休2停2"
+        r=stop_report([(self.data,self.roster,{1},{("1","測試甲"):{1:[8,11]}})],{})
+        self.assertIn("原排休息時段不符",r["rows"][0]["warning"])
+        self.assertEqual(r["pending"],2)
+
+
 class OvertimeQueryTests(unittest.TestCase):
     def setUp(self):
         from flask import Flask

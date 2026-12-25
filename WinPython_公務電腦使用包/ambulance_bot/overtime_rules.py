@@ -256,3 +256,174 @@ def valid_result(result, month):
                            for t in periods) for day,periods in p.get(key,{}).items()) for key in ("hourly_leave","public_leave"))
                and all(isinstance(p[field],list) and len(p[field])==n
                        for field,n in [("top",days),("lower",days),("reports",3)]) for p in people)
+
+
+STOP_GROUPS = ("救護", "火警", "救災", "教育訓練", "宣導", "會議", "勤務支援", "公務", "其他")
+
+
+def stop_category(reason):
+    if not reason:
+        return "事由待補"
+    for pattern, label in (
+        ("訓練|講習|常訓|演練|授課|受訓", "教育訓練"), ("會議|開會", "會議"),
+        ("宣導", "宣導"), ("火警|火災", "火警"), ("救護|急救", "救護"),
+        ("救災|救助|搶救", "救災"), ("支援", "勤務支援"), ("公務|公差", "公務")
+    ):
+        if re.search(pattern, reason):
+            return label
+    return "其他"
+
+
+def stop_slots(span, hours):
+    match = re.fullmatch(r"(\d{1,2})(?::00)?[-–～~](\d{1,2})(?::00)?", re.sub(r"\s|翌日", "", span))
+    if match:
+        start, end = map(int, match.groups())
+        if start < 24 and end <= 24 and 0 < hours <= 24 and (start+hours)%24 == end%24:
+            return [(start+i)%24 for i in range(hours)]
+    return []
+
+
+def stop_entries(p, day, plan):
+    """Duty details establish events. Other sources only reconcile hours and purpose."""
+    k = str(day)
+    top, lower = (sum(map(int,re.findall(r"停(\d+)", p[a][day-1]))) for a in ("top","lower"))
+    details = [tuple(r[:4]) for r in p["details"].get(k,[]) if r[0]=="停休"]
+    stats = p["stats"].get(k,[])
+    approvals = p["approvals"].get(k,[])
+    if not (details or top or lower or stats or approvals):
+        return
+    flags = []
+    unique = list(dict.fromkeys(details))
+    if len(unique)!=len(details):
+        flags.append("疑似重複")
+    parsed = [(str(r[1]),int(r[2]) if str(r[2]).isdigit() else 0,str(r[3] or "").strip()) for r in unique]
+    # A historical cell is one daily total, not proof of the number of filings.
+    if not parsed:
+        parsed = [("",top,"")]
+        flags.append("缺勤務明細")
+    total = sum(r[1] for r in parsed)
+    invalid = total!=top or total>24 or not total or any(not h for _,h,_ in parsed)
+    if invalid or lower!=top:
+        flags.append("停休時數不符")
+    seen = set()
+    for span,h,_ in parsed:
+        slots = stop_slots(span,h)
+        if seen.intersection(slots):
+            invalid = True
+            flags.append("時段重疊疑似重複")
+        seen.update(slots)
+    choice = p.get("stopChoices",{}).get(k,{})
+    unknown = "用途待核"
+    use = unknown
+    conflict = bool(choice.get("conflict") or lower!=top or invalid)
+    if stats and (len(stats)!=1 or stats[0][0]!=total or not 0<=stats[0][1]<=total):
+        flags.append("統計時數不符")
+        conflict = True
+    if approvals:
+        paid = sum(a[0] for a in approvals if a[1]=="超勤加班費")
+        if sum(a[0] for a in approvals)!=total or (stats and stats[0][1]!=paid):
+            flags.append("核准單與統計或勤務不符")
+            conflict = True
+        if len({a[1] for a in approvals})==1:
+            use = approvals[0][1]
+    elif stats and len(stats)==1 and stats[0][1] in (0,total):
+        use = "超勤加班費" if stats[0][1] else "補休"
+    elif choice.get("fallback"):
+        use = choice.get("use")
+    if day in p.get("pending",[]) and not choice.get("fallback") and (approvals or not details or p["role"]=="分隊長"):
+        conflict = True
+    for span,h,reason in parsed:
+        warn = flags.copy()
+        slots = stop_slots(span,h)
+        purpose = use
+        if approvals and purpose==unknown and slots:
+            match = [a[1] for a in approvals if stop_slots(a[2],a[0])==slots]
+            if len(match)==1:
+                purpose = match[0]
+        if conflict or purpose not in ("補休","超勤加班費"):
+            purpose = unknown
+            warn.append(unknown)
+        if not reason:
+            warn.append("事由待補")
+        if not slots:
+            warn.append("時段待核")
+        elif isinstance(plan,list) and not set(slots)<=set(v%24 for v in plan):
+            warn.append("與原排休息時段不符")
+        elif not re.search("[○⊙]",p["top"][day-1]) and not isinstance(plan,list):
+            warn.append("原排時段待核")
+        yield dict(span=span,raw=h,hours=0 if invalid else h,reason=reason,use=purpose,
+                   slots=slots,warning="、".join(dict.fromkeys(warn)),source="勤務明細" if details else "基準表日計")
+
+
+def stop_report(months, overrides):
+    from collections import Counter
+    def bucket():
+        return dict(hours=0,count=0,days=0,paid=0,comp=0,pending=0,rescue=0,reasons=Counter())
+    report = dict(bucket(),rows=[],daily=[],heat=[0]*24,unplaced=0,teams={},months=[])
+    people, identities = {}, {}
+    for data, _, _, _ in months:
+        for p in data["people"]:
+            if p.get("personId"):
+                key = (p["name"],str(p["number"] or "").lstrip("0"))
+                identities.setdefault(key,set()).add(p["personId"])
+    for data, roster, red, plans in months:
+        month = data["month"]
+        date = data["queried"][:10]
+        prefix = str(int(month[:3])+1911)+"-"+month[-2:]
+        end = len(data["people"][0]["top"])
+        limit = min(end,int(date[-2:])) if date[:7]==prefix else end if date[:7]>prefix else 0
+        monthly = dict(bucket(),month=month,through=limit,end=end,queried=data["queried"])
+        observed = {(str(p["number"] or "").lstrip("0"),p["name"]) for p in data["people"]}
+        monthly["roster"] = len(roster)
+        monthly["missingNumbers"] = [n for n,name,_ in roster if (str(n),name) not in observed]
+        report["months"].append(monthly)
+        daily = [dict(date=f"{month}-{i:02}",hours=0,rescue=0,holiday=i in red if red else None)
+                 for i in range(1,limit+1)]
+        report["daily"].extend(daily)
+        for p in data["people"]:
+            no,name = str(p["number"] or ""), p["name"]
+            candidates = identities.get((name,no.lstrip("0")),set())
+            known = next(iter(candidates)) if no and len(candidates)==1 else None
+            ident = (name,p.get("personId") or known or (no,name))
+            matches = [role for num,n,role in roster if str(num)==no.lstrip("0") and n==name]
+            team = matches[0] if len(matches)==1 and matches[0] in ("幹部","A班","B班") else "待核"
+            group = report["teams"].setdefault(team,bucket())
+            person = people.setdefault(ident,dict(bucket(),id=len(people),name=name,teams=[]))
+            person["number"] = no
+            if team not in person["teams"]:
+                person["teams"].append(team)
+            for d,day in enumerate(daily,1):
+                cell = p["top"][d-1]
+                if re.search(r"休\s*\d",cell) and not re.search("[○⊙]",cell):
+                    for obj in (person,group,report,monthly):
+                        obj["days"]+=1
+                plan = plans.get((no,name),{}).get(d)
+                for e in stop_entries(p,d,plan):
+                    reason = e["reason"]
+                    key = hashlib.sha256(reason.encode()).hexdigest() if reason else ""
+                    category = overrides.get(key,stop_category(reason))
+                    h = e["hours"]
+                    e.update(key=key,category=category,id=person["id"],name=name,number=no,
+                             team=team,date=day["date"])
+                    report["rows"].append(e)
+                    if not h:
+                        continue
+                    use = {"補休":"comp","超勤加班費":"paid","用途待核":"pending"}[e["use"]]
+                    for obj in (person,group,report,monthly):
+                        obj["hours"]+=h
+                        obj[use]+=h
+                        obj["count"]+=1
+                        obj["reasons"][category]+=h
+                        if category=="救護":
+                            obj["rescue"]+=h
+                    day["hours"]+=h
+                    if category=="救護":
+                        day["rescue"]+=h
+                    if e["slots"]:
+                        for slot in e["slots"]:
+                            report["heat"][slot]+=1
+                    else:
+                        report["unplaced"]+=h
+    report["people"] = sorted(people.values(),key=lambda p:-p["hours"])
+    report["active"] = sum(p["hours"]>0 for p in people.values())
+    return report

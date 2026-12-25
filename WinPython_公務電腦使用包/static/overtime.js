@@ -235,7 +235,7 @@ function error(message="") {
 }
 async function api(path, payload) {
   if(document.body.dataset.otRole==="viewer"&&path!=="access"&&
-     !["read","leaders","books","restPlan","noticeImage"].includes(payload.action))
+     !["read","leaders","books","restPlan","noticeImage","stopReport"].includes(payload.action))
     throw new Error("此帳號只可查看既有查核結果。");
   const r = await fetch((consoleEntry?"/task-entry/overtime/":"/admin/overtime/")+path, {method:"POST",cache:"no-store",
     headers:{"Content-Type":"application/json","X-Sinpo-Overtime":"1",
@@ -648,6 +648,7 @@ function gate(initial) {
   clearTimeout(officerTimer);rosterVersion++;exportText="";
   assigned="";$("dailyState").textContent="";
   $("leader").replaceChildren();delete $("leader").dataset.names;
+  clearStopReport();
   $("preview").replaceChildren();$("destination").textContent="";
   clearLive();
   current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;$("workerBadge").hidden=true;$("bookMenu").open=$("schedule").open=false;
@@ -908,6 +909,7 @@ function liveProgress(row){
 function openMonth(){
   clearLive();showTeamLive(null);
   $("business").value="all";audits=[];exportText="";
+  clearStopReport();
   current={};selected=0;filter="all";tab=lastReport="1";$("search").value="";$("editor").close();error();
   $("results").hidden=$("empty").hidden=true;placeTools();$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
@@ -1173,7 +1175,9 @@ function showPage(){
   const group=list();
   mark("tabs","page",tab);
   $("persons").hidden=tab!=="daily";
-  $("report").hidden=tab==="daily";
+  $("report").hidden=tab==="daily"||tab==="stops";
+  $("stopReport").hidden=tab!=="stops";
+  if(tab==="stops")return showStopReport();
   if(tab==="daily")render();
   else teamReport(group);
 }
@@ -2324,3 +2328,248 @@ $("changes").onsubmit=e=>{
 window.addEventListener("pagehide",()=>gate(false));
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 api("access",{action:"status"}).then(r=>{configured=r.configured;if(r.unlocked)enter(r);else gate(!configured);}).catch(e=>error(e.message));
+
+// Stop reports are independent of the person filters and never enqueue a query.
+let stopRequest=0,stopCache=null,stopAnnual=false;
+function clearStopReport(){
+  stopRequest++;
+  stopCache=null;
+  stopAnnual=false;
+  $("stopReport").replaceChildren();
+}
+function stopOverrides(){
+  try{
+    const value=JSON.parse(localStorage.getItem("sinpo.stop.categories")||"{}");
+    return Object.fromEntries(Object.entries(value).filter(([k,v])=>/^[a-f0-9]{64}$/.test(k)&&typeof v==="string"));
+  }catch{return {};}
+}
+function stopButton(label,action,style="plain"){
+  const b=el("button",label,style);
+  b.type="button";b.onclick=action;
+  return b;
+}
+async function showStopReport(force=false){
+  const root=$("stopReport"),snapshot=current,period=month(),annual=stopAnnual;
+  if(!force&&stopCache?.snapshot===snapshot&&stopCache.annual===annual)return;
+  const seq=++stopRequest;
+  stopCache={snapshot,annual};
+  root.replaceChildren(el("p","讀取已保存的勤務資料及 Excel 班別…"));
+  const options={action:"stopReport",month:period,annual,categories:stopOverrides()};
+  const valid=()=>seq===stopRequest&&current===snapshot&&period===month()&&annual===stopAnnual;
+  try{
+    const {report}=await api("month",options);
+    if(!valid())return;
+    renderStopReport(root,report,options,valid);
+  }catch(e){
+    if(!valid())return;
+    stopCache=null;
+    root.replaceChildren(el("p",e.message,"warn"),stopButton("重新讀取",()=>showStopReport(true)));
+  }
+}
+function renderStopReport(root,r,options,valid){
+  root.replaceChildren();
+  const annual=options.annual,period=options.month;
+  const pct=(n,total)=>total?Number((100*n/total).toFixed(1))+"%":"—";
+  const avg=p=>p.days?(p.hours/p.days).toFixed(2):"—";
+  const byHours=values=>Object.entries(values).sort((a,b)=>b[1]-a[1]);
+  const personText=p=>(p.number?p.number+" 番 ":"")+p.name;
+  const reasonText=p=>byHours(p.reasons).map(([k,v])=>k+" "+v+"h").join("、")||"—";
+  function box(parent,title,cls=""){
+    const part=el("section",undefined,"stopBox "+cls);
+    part.append(el("h3",title));parent.append(part);
+    return part;
+  }
+  function table(parent,head,rows){
+    const scroller=el("div",undefined,"stopScroll"),t=el("table");
+    for(const [i,values] of [head,...rows].entries()){
+      const row=el("tr");
+      for(const v of values){
+        const td=el(i?"td":"th");
+        td.append(v??"—");row.append(td);
+      }
+      t.append(row);
+    }
+    scroller.append(t);parent.append(scroller);
+    return scroller;
+  }
+  const header=el("div",undefined,"stopHead");
+  header.append(el("h2",period+(annual?" 年度累計":" 停休統計表")));
+  for(const [scope,label] of [[false,"當月"],[true,"年度累計"]]){
+    const b=stopButton(label,()=>{stopAnnual=scope;showStopReport();},annual===scope?"primary":"plain");
+    b.setAttribute("aria-pressed",String(annual===scope));header.append(b);
+  }
+  const download=stopButton("匯出 Excel",async()=>{
+    download.disabled=true;
+    try{
+      const x=await api("month",{...options,export:true});
+      if(!valid())return;
+      const a=el("a");
+      a.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(x.workbook),c=>c.charCodeAt(0))],
+        {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}));
+      a.download="停休統計表_"+period+(annual?"_年度累計":"")+".xlsx";
+      a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    }catch(e){if(valid())error(e.message);}
+    finally{download.disabled=false;}
+  });
+  header.append(download);
+  const last=r.months.at(-1);
+  root.append(header,el("p","已查 "+r.people.length+" 人 · 不套用左側篩選 · "+
+    (annual?"已取得 "+r.months.length+" 個月份":"查核至 "+last.through+" 日")+" · 最後資料 "+last.queried.replace("T"," "),"stopHint"));
+  if(r.missing.length)root.append(el("p","缺少 "+r.missing.map(m=>m.slice(-2)).join("、")+" 月，累計僅包含已取得資料。","warn"));
+  for(const msg of r.notes)root.append(el("p",msg,"warn"));
+  const hasSummary=r.rows.some(v=>v.source==="基準表日計");
+  if(hasSummary)root.append(el("p","部分日期只有日計，每人每日算一筆。缺少的事由及時段沒有推估。","warn"));
+  const details=el("section",undefined,"stopBox");
+  function drill(title,match){
+    const rows=r.rows.filter(match);
+    details.replaceChildren(el("h3",title+" · "+rows.length+" 筆"));
+    details.append(stopButton("全部明細",()=>drill("全部停休",()=>true)),
+      stopButton("僅看待核",()=>drill("待核明細",e=>e.warning)));
+    details.append(el("p","分類依基準表原始事由。調整後在本瀏覽器套用相同事由，保留原文。","stopHint"));
+    function classify(e){
+      if(!e.key)return e.category;
+      const select=el("select");
+      select.setAttribute("aria-label",e.date+" "+personText(e)+" 停休分類");
+      select.add(new Option("自動 · "+e.category,""));
+      for(const k of r.groups)select.add(new Option(k,k));
+      select.value=options.categories[e.key]||"";
+      select.onchange=()=>{
+        const map=stopOverrides();
+        if(select.value)map[e.key]=select.value;else delete map[e.key];
+        try{
+          if(Object.keys(map).length>256)throw new Error();
+          localStorage.setItem("sinpo.stop.categories",JSON.stringify(map));
+          showStopReport(true);
+        }catch{select.value=options.categories[e.key]||"";error("瀏覽器無法儲存分類，請檢查儲存權限或分類筆數。");}
+      };
+      return select;
+    }
+    if(!rows.length)details.append(el("p","沒有符合的停休紀錄。"));
+    else table(details,["勤務日","人員","班別","時段","計入","用途","基準表事由","分類","核對"],rows.map(e=>[
+      e.date,personText(e),e.team,e.span||"待核",e.hours?e.hours+"h":"未計入（原 "+e.raw+"h）",e.use,e.reason||"待補",classify(e),e.warning||"符合"
+    ])).classList.add("stopDetails");
+    details.scrollIntoView({block:"nearest"});
+  }
+  const cards=el("div",undefined,"stopCards");
+  for(const [title,value,match] of [
+    ["全隊停休",r.hours+" h",()=>true],["停休筆數",r.count,e=>e.hours],["停休人數",r.active,e=>e.hours],
+    ["超勤加班費",r.paid+" h",e=>e.use==="超勤加班費"],["補休",r.comp+" h",e=>e.use==="補休"],
+    ["用途待核",r.pending+" h",e=>e.use==="用途待核"]]){
+    const b=stopButton(title,()=>drill(title,match),"stopMetric");
+    b.append(el("strong",value));cards.append(b);
+  }
+  root.append(cards);
+  const warnings=r.rows.filter(e=>e.warning);
+  const inspect=stopButton("查核提醒 "+warnings.length+" 筆 · 未計入 "+r.rows.filter(e=>!e.hours).length+" 筆",
+    ()=>drill("查核提醒",e=>e.warning),warnings.length?"warn":"plain");
+  root.append(inspect);
+  if(!annual){
+    const prev=r.previous;
+    root.append(el("span",prev?"上月 "+prev.hours+" h（截至 "+prev.through+" 日） · 差額 "+
+      (r.hours>prev.hours?"+":"")+(r.hours-prev.hours)+" h"+(last.through!==last.end||prev.through!==prev.end?" · 非完整月":""):"上月無可比資料","stopHint"));
+  }
+  const grid=el("div",undefined,"stopGrid");root.append(grid);
+  const reasons=box(grid,"原因分布"),rank=box(grid,"停休時數前三名");
+  if(!r.hours){reasons.append(el("p","無已確認時數"));rank.append(el("p","尚無排名"));}
+  for(const [key,h] of byHours(r.reasons)){
+    const bar=stopButton(key,()=>drill(key,e=>e.category===key),"stopBar");
+    const track=el("span"),fill=el("i");fill.style.width=pct(h,r.hours);track.append(fill);
+    bar.append(track,el("b",h+" h"),el("small",pct(h,r.hours)));reasons.append(bar);
+  }
+  if(r.hours){
+    const raw=el("details"),sum=el("summary","基準表原始事由總時數");
+    raw.append(sum);
+    const totals=new Map();
+    for(const e of r.rows)if(e.hours)totals.set(e.reason,(totals.get(e.reason)||0)+e.hours);
+    for(const [key,h] of [...totals].sort((a,b)=>b[1]-a[1])){
+      const label=key||"事由待補";
+      raw.append(stopButton(label+" · "+h+" h",()=>drill(label,e=>e.reason===key)));
+    }
+    reasons.append(raw);
+  }
+  let place=0;
+  const pick=p=>drill(personText(p),e=>e.id===p.id);
+  r.people.forEach((p,i)=>{
+    if(!i||p.hours!==r.people[i-1].hours)place=i+1;
+    if(!p.hours||place>3)return;
+    const line=stopButton("",()=>pick(p),"stopRank");
+    line.title="第 "+place+" 名 · 查看個人停休明細";
+    line.append(el("strong",place),el("b",personText(p)),el("b",p.hours+" h"),
+      el("small",reasonText(p)+" · "+p.count+" 筆 · 加班費 "+p.paid+"h / 補休 "+p.comp+"h"));
+    rank.append(line);
+  });
+  const shifts=box(root,"兩班比較");
+  table(shifts,["班別","時數","筆數","勤務人日","每勤務日","救護占比","加班費","補休","用途待核"],
+    ["A班","B班","幹部","待核"].filter(k=>r.teams[k]).map(k=>{
+      const g=r.teams[k];
+      return [stopButton(k,()=>drill(k,e=>e.team===k)),g.hours,g.count,g.days,avg(g),pct(g.rescue,g.hours),g.paid,g.comp,g.pending];
+    }));
+  shifts.append(el("p","依各月 Excel 輪休基準表歸班。每勤務日＝停休時數 ÷ 截至查核日有休息登記的上班人日，含休 0。","stopHint"));
+  if(annual){
+    const months=box(root,"歷月趨勢");
+    table(months,["月份","查核至","停休時數","與上月差額","救護","火警","事由待補","加班費","補休","用途待核"],r.months.map((m,i)=>{
+      const prev=r.months[i-1];
+      const diff=prev&&+prev.month.slice(-2)===+m.month.slice(-2)-1?m.hours-prev.hours:"—";
+      return [stopButton(m.month,()=>drill(m.month,e=>e.date.startsWith(m.month))),m.through+" 日",m.hours,diff,
+        m.rescue,m.reasons["火警"]||0,m.reasons["事由待補"]||0,m.paid,m.comp,m.pending];
+    }));
+  }
+  const trend=box(root,"每日停休 · 全部與救護");
+  const daily=el("div",undefined,"stopDaily");trend.append(daily);
+  function drawDays(m){
+    daily.replaceChildren();
+    const ds=r.daily.filter(d=>d.date.startsWith(m)),peak=Math.max(1,...ds.map(d=>d.hours));
+    for(const d of ds){
+      const b=stopButton("",()=>drill(d.date,e=>e.date===d.date),"stopDay");
+      b.title=d.date+" · 全部 "+d.hours+" h · 救護 "+d.rescue+" h";
+      b.setAttribute("aria-label",b.title);
+      const track=el("i"),bar=el("span"),rescue=el("span");
+      bar.style.height=pct(d.hours,peak);rescue.style.height=pct(d.rescue,peak);track.append(bar,rescue);
+      const day=el("small",d.date.slice(-2));if(d.holiday)day.className="stopRed";
+      b.append(el("small",d.hours),track,day);daily.append(b);
+    }
+  }
+  if(annual){
+    const select=el("select");select.setAttribute("aria-label","每日趨勢月份");
+    for(const m of r.months)select.add(new Option(m.month,m.month));
+    select.value=last.month;select.onchange=()=>drawDays(select.value);trend.firstChild.append(select);
+  }
+  drawDays(last.month);
+  const split=[false,true,null].map((flag,i)=>{
+    const ds=r.daily.filter(d=>d.holiday===flag);
+    if(!ds.length)return "";
+    const h=ds.reduce((n,d)=>n+d.hours,0);
+    return ["平日","紅字日","日曆待核"][i]+" "+h+"h / "+ds.length+" 天";
+  }).filter(Boolean);
+  trend.append(el("p","藍色為全部，青色為其中救護時數。"+(annual?"累計期間":"本月")+" · "+split.join(" · "),"stopHint"));
+  const heat=box(root,"停休時段 · 每小時累計"),strip=el("div",undefined,"stopHeat");
+  const max=Math.max(1,...r.heat);
+  for(let i=0;i<24;i++){
+    const hour=(i+8)%24,label=String(hour).padStart(2,"0"),h=r.heat[hour];
+    const cell=stopButton(label+"時",()=>drill(label+" 時",e=>e.hours&&e.slots.includes(hour)),"stopHour");
+    cell.style.setProperty("--level",pct(h,max));cell.append(el("b",h));strip.append(cell);
+  }
+  heat.append(strip,el("p","08 時至翌日 08 時 · 跨時段逐小時分配 · 缺時段未分配 "+r.unplaced+" h","stopHint"));
+  const persons=box(root,"全隊個人統計");
+  const sort=el("select");sort.setAttribute("aria-label","個人統計排序");
+  for(const [k,label] of [["hours","總時數"],["count","次數"],["average","每勤務日平均"],["number","番號"]])
+    sort.add(new Option(label,k));
+  persons.firstChild.append(sort);
+  const search=el("input");search.placeholder="搜尋番號或姓名";search.type="search";search.setAttribute("aria-label",search.placeholder);
+  persons.firstChild.append(search);
+  const target=el("div");persons.append(target);
+  function drawPeople(){
+    const needle=search.value.normalize("NFKC").trim();
+    const value=p=>sort.value==="average"?(p.days?p.hours/p.days:-1):sort.value==="number"?-Number(p.number):p[sort.value];
+    const people=r.people.filter(p=>/^\d+番?$/.test(needle)?+p.number===parseInt(needle,10):p.name.includes(needle))
+      .sort((a,b)=>value(b)-value(a)||+a.number-+b.number);
+    target.replaceChildren();
+    const cats=byHours(r.reasons).map(([k])=>k);
+    table(target,["人員","班別","筆數","總時數","勤務日","日均",...cats,"加班費","補休","待核"],people.map(p=>[
+      stopButton(personText(p),()=>pick(p)),p.teams.join("、"),p.count,p.hours,p.days,avg(p),
+      ...cats.map(k=>p.reasons[k]||0),p.paid,p.comp,p.pending]));
+  }
+  search.oninput=sort.onchange=drawPeople;drawPeople();
+  root.append(details);
+  details.append(stopButton("查看全部停休明細與分類",()=>drill("全部停休",()=>true)));
+}

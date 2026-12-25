@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='training-dates-1225') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='stop-stats-1225') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='training-dates-1225') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='repayment-1225') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='stop-stats-1225') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -166,7 +166,8 @@
           <div id="list"></div>
         </aside>
         <div class="workspacePane panel">
-          <div class="bar"><div id="tabs" class="segments"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button></div><div id="toolSlot"></div></div>
+          <div class="bar"><div id="tabs" class="segments"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops">停休統計表</button></div><div id="toolSlot"></div></div>
+          <section id="stopReport" aria-label="停休統計表" hidden></section>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
