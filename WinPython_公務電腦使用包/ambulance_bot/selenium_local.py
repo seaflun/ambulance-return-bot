@@ -3180,20 +3180,53 @@ def _vehicle_mileage_backfill_plan(request: AmbulanceReturnRequest, rows: list[d
                 previous_peers=previous_peers, following=following, existing=existing)
 
 
-def _ppe_variant(button, handler):
+def _split_shape(value):
+    if isinstance(value, list) and len(value) == 2:
+        value, token = value
+        if isinstance(token, str) and 4 <= len(token) <= 70 and token.isascii() and token.isdigit():
+            return value, hashlib.sha256(token.encode()).hexdigest()
+    return value, ""
+
+
+def _ppe_variant(button, handler, shapes=None):
     """Classify the already selected button. Never return page text or attribute values."""
     if button is None:
         return "unconfirmed"
     try:
         variant = button.parent.execute_script("""
+            function structure(node) {
+                try {
+                    if (!node || !node.parentElement) return '';
+                    const tags = ['FORM','DIV','TD','TR','TABLE','SPAN','FIELDSET','SECTION','LABEL','P'];
+                    const kinds = ['text','password','button','submit','checkbox','radio','date','number','select-one','textarea','reset','email'];
+                    let token = '', parent = node.parentElement;
+                    for (let i=0; i<3 && parent; i++, parent=parent.parentElement)
+                        token += String(tags.indexOf(parent.tagName)+1).padStart(2,'0');
+                    const area = node.closest('form,fieldset,section,table') || node.parentElement;
+                    const walker = document.createTreeWalker(area, NodeFilter.SHOW_ELEMENT);
+                    let count = 0;
+                    for (let i=0; i<192 && count<32; i++) {
+                        const el = walker.nextNode();
+                        if (!el) break;
+                        if (el === node || !['INPUT','BUTTON','SELECT','TEXTAREA'].includes(el.tagName) || el.type === 'hidden') continue;
+                        token += String(kinds.indexOf(el.type)+1).padStart(2,'0');
+                        count++;
+                    }
+                    return token;
+                } catch (_) { return ''; }
+            }
             const [button, handler] = arguments;
             const attr = key => (button.getAttribute(key) || '').trim().replace(/;$/, '');
             const inline = attr('onclick'), delegated = attr('data-on-click');
-            if (inline === handler && !delegated) return 'inline';
-            if (delegated === handler && !inline) return 'delegated';
-            if (!inline && !delegated && button.classList.contains('btnSearch')) return 'class_only';
+            const signature = structure(button);
+            if (inline === handler && !delegated) return ['inline', signature];
+            if (delegated === handler && !inline) return ['delegated', signature];
+            if (!inline && !delegated && button.classList.contains('btnSearch')) return ['class_only', signature];
             return 'unknown';
         """, button, handler + "()")
+        variant, digest = _split_shape(variant)
+        if shapes is not None and digest:
+            shapes.append(digest)
         if variant in ("inline", "delegated", "class_only", "unknown"):
             return variant
     except Exception:
@@ -3210,23 +3243,60 @@ _SITE_CONTROLS = {
     "volunteer_assist": "#txt_Date_S",
 }
 _CONTROL_SCRIPT = """
+    function structure(node) {
+        try {
+            if (!node || !node.parentElement) return '';
+            const tags = ['FORM','DIV','TD','TR','TABLE','SPAN','FIELDSET','SECTION','LABEL','P'];
+            const kinds = ['text','password','button','submit','checkbox','radio','date','number','select-one','textarea','reset','email'];
+            let token = '', parent = node.parentElement;
+            for (let i=0; i<3 && parent; i++, parent=parent.parentElement)
+                token += String(tags.indexOf(parent.tagName)+1).padStart(2,'0');
+            const area = node.closest('form,fieldset,section,table') || node.parentElement;
+            const walker = document.createTreeWalker(area, NodeFilter.SHOW_ELEMENT);
+            let count = 0;
+            for (let i=0; i<192 && count<32; i++) {
+                const el = walker.nextNode();
+                if (!el) break;
+                if (el === node || !['INPUT','BUTTON','SELECT','TEXTAREA'].includes(el.tagName) || el.type === 'hidden') continue;
+                token += String(kinds.indexOf(el.type)+1).padStart(2,'0');
+                count++;
+            }
+            return token;
+        } catch (_) { return ''; }
+    }
     const matches = document.querySelectorAll(arguments[0]);
     if (!matches.length) return 'missing';
     if (matches.length !== 1) return 'ambiguous';
     const el = matches[0];
-    return el.tagName === 'INPUT' && el.type === 'hidden' ? 'hidden' : el.tagName.toLowerCase();
+    return [el.tagName === 'INPUT' && el.type === 'hidden' ? 'hidden' : el.tagName.toLowerCase(), structure(el)];
 """
+
+
+_shape_observation = ContextVar("shape_observation", default=None)
+
+
+def _note_shape(digest):
+    prior = _shape_observation.get()
+    if prior is not None:
+        _shape_observation.set(digest if digest and prior in ("", digest) else "mixed")
+
+
+def _shape_payload(site):
+    value = _shape_observation.get()
+    return {"shadow_shape": {site: value}} if value and len(value) == 64 else {}
 
 
 def observe_site_task(site):
     def decorate(function):
         @wraps(function)
         def scoped(*args, **kwargs):
+            shape_token = _shape_observation.set("")
             token = _site_observation.set((site, ""))
             try:
                 return function(*args, **kwargs)
             finally:
                 _site_observation.reset(token)
+                _shape_observation.reset(shape_token)
         return scoped
     return decorate
 
@@ -3236,11 +3306,13 @@ def observe_control(driver, site):
     if not state or state[0] != site:
         return
     try:
-        variant = driver.execute_script(_CONTROL_SCRIPT, _SITE_CONTROLS[site])
+        variant, shape = _split_shape(driver.execute_script(_CONTROL_SCRIPT, _SITE_CONTROLS[site]))
+        _note_shape(shape)
         if variant not in ("input", "hidden", "button", "select", "textarea", "missing", "ambiguous"):
             variant = "unknown"
         _site_observation.set((site, variant if state[1] in ("", variant) else "ambiguous"))
     except Exception:
+        _note_shape("")
         _site_observation.set((site, "unknown"))
 
 
@@ -3248,7 +3320,7 @@ def site_evidence(site):
     state = _site_observation.get()
     if not state or state[0] != site or not state[1] or not _MILEAGE_SOURCE_SHA:
         return {}
-    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {site: state[1]}}
+    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {site: state[1]}, **_shape_payload(site)}
 
 
 _mileage_observation = ContextVar("mileage_observation", default=None)
@@ -3259,18 +3331,22 @@ _MILEAGE_LABELS = {"inline": "舊版", "delegated": "新版", "class_only": "樣
 def observe_mileage_task(function):
     @wraps(function)
     def scoped(*args, **kwargs):
+        shape_token = _shape_observation.set("")
         token = _mileage_observation.set("")
         try:
             return function(*args, **kwargs)
         finally:
             _mileage_observation.reset(token)
+            _shape_observation.reset(shape_token)
     return scoped
 
 
 def observe_mileage_button(button):
     previous = _mileage_observation.get()
     if previous is not None:
-        variant = _ppe_variant(button, "Query")
+        shapes = []
+        variant = _ppe_variant(button, "Query", shapes)
+        _note_shape(shapes[0] if shapes else "")
         _mileage_observation.set(variant if previous in ("", variant) else "ambiguous")
 
 
@@ -3284,7 +3360,7 @@ def mileage_evidence():
     variant = _mileage_observation.get()
     if not _MILEAGE_SOURCE_SHA or variant not in _MILEAGE_LABELS:
         return {}
-    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {"mileage_query": variant}}
+    return {"ppe_source_sha": _MILEAGE_SOURCE_SHA, "ppe_signals": {"mileage_query": variant}, **_shape_payload("mileage_query")}
 
 
 def mileage_observation_note():

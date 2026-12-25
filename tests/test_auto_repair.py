@@ -87,6 +87,36 @@ class AutoRepairApiTests(unittest.TestCase):
                                 headers={"X-Repair-Token": "repair-test"},
                                 json={"worker_id": "repair-worker"})
 
+    def test_shadow_previous_version_is_separate(self):
+        root = backend.artifacts_dir
+        old = "2026.12.24.2158"
+        new = "2026.12.25.1341"
+        pins = {"LOGIN": new+":"+"a"*64, "previous": {"LOGIN": old+":"+"b"*64}}
+        for version, digest in ((old, "a"), (old, "b"), (new, "a"), (new, "b")):
+            data = dict(event_id=uuid4().hex, record_type="login", status="ok",
+                        occurred_at="2026-12-25T10:00:00",
+                        snapshot=dict(app_version=version, ppe_source_sha=digest*64, ppe_signals={"login": "native"}))
+            auto_repair._observe_shadow(root, data, None, pins, 0)
+        self.assertEqual(sorted((r["version"],r["events"]) for r in auto_repair.shadow_summary(root)),
+                         [(old,1),(new,1)])
+
+    def test_shadow_dual(self):
+        import sqlite3
+        from contextlib import closing
+        root = backend.artifacts_dir
+        digest = "a"*64
+        os.environ.update(AUTO_REPAIR_MODE="shadow", AUTO_REPAIR_SHADOW_WORKER=VERSION+":"+digest)
+        for i in range(5):
+            evidence = dict(ppe_source_sha=digest, ppe_signals={"mileage_query": "inline"},
+                            shadow_shape={"mileage_query": ["b"*64, "malformed", "c"*64, "b"*64, "d"*64][i]})
+            response, *_ = self.report("vehicle_mileage", lab=False, saved=i!=2, evidence=evidence)
+            self.assertEqual(response.status_code, 200)
+        with closing(sqlite3.connect(root/"auto_repair"/"shadow.sqlite3")) as db:
+            rows = db.execute("SELECT shape,setup_us,open_us,init_us,prune_us,record_us FROM shadow_detail").fetchall()
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(sorted(r[0] for r in rows if r[0]), ["b"*64,"b"*64,"d"*64])
+            self.assertTrue(all(min(r[1:]) >= 0 for r in rows))
+
     def test_shadow_manifest_only_observes_after_close(self):
         root = backend.artifacts_dir
         pins = root / "auto_repair" / "shadow-pins.json"

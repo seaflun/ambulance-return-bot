@@ -490,15 +490,21 @@ def _shadow_store(root, source, version, data, task, event_id, signals, verified
         if not isinstance(sample, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", sample):
             return
     digest = info.get("ppe_source_sha")
-    pin = pins.get((component_key if extra else source).upper())
+    pin_key = (component_key if extra else source).upper()
+    pin = pins.get(pin_key)
+    # The previous signed-off package may still be running until safe logout.
+    if isinstance(pin, str) and not pin.startswith(version + ":"):
+        pin = pins.get("previous", {}).get(pin_key)
     if (not isinstance(sample, str) or not sample or not isinstance(digest, str)
             or not DIGEST.fullmatch(digest) or pin != version + ":" + digest
             or data.get("synthetic") or data.get("test") or not signals):
         return
     path = root / "auto_repair" / "shadow.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
+    prepared = time.perf_counter_ns()
     with closing(sqlite3.connect(path, timeout=0)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        opened = time.perf_counter_ns()
         db.execute("""CREATE TABLE IF NOT EXISTS observations(
             event TEXT PRIMARY KEY, scope TEXT, source TEXT, component TEXT, version TEXT,
             sample TEXT, variant TEXT, decision TEXT, observed INTEGER)""")
@@ -507,9 +513,16 @@ def _shadow_store(root, source, version, data, task, event_id, signals, verified
         now = int(time.time())
         db.execute("CREATE INDEX IF NOT EXISTS observed_at ON observations(observed)")
         db.execute("CREATE TABLE IF NOT EXISTS timing(event TEXT PRIMARY KEY, elapsed_us INTEGER)")
+        db.execute("""CREATE TABLE IF NOT EXISTS shadow_detail(
+            event TEXT PRIMARY KEY, shape TEXT, setup_us INTEGER, open_us INTEGER,
+            init_us INTEGER, prune_us INTEGER, record_us INTEGER)""")
+        initialized = time.perf_counter_ns()
         cutoff = now - 30 * 86400
+        db.execute("DELETE FROM shadow_detail WHERE event IN (SELECT event FROM observations WHERE observed < ?)", (cutoff,))
         db.execute("DELETE FROM timing WHERE event IN (SELECT event FROM observations WHERE observed < ?)", (cutoff,))
         db.execute("DELETE FROM observations WHERE observed < ?", (cutoff,))
+        pruned = time.perf_counter_ns()
+        shapes = info.get("shadow_shape")
         for component, variant in signals.items():
             if variant not in (*known, "missing", "ambiguous", "unconfirmed", "unknown"):
                 variant = "unknown"
@@ -541,7 +554,15 @@ def _shadow_store(root, source, version, data, task, event_id, signals, verified
                     db.execute("INSERT INTO anchors VALUES (?,?)", (scope, variant))
             db.execute("INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?)",
                        (key, scope, source, component, version, unit, variant, decision, now))
-            db.execute("INSERT INTO timing VALUES (?,?)", (key, (time.perf_counter_ns() - started) // 1000))
+            shape = shapes.get(component) if isinstance(shapes, dict) else None
+            if not verified or not isinstance(shape, str) or not DIGEST.fullmatch(shape):
+                shape = None
+            # All durations are cumulative to this observation, excluding final commit.
+            points = (started, prepared, opened, initialized, pruned, time.perf_counter_ns())
+            ticks = [(t - started) // 1000 for t in points]
+            stages = [end - begin for begin, end in zip(ticks, ticks[1:])]
+            db.execute("INSERT INTO timing VALUES (?,?)", (key, ticks[-1]))
+            db.execute("INSERT INTO shadow_detail VALUES (?,?,?,?,?,?,?)", (key, shape, *stages))
 
 
 def shadow_summary(root):
