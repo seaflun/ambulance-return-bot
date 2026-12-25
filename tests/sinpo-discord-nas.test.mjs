@@ -268,6 +268,26 @@ assert b==c and len(rows)==1 and '失敗' in str(rows) and '王小明' not in st
 `);
 });
 
+test('待幹部補登獨立列出，部分補回不誤報解除，結清才解除', () => {
+  python(`
+end=datetime(2026,12,18,8,tzinfo=TAIPEI)
+p=dict(name='王小明',number='23',top=['○']*31,lower=['']*31)
+base=None
+for paid in (0,1,2):
+    msg=f'17 日待幹部補登｜應補回 2 小時、已補回 {paid} 小時、尚欠 {2-paid} 小時'
+    p['audit']=review_alerts([msg] if paid<2 else [],18,[])
+    lines,base=overtime(end,'115-12',dict(queried=end.replace(hour=2).isoformat(),people=[p]),base)
+    text=' '.join(lines)
+    assert '確定異常｜無' in text and '待確認｜無' in text,text
+    if paid<2:
+        assert '待幹部補登 23' in text and f'已補回 {paid} 小時' in text and '待幹部補登' not in text.split('已解除')[-1],text
+    else:
+        assert '待幹部補登' in text.split('已解除')[-1],text
+    end+=timedelta(days=1)
+assert 'private' not in str(review_alerts([msg+'private'],18,[]))
+`);
+});
+
 test('網頁核對優先於原始缺口，合併同類待確認，未來衝突僅預警，不外傳備註', () => {
   python(`
 end=datetime(2026,12,18,8,tzinfo=TAIPEI)

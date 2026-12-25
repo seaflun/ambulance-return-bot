@@ -537,6 +537,13 @@ def review_alerts(issues, through, confirmed=None):
         days, message = (match[1].split("、"), match[2]) if match else ([""], raw)
         if message == "公假待補" and "公假通報待確認" in issues:
             continue
+        repayment = re.fullmatch(
+            r"(待幹部補登|待補回日|補回登打差異|補回未完成)｜應補回 [0-9]{1,2} 小時、已補回 [0-9]{1,2} 小時、尚欠 [0-9]{1,2} 小時", message)
+        if repayment and match:
+            group = {"待幹部補登": "待幹部補登", "待補回日": "未來預警"}.get(repayment[1], "確定異常")
+            for day in days:
+                alerts[f"{day}/休息補回"] = group + "|" + message
+            continue
         if message not in checks | errors and not re.fullmatch(
                 r"已排補回 [0-9.]{1,5}h|(?:服勤|超勤)超出上限 [0-9.]{1,7} 小時|(?:服勤|超勤)[多少][0-9.]{1,7}小時，試算-?[0-9.]{1,7}|(?:月)?休息缺[0-9.]{1,5}h|月輪休[0-9]{1,2}/[0-9]{1,2}", message):
             message = "其他項目請見超勤網頁"
@@ -766,7 +773,9 @@ def overtime(end, month, sample, base):
             groups[group].append(row["label"] + suffix + "｜" + "、".join(messages))
     change_title = f"歷日變更 {len(changes)} 項" if current and base else "歷日變更暫無法比對"
     lines = [title, change_title, *sorted(changes)]
-    for group in ("確定異常", "待確認", "未來預警", "已解除"):
+    for group in ("確定異常", "待確認", "待幹部補登", "未來預警", "已解除"):
+        if group == "待幹部補登" and not groups[group]:
+            continue
         items = closed if group == "已解除" else groups[group]
         empty = "｜無" if current and not missing else "｜資料不完整"
         if group == "已解除" and not base:
