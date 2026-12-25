@@ -907,3 +907,10 @@ test("official adjusted basic hours prevail and duty reasons never invent compen
   assert.doesNotMatch(notesText([run({top:["⊙","休4","⊙"]})]),/上限/);
   assert.match(notesText([run({top:["⊙","休4","⊙"],details:{2:[["休息","08–12","4","達超勤時數上限，多排2小時"]]}})]),/休息時間因達超勤時數上限，多排2小時/);
 });
+test("超勤三個報表頁籤均有對應的 SVG 圖示",()=>{
+  const page=require("node:fs").readFileSync(require("node:path").join(__dirname,"../WinPython_公務電腦使用包/templates/overtime.html"),"utf8");
+  for(const [key,id] of [["1","ot-sheet"],["0","ot-note"],["stops","ot-stats"]]){
+    assert.ok(page.includes('<symbol id="'+id+'"'));
+    assert.ok(page.includes('data-page="'+key+'"><svg aria-hidden="true"><use href="#'+id+'"/></svg>'));
+  }
+});
