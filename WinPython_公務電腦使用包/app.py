@@ -4277,6 +4277,12 @@ def worker_heartbeat_admin_view(
     else:
         status_label = "離線"
     return {
+        "observations": [] if with_receipt else [
+            {"worker": name, "version": item.get("package_version", ""),
+             "heartbeat": item.get("received_at", ""), "online": worker_heartbeat_is_fresh(item),
+             **auto_repair.return_monitor(artifacts_dir, name, item.get("package_version"))}
+            for name, item in sorted(heartbeats.items())
+        ],
         "online": online,
         "status_class": "complete" if online else "failed",
         "status_label": status_label,

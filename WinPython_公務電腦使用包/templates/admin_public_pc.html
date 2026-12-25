@@ -329,6 +329,14 @@
             {% call health_card('公務電腦狀態', worker_health) %}
               <div>公務電腦：{{ worker_health.worker_id or '尚未辨識' }}</div>
               <div>最後心跳：{{ worker_health.last_seen_at or '尚未收到' }}・路徑：{{ worker_health.route_label }}</div>
+              {% for report in worker_health.observations %}
+                <div class="worker-health-version">
+                  {{ report.worker }} · {{ report.version }} · {{ '在線' if report.online else '心跳逾時' }}
+                  · {{ {'received':'收到採證','no_task':'尚無可採證任務回報','missing':'本次未附採證',
+                        'rejected':'採證未通過核對','version':'版本不符','unavailable':'監控暫時無法讀取'}[report.state] }}
+                  · 近 30 日收到 {{ report.accepted }} / {{ report.total }} 次
+                </div>
+              {% endfor %}
               <div class="worker-health-version">公務電腦版本：{{ worker_health.package_version or '未標示' }}</div>
               {% if version_info and version_info.version and version_info.version != worker_health.package_version %}
                 <div class="version-difference">NAS 後台版本：{{ version_info.version }}</div>

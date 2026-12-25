@@ -69,6 +69,15 @@ class SystemUpdatesReleaseTests(unittest.TestCase):
             previous = json.loads((bot / "shadow-sites.json").read_bytes())["worker"]["previous"]
             self.assertEqual(previous["version"], version)
             self.assertNotIn("previous", previous)
+            receiver = json.loads((bot / "shadow-sites.json").read_bytes())["worker"]
+            self.assertEqual(receiver["older"]["version"], before["version"])
+            self.assertNotIn("older", previous)
+            self.assertNotIn("previous", receiver["older"])
+            corrupt = json.loads((bot / "shadow-pins.json").read_bytes())
+            corrupt["older"]["WORKER"] = "unknown"
+            with self.assertRaises(ValueError):
+                verify_sampling(lambda name: json.dumps(corrupt).encode() if name.endswith("shadow-pins.json")
+                                else (stage / name).read_bytes(), "2099.01.01.1100")
             with (stage / "worker.py").open("a", encoding="utf8") as stream:
                 stream.write('\n_site.probe(driver, "unexpected-point")\n')
             with self.assertRaises(ValueError):

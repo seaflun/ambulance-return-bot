@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+from typing import ClassVar
 from uuid import uuid4
 
 from flask import Blueprint, abort, jsonify, make_response, redirect, render_template, request, url_for
@@ -108,6 +109,10 @@ def projected_failure(payload: dict, status: dict) -> tuple[str, str, str, str, 
 
 
 class RepairStore:
+    scenarios = SCENARIOS
+    error_code = FAILURE_CODE
+    lock_timeout = 5
+
     def __init__(self, path: Path, *, clock=time.time):
         self.path = path
         self.clock = clock
@@ -115,7 +120,7 @@ class RepairStore:
     @contextmanager
     def _transaction(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        connection = sqlite3.connect(self.path, timeout=5)
+        connection = sqlite3.connect(self.path, timeout=self.lock_timeout)
         connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA foreign_keys = ON")
@@ -133,7 +138,7 @@ class RepairStore:
             (job, action, actor, now),
         )
 
-    def ingest(self, failure, version: str):
+    def ingest(self, failure, version: str, *, deadline=None):
         event_key, case_key, site, fingerprint, base_sha = failure
         with self._transaction() as db:
             now = self.clock()
@@ -149,9 +154,9 @@ class RepairStore:
             job_id = job["id"] if job else uuid4().hex
             if job is None:
                 db.execute(
-                    """INSERT INTO repair_jobs(id, site, version, base_sha, fingerprint, error_code, status, created, updated)
-                       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)""",
-                    (job_id, site, version, base_sha, fingerprint, FAILURE_CODE, now, now),
+                    """INSERT INTO repair_jobs(id, site, version, base_sha, fingerprint, error_code, status, created, updated, deadline)
+                       VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)""",
+                    (job_id, site, version, base_sha, fingerprint, self.error_code, now, now, deadline),
                 )
             db.execute("INSERT INTO repair_events VALUES (?, ?, ?, ?)", (event_key, case_key, job_id, now))
             self._audit(db, job_id, "observed" if job else "queued", "nas", now)
@@ -165,9 +170,9 @@ class RepairStore:
             recoverable = job["deadline"] > now and job["attempt"] < MAX_ATTEMPTS
             status = "queued" if recoverable else "failed"
             db.execute(
-                """UPDATE repair_jobs SET status = ?, outcome = 'lease_expired', updated = ?,
+                """UPDATE repair_jobs SET status = ?, outcome = ?, updated = ?,
                    worker_id = NULL, claim = NULL, lease_until = NULL, stage = '' WHERE id = ?""",
-                (status, now, job["id"]),
+                (status, "lease_expired" if recoverable else "timed_out", now, job["id"]),
             )
             self._audit(db, job["id"], "lease_expired" if recoverable else "timed_out", "nas", now)
 
@@ -198,7 +203,7 @@ class RepairStore:
             ).fetchone()
             return {
                 **{key: row[key] for key in ("id", "site", "version", "base_sha", "fingerprint", "error_code", "attempt", "tokens")},
-                "claim": claim, "deadline": deadline, "event_count": count, "case_count": cases, "scenario": SCENARIOS[row["site"]],
+                "claim": claim, "deadline": deadline, "event_count": count, "case_count": cases, "scenario": self.scenarios[row["site"]],
             }
 
     def update(self, job_id: str, body: dict):
@@ -319,8 +324,9 @@ class RepairStore:
                 columns += ", diff"
             jobs = [dict(row) for row in db.execute(f"SELECT {columns} FROM repair_jobs ORDER BY created DESC LIMIT 50")]
             for job in jobs:
-                job["site_name"] = SITE_DEFINITION_BY_KEY[job["site"]].name
-                job["scenario"] = SCENARIOS[job["site"]]
+                job["site_name"] = (SITE_DEFINITION_BY_KEY[job["site"]].name if self.scenarios is SCENARIOS
+                                    else self.scenarios[job["site"]])
+                job["scenario"] = self.scenarios[job["site"]]
                 job["tests"] = json.loads(job["tests"]) if job["tests"] else None
                 job["elapsed_seconds"] = int(max(0, job["updated"] - job["created"]))
             audit = [dict(row) for row in db.execute(
@@ -328,6 +334,154 @@ class RepairStore:
             )]
             return {"worker_online": bool(worker and now - worker["seen"] <= LEASE_SECONDS),
                     "jobs": jobs, "audit": audit}
+
+
+class QueryDrillStore(RepairStore):
+    """Local-only rehearsal. No Flask endpoints, release action or production claims."""
+
+    scenarios: ClassVar[dict[str, str]] = {"desktop": "保養查詢按鈕", "worker": "里程查詢按鈕"}
+    error_code = "selector"
+
+    def decide(self, *args, **kwargs):
+        raise RepairConflict("drill_only")
+
+    def has_event(self, event):
+        with self._transaction() as db:
+            return db.execute("SELECT 1 FROM repair_events WHERE event_key=?", (event,)).fetchone() is not None
+
+    def qualify(self, record, proof, source, revision):
+        """Proof comes from the isolated verifier, never from the received event."""
+        if not isinstance(proof, dict) or proof.get("submitted") is not False:
+            return "verify"
+        area = record["area"]
+        if (area not in self.scenarios or not isinstance(source, bytes)
+                or not re.fullmatch("[a-f0-9]{40}", revision)
+                or not 0 <= self.clock() - record["received"] < 3600
+                or not DIGEST.fullmatch(record["event"])
+                or sha256(source).hexdigest() != record["source"]):
+            return "stop"
+        expected = {"event": record["event"], "version": record["version"], "revision": revision,
+                        "area": area, "source": record["source"], "phase": "query", "submitted": False,
+                        "reason": "selector", "blocker": "", "matches": 1, "ready": True,
+                        "unique": True, "reproductions": 2, "baseline": True}
+        if (proof.keys() != expected.keys()
+                or any(type(proof[k]) is not type(v) or proof[k] != v for k, v in expected.items())):
+            return "stop"
+        fingerprint = sha256(json.dumps([area, record["version"], record["source"],
+                                         "query_button_v1"]).encode()).hexdigest()
+        self.ingest((record["event"], record["event"], area, fingerprint, revision), record["version"],
+                    deadline=min(self.clock() + JOB_SECONDS, record["received"] + 3600))
+        return "qualified"
+
+
+QUERY_POINTS = {
+    "desktop": ("ppe_selenium_daily.run_assigned_checks", "ppe_selenium_daily._query_grid_rows_once.2"),
+    "worker": ("vehicle_mileage", "selenium_local._load_vehicle_mileage_month.1"),
+}
+
+
+def query_baseline_ready(root, record):
+    """Read the exact query scope. A baseline never authorizes a write or proves failure."""
+    try:
+        area = record["area"]
+        flow, point = QUERY_POINTS[area]
+        directory = root / "auto_repair"
+        path = directory / "shadow-sites.sqlite3"
+        manifest = directory / "shadow-sites.json"
+        if not manifest.is_file():
+            manifest = Path(__file__).with_name("shadow-sites.json")
+        pin = json.loads(manifest.read_text("utf-8-sig"))[area]
+        if (pin["version"] != record["version"] or pin["realm"] != "field"
+                or point not in pin["approved"][flow] or point not in pin["points"]):
+            return False
+        identity = [area, pin["version"], pin["revision"], flow, point, "field", pin["generation"]]
+        if area == "worker":
+            if not DIGEST.fullmatch(record.get("instance", "")):
+                return False
+            identity.append(record["instance"])
+        scope = sha256(json.dumps(identity).encode()).hexdigest()
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            db.execute("PRAGMA query_only=ON")
+            matched = db.execute("""
+                SELECT count(DISTINCT h.sample) FROM site_history h JOIN site_baseline b USING(scope)
+                WHERE h.scope=? AND h.source=? AND h.version=? AND h.flow=? AND h.point=?
+                AND b.realm='field' AND b.generation=? AND b.state='ready' AND h.decision='seed'
+                AND length(b.control)=64 AND length(b.layout)=64
+                AND h.control=b.control AND h.layout=b.layout
+            """, (scope, area, pin["version"], flow, point, pin["generation"])).fetchone()
+            return matched[0] >= 3
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        return False
+
+
+class IntakeStore(RepairStore):
+    """Accepted reports are observations. An external client cannot claim them."""
+
+    lock_timeout = 0.02
+
+    @contextmanager
+    def _inbox(self):
+        with self._transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS intake(
+                event TEXT PRIMARY KEY, area TEXT NOT NULL, version TEXT NOT NULL,
+                source TEXT NOT NULL, received REAL NOT NULL)""")
+            if "instance" not in {r[1] for r in db.execute("PRAGMA table_info(intake)")}:
+                db.execute("ALTER TABLE intake ADD COLUMN instance TEXT NOT NULL DEFAULT ''")
+            yield db
+
+    def record(self, data, task):
+        if data.get("test") or data.get("synthetic") or data.get("auto_repair_fixture"):
+            return
+        if task is None:
+            area, component = "desktop", "maintenance_query"
+            snapshot = data.get("snapshot") or {}
+            info = snapshot.get("daily_vehicle_report") or {}
+            if (data.get("record_type") != "tool_action_finished" or data.get("status") != "failed"
+                    or snapshot.get("tool_name") != "daily_vehicle" or info.get("verified")
+                    or "ppe_signals" in info
+                    or snapshot.get("ppe_signals") != {component: "unconfirmed"}):
+                return
+            version, event = snapshot.get("app_version"), data.get("event_id")
+        else:
+            area, component = "worker", "mileage_query"
+            info = data
+            meta = task["task"]
+            if (not data.get("claim_id") or data.get("vehicle_key")
+                    or data.get("site_key") != "vehicle_mileage"
+                    or data.get("status") != "vehicle_mileage_failed"
+                    or (task.get("site_statuses", {}).get("vehicle_mileage") or {}).get("status") != data["status"]
+                    or data.get("status_event_id") not in (task.get("recent_status_event_ids") or ())
+                    or str(meta.get("case_id", "")).startswith("REPAIR-LAB-")
+                    or not meta.get("task_id") or info.get("ppe_signals") != {component: "unconfirmed"}):
+                return
+            version, event = data.get("package_version"), data.get("status_event_id")
+        source = info.get("ppe_source_sha")
+        pins = json.loads(Path(__file__).with_name("shadow-pins.json").read_text("utf-8-sig"))
+        if (not isinstance(event, str) or not 0 < len(event) <= 256
+                or not isinstance(source, str) or not DIGEST.fullmatch(source)
+                or not isinstance(version, str) or pins.get(area.upper()) != version + ":" + source):
+            return
+        instance = instance_key(data.get("worker_id")) if task is not None else ""
+        if task is not None and not instance:
+            return
+        ref = sha256(json.dumps([area, version, event, instance]).encode()).hexdigest()
+        with self._inbox() as db:
+            db.execute("DELETE FROM intake WHERE received < ?", (self.clock() - 7 * 86400,))
+            db.execute("INSERT OR IGNORE INTO intake VALUES(?,?,?,?,?,?)",
+                       (ref, area, version, source, self.clock(), instance))
+
+    def pending(self):
+        with self._inbox() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM intake WHERE received>=? ORDER BY received DESC LIMIT 256",
+                (self.clock() - 86400,))]
+
+    def claim(self, worker_id):
+        return None
+
+
+def intake_store(root):
+    return IntakeStore(root / "auto_repair" / "intake.sqlite3")
 
 
 def store_at(artifacts_dir: Path) -> RepairStore:
@@ -495,6 +649,11 @@ def _shadow_store(root, source, version, data, task, event_id, signals, verified
     # The previous signed-off package may still be running until safe logout.
     if isinstance(pin, str) and not pin.startswith(version + ":"):
         pin = pins.get("previous", {}).get(pin_key)
+        if source == "worker" and (not pin or not pin.startswith(version + ":")):
+            for slot in ("older", "oldest"):
+                pin = pins.get(slot, {}).get(pin_key)
+                if pin and pin.startswith(version + ":"):
+                    break
     if (not isinstance(sample, str) or not sample or not isinstance(digest, str)
             or not DIGEST.fullmatch(digest) or pin != version + ":" + digest
             or data.get("synthetic") or data.get("test") or not signals):
@@ -674,11 +833,12 @@ def _site_batch(root, data, worker_task, *, standalone=None):
         unit = task.get("task_id")
         verified = data["status"] == f"{flow}_saved"
     pin = json.loads(manifest.read_text(encoding="utf-8-sig"))[source]
-    if source == "worker" and pin.get("realm") == "field" and version != pin["version"]:
-        prior = pin.get("previous")
-        if not isinstance(prior, dict) or prior.get("realm") != "field" or prior.get("version") != version:
+    if pin.get("realm") == "field" and version != pin["version"]:
+        slots = ("previous", "older", "oldest") if source == "worker" else ("previous",)
+        pin = next((pin[k] for k in slots if isinstance(pin.get(k), dict)
+                    and pin[k].get("realm") == "field" and pin[k].get("version") == version), None)
+        if pin is None:
             return
-        pin = prior
     revision = packet["revision"]
     if (not all(isinstance(x, str) and 0 < len(x) <= 256 for x in (unit, event, version, flow))
             or version != pin["version"] or revision != pin["revision"]
@@ -718,6 +878,8 @@ def _site_batch(root, data, worker_task, *, standalone=None):
             control TEXT, layout TEXT)""")
         for key, values in rows.items():
             identity = [source, version, revision, flow, key, realm, generation]
+            if source == "worker" and instance_key(data.get("worker_id")):
+                identity.append(instance_key(data["worker_id"]))
             scope = sha256(json.dumps(identity).encode()).hexdigest()
             a, b = values[:2] if len(values) == 3 else (None, None)
             anchor = db.execute("SELECT state,control,layout FROM site_baseline WHERE scope=?",
@@ -749,6 +911,8 @@ def _site_batch(root, data, worker_task, *, standalone=None):
                 db.execute("INSERT OR IGNORE INTO site_baseline VALUES(?,?,?,'learning',NULL,NULL)",
                            (scope, realm, generation))
 
+    return True
+
 
 def site_shadow_summary(root):
     path = root / "auto_repair" / "shadow-sites.sqlite3"
@@ -769,17 +933,79 @@ def site_shadow_summary(root):
             FROM site_history h LEFT JOIN site_baseline b USING(scope) GROUP BY scope ORDER BY source,flow,point""")]
 
 
+def instance_key(worker):
+    if not isinstance(worker, str) or not 0 < len(worker.strip()) <= 128:
+        return ""
+    return sha256(("worker:" + worker.strip()).encode()).hexdigest()
+
+
+def _track_return(root, data, task, accepted):
+    version = data.get("package_version")
+    instance = instance_key(data.get("worker_id"))
+    flow = data.get("site_key")
+    event = data.get("status_event_id")
+    if (not instance or not data.get("claim_id") or data.get("vehicle_key")
+            or not isinstance(event, str) or not 0 < len(event) <= 256
+            or not isinstance(version, str) or not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d{4}", version)
+            or str(task["task"].get("case_id", "")).startswith("REPAIR-LAB-")
+            or flow not in (*_SHADOW_WORKER_SITES, "vehicle_mileage")
+            or data.get("status") not in (f"{flow}_saved", f"{flow}_failed", f"{flow}_prefilled")):
+        return
+    state = "received" if accepted else "rejected" if "site_shadow" in data else "missing"
+    path = root / "auto_repair" / "shadow-sites.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    with closing(sqlite3.connect(path, timeout=0.02)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS worker_returns(
+            instance TEXT, version TEXT, event TEXT, observed INTEGER, state TEXT,
+            PRIMARY KEY(instance,version,event))""")
+        db.execute("CREATE INDEX IF NOT EXISTS returns_age ON worker_returns(observed)")
+        db.execute("DELETE FROM worker_returns WHERE observed < ?", (now - 30 * 86400,))
+        db.execute("INSERT OR IGNORE INTO worker_returns VALUES(?,?,?,?,?)",
+                   (instance, version, sha256(event.encode()).hexdigest(), now, state))
+
+
+def return_monitor(root, worker, version):
+    result = {"state": "no_task", "accepted": 0, "total": 0, "last": None}
+    path = root / "auto_repair" / "shadow-sites.sqlite3"
+    try:
+        pin = json.loads(Path(__file__).with_name("shadow-sites.json").read_bytes())["worker"]
+        if version != pin["version"]:
+            return result | {"state": "version"}
+        if not path.is_file():
+            return result
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='worker_returns'").fetchone():
+                return result
+            rows = db.execute("""SELECT state, observed FROM worker_returns
+                WHERE instance=? AND version=? AND observed>=? ORDER BY observed DESC,rowid DESC""",
+                              (instance_key(worker), version, int(time.time()) - 30 * 86400)).fetchall()
+            if rows:
+                result.update(state=rows[0][0], total=len(rows),
+                              accepted=sum(s == "received" for s, _ in rows),
+                              last=next((ts for s, ts in rows if s == "received"), None))
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        result["state"] = "unavailable"
+    return result
+
+
 def shadow_response(response, root, data, *, worker_task=None):
     """Only observe completed API calls. No repair queue or release interface."""
     if "site_reports" not in data and "site_shadow" not in data and not (data.get("record_type") in ("login", "tool_action_finished") if worker_task is None
             else data.get("site_key") in (*_SHADOW_WORKER_SITES, "vehicle_mileage")
-            and "ppe_signals" in data):
+            and data.get("claim_id")):
         return response
 
     def observe():
         started = time.perf_counter_ns()
         if data.get("synthetic") or data.get("test"):
             return
+        if os.getenv("AUTO_REPAIR_MODE") == "intake":
+            try:
+                intake_store(root).record(data, worker_task)
+            except Exception:  # noqa: BLE001 - never retry a business operation for diagnostics
+                logging.getLogger(__name__).warning("Repair intake unavailable")
+        deferred = False
         reports = data.get("site_reports")
         if isinstance(reports, list) and 0 < len(reports) <= 4:
             for item in reports:
@@ -791,15 +1017,23 @@ def shadow_response(response, root, data, *, worker_task=None):
                                 or str(worker_task["task"].get("case_id", "")).startswith("REPAIR-LAB-")):
                             continue
                         source, version = "worker", data["package_version"]
-                    _site_batch(root, {"version": version, "site_shadow": item["packet"]},
-                                None, standalone=(source, item))
+                    stored = _site_batch(root, {"version": version, "site_shadow": item["packet"],
+                                                "worker_id": data.get("worker_id")},
+                                         None, standalone=(source, item))
+                    deferred = deferred or stored
                 except (KeyError, TypeError, ValueError, OSError, sqlite3.Error):
                     logging.getLogger(__name__).warning("Deferred site observation unavailable")
+        accepted = False
         if "site_shadow" in data:
             try:
-                _site_batch(root, data, worker_task)
+                accepted = _site_batch(root, data, worker_task)
             except Exception:  # noqa: BLE001 - keep optional telemetry independent of legacy observations
                 logging.getLogger(__name__).warning("Site shadow unavailable")
+        if worker_task is not None:
+            try:
+                _track_return(root, data, worker_task, accepted or deferred)
+            except Exception:
+                logging.getLogger(__name__).warning("Worker observation monitor unavailable")
         try:
             if os.getenv("AUTO_REPAIR_MODE") == "shadow":
                 pins = {k.removeprefix("AUTO_REPAIR_SHADOW_"): v for k, v in os.environ.items()
@@ -813,7 +1047,7 @@ def shadow_response(response, root, data, *, worker_task=None):
                     version = data.get("package_version") or (data.get("snapshot") or {}).get("app_version")
                     key = "WORKER" if worker_task is not None else "LOGIN"
                     if version and any(group.get(key, "").startswith(str(version) + ":")
-                                       for group in (shipped, shipped.get("previous", {}))):
+                                       for group in (shipped, shipped.get("previous", {}), shipped.get("older", {}), shipped.get("oldest", {}))):
                         pins = shipped
             _observe_shadow(root, data, worker_task, pins, started)
         except Exception:

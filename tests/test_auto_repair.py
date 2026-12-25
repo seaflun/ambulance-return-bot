@@ -54,7 +54,8 @@ class AutoRepairApiTests(unittest.TestCase):
         self.client = backend.app.test_client()
 
     def report(self, site, *, event_id=None, lab=True, code="pre_submit_query_not_ready",
-               package_version=VERSION, authorized=True, signals=None, saved=False, evidence=None):
+               package_version=VERSION, authorized=True, signals=None, saved=False, evidence=None, worker=None):
+        worker = worker or os.getenv("SINPO_DRILL_INSTANCE", "business-worker")
         task = self.store.create(AmbulanceReturnRequest(
             service_type="disaster" if site in ("duty_work_log", "vehicle_mileage") else "ems",
             task_id=uuid4().hex, created_at=datetime.fromisoformat("2026-12-06T10:00:00+08:00"), raw_text="",
@@ -62,10 +63,10 @@ class AutoRepairApiTests(unittest.TestCase):
             case_address="SYNTHETIC-MUST-NOT-LEAK",
         ))
         self.store.queue_for_worker(task["task"]["task_id"])
-        claimed = self.store.claim_next_for_worker("business-worker")
+        claimed = self.store.claim_next_for_worker(worker)
         task_id = claimed["task"]["task_id"]
         body = {
-            "worker_id": "business-worker",
+            "worker_id": worker,
             "claim_id": claimed["worker_queue"]["claim_id"],
             "status_event_id": event_id or uuid4().hex,
             "site_key": site,
@@ -87,6 +88,366 @@ class AutoRepairApiTests(unittest.TestCase):
                                 headers={"X-Repair-Token": "repair-test"},
                                 json={"worker_id": "repair-worker"})
 
+    def test_instance_monitor(self):
+        root = backend.artifacts_dir
+        pin = json.loads(Path(auto_repair.__file__).with_name("shadow-sites.json").read_bytes())["worker"]
+        flow, key = auto_repair.QUERY_POINTS["worker"]
+        version = pin["version"]
+        packet = {"revision": pin["revision"], "generation": pin["generation"], "flow": flow,
+                  "rows": {key: ["a"*64, "b"*64, 100]}}
+        def send(worker, data):
+            response, *_ = self.report(flow, saved=True, lab=False, code=None, package_version=version,
+                                       worker=worker, evidence=data)
+            self.assertEqual(response.status_code, 200)
+            response.close()
+
+        def state(worker):
+            return auto_repair.return_monitor(root, worker, version)
+
+        self.assertEqual(state("north")["state"], "no_task")
+        send("north", {})
+        send("south", {"site_shadow": packet | {"revision": "0"*64}})
+        self.assertEqual(state("north")["state"], "missing")
+        self.assertEqual(state("south")["state"], "rejected")
+        for worker in ("north", "south", "north", "north"):
+            send(worker, {"site_shadow": packet})
+        self.assertEqual([state(w)["accepted"] for w in ("north", "south")], [3, 1])
+        self.assertEqual(state("south")["state"], "received")
+        self.assertEqual(auto_repair.return_monitor(root, "south", "old")["state"], "version")
+        for worker in ("north", "south"):
+            record = {"area": "worker", "version": version, "instance": auto_repair.instance_key(worker)}
+            self.assertEqual(auto_repair.query_baseline_ready(root, record), worker == "north")
+        hearts = {name: {"worker_id": name, "package_version": version,
+                         "received_at": datetime.now().isoformat()} for name in ("north", "south")}
+        with patch.object(backend, "_read_worker_heartbeats_unlocked", return_value=hearts):
+            monitor = backend.worker_heartbeat_admin_view([])["observations"]
+        self.assertEqual([(s["worker"], s["accepted"]) for s in monitor], [("north", 3), ("south", 1)])
+        self.assertNotIn(b"north", (root / "auto_repair/shadow-sites.sqlite3").read_bytes())
+
+    def test_drill_stops_before_candidate(self):
+        from unittest.mock import Mock
+
+        from ambulance_bot import auto_repair_worker as runner
+
+        raw = runner._QUERY_EDITS["worker"][1].encode()
+        for reason in ("not_reproduced", "test_failed", "review_failed", "expired"):
+            ticks = [100]
+            db = auto_repair.QueryDrillStore(backend.artifacts_dir / (reason + ".sqlite3"),
+                                             clock=lambda ticks=ticks: ticks[0])
+            row = {"area": "worker", "event": "a"*64, "version": VERSION, "source": sha256(raw).hexdigest(),
+                       "received": 100}
+            proof = {"event": row["event"], "version": VERSION, "revision": BASE, "area": "worker",
+                         "source": row["source"], "phase": "query", "submitted": False, "reason": "selector",
+                         "blocker": "", "matches": 1, "ready": True, "unique": True, "reproductions": 2, "baseline": True}
+            self.assertEqual(db.qualify(row, proof, raw, BASE), "qualified")
+            verifier = Mock()
+            verifier.reproduce.return_value = reason != "not_reproduced"
+            verifier.validate.return_value = ({}, "")
+            if reason == "test_failed":
+                verifier.validate.side_effect = runner.RepairError(reason)
+            if reason == "expired":
+                ticks[0] += 3601
+            review = Mock(return_value=None)
+            runner.run_query_drill(db, {"worker": (BASE, raw)}, verifier, review)
+            job, = db.snapshot()["jobs"]
+            self.assertEqual(job["status"], "failed")
+            self.assertEqual(job["outcome"], "timed_out" if reason == "expired" else reason)
+            self.assertIsNone(job["candidate"])
+            self.assertEqual(review.called, reason == "review_failed")
+
+    def test_disabled_and_broken_intake_preserve_ack(self):
+        root = backend.artifacts_dir
+        pins = json.loads(Path(auto_repair.__file__).with_name("shadow-pins.json").read_text("utf8"))
+        ver, digest = pins["WORKER"].split(":")
+        for mode in ("", "shadow", "synthetic", "intake"):
+            os.environ["AUTO_REPAIR_MODE"] = mode
+            with patch.object(auto_repair.IntakeStore, "record", side_effect=OSError) as record:
+                response, *_ = self.report("vehicle_mileage", lab=False, code=None, package_version=ver,
+                                           evidence={"ppe_source_sha": digest,
+                                                         "ppe_signals": {"mileage_query": "unconfirmed"}})
+                self.assertEqual(response.status_code, 200)
+                response.close()
+                self.assertEqual(record.called, mode == "intake")
+        self.assertFalse(auto_repair.intake_store(root).path.exists())
+
+    def test_query_baseline_requires_three_distinct_verified_units(self):
+        root = backend.artifacts_dir
+        pin = json.loads(Path(auto_repair.__file__).with_name("shadow-sites.json").read_text("utf8"))["desktop"]
+        flow, point = auto_repair.QUERY_POINTS["desktop"]
+        record = {"area": "desktop", "version": pin["version"]}
+        packet = {"flow": flow, "generation": pin["generation"], "revision": pin["revision"],
+                  "rows": {point: ["a" * 64, "b" * 64, 110]}}
+        for n in (1, 1, 2, 3):
+            self.assertFalse(auto_repair.query_baseline_ready(root, record))
+            body = {"site_shadow": packet, "record_type": flow, "snapshot": {"app_version": pin["version"]},
+                    "status": "completed", "event_id": uuid4().hex, "occurred_at": f"2026-12-0{n}T08:00:00"}
+            auto_repair._site_batch(root, body, None)
+        self.assertTrue(auto_repair.query_baseline_ready(root, record))
+        self.assertFalse(auto_repair.query_baseline_ready(root, record | {"version": "new"}))
+        self.assertFalse(auto_repair.query_baseline_ready(root, record | {"area": "worker"}))
+
+    def test_query_model_guard(self):
+        from unittest.mock import Mock
+
+        from ambulance_bot import auto_repair_worker as runner
+
+        budget = runner.ModelBudget(backend.artifacts_dir, 60000, 60000, 60000)
+        ticket = budget.reserve("first", 40000, 0)
+        self.assertFalse(budget.available(40000))
+        budget.record(ticket, 12000, "round-one")
+        self.assertTrue(budget.available(40000))
+        with self.assertRaises(runner.RepairError):
+            budget.reserve("second", 50000, 0)
+        with self.assertRaises(runner.RepairError):
+            budget.record(ticket, 100, "fake")
+        client = Mock()
+        client.turn.return_value = runner.CodexTurn("round-two", 4000, '{"handler":"SaveProc"}')
+        model = runner.DrillModel(client, budget, self.workspace)
+        with self.assertRaisesRegex(runner.RepairError, "candidate_rejected"):
+            model.propose("worker", "job", lambda: None)
+        self.assertTrue(client.turn.call_args.kwargs["review"])
+        client.turn.return_value = runner.CodexTurn("round-three", 2000, '{"verdict":"changes_needed","reason":"stop"}')
+        with self.assertRaisesRegex(runner.RepairError, "review_failed"):
+            model.review("worker", "job", "a"*64, lambda: None)
+        client.turn.side_effect = runner.RepairError("timed_out")
+        with self.assertRaisesRegex(runner.RepairError, "timed_out"):
+            model.propose("worker", "job", lambda: None)
+        with self.assertRaisesRegex(runner.RepairError, "budget"):
+            model.propose("worker", "job", lambda: None)
+        self.assertEqual(client.turn.call_count, 3)
+
+    def test_drill_policy(self):
+        root = backend.artifacts_dir
+        db = auto_repair.QueryDrillStore(root / "drill.sqlite3", clock=lambda: 100)
+        record = {"area": "desktop", "version": VERSION, "event": "1"*64,
+                      "source": sha256(b"source").hexdigest(), "received": 95}
+        proof = {"area": "desktop", "event": record["event"], "version": VERSION, "revision": BASE,
+                     "source": record["source"], "phase": "query", "submitted": False, "reason": "selector",
+                     "blocker": "", "matches": 1, "ready": True, "unique": True, "reproductions": 2, "baseline": True}
+        for changes in ({"submitted": None}, {"submitted": True}, {"submitted": 0}):
+            self.assertEqual(db.qualify(record, proof | changes, b"source", BASE), "verify")
+        for changes in ({"matches": True}, {"matches": 2}, {"version": "old"}, {"area": "worker"},
+                        {"reason": "network"}, {"reason": "login"}, {"blocker": "captcha"},
+                        {"ready": False}, {"unique": False}, {"baseline": False}, {"reproductions": 1},
+                        {"phase": "save"}, {"event": "2"*64}, {"extra": "untrusted"}):
+            self.assertEqual(db.qualify(record, proof | changes, b"source", BASE), "stop")
+        self.assertEqual(db.qualify(record, proof, b"other", BASE), "stop")
+        self.assertEqual(db.qualify(record | {"received": -3600}, proof, b"source", BASE), "stop")
+        self.assertFalse(db.claim("test"))
+        for key in ("1"*64, "1"*64, "2"*64):
+            self.assertEqual(db.qualify(record | {"event": key}, proof | {"event": key}, b"source", BASE),
+                             "qualified")
+        job = db.claim("test")
+        self.assertEqual(job["event_count"], 2)
+        self.assertEqual(job["scenario"], "保養查詢按鈕")
+        self.assertFalse(db.claim("test"))
+        with self.assertRaises(auto_repair.RepairConflict):
+            db.decide(job["id"], "approve", "0"*64, "test")
+
+    @unittest.skipUnless(os.environ.get("SINPO_QUERY_DRILL") == "1", "offline release fixtures only")
+    def test_query_drill(self):
+        import zipfile
+
+        from selenium import webdriver
+        from selenium.webdriver.chrome.service import Service
+
+        from ambulance_bot import auto_repair_worker as runner
+
+        self.test_intake()
+        root = backend.artifacts_dir
+        out = Path(os.environ["SINPO_DRILL_OUTPUT"])
+        out.mkdir(exist_ok=False)
+        store = auto_repair.QueryDrillStore(root / "drill.sqlite3")
+        packages = Path(os.environ["SINPO_DRILL_PACKAGES"])
+        sources = {}
+        for area, filename, commit, path, checksum in (
+            ("desktop", "sinposmart-public-package.zip", "5fa6c7b7d7be748e5aca33758766878f15c9a911",
+             "daily_vehicle_legacy/automation/ppe_selenium_daily.py",
+             "cf1af9f3e71c2112b0b71c701b8ff16c3163611d3508f1cb275353871061c6ca"),
+            ("worker", "ambulance-return-public-package.zip", "aa1dfc35844c5fb06dc9afa0f58005e15c74f2a9",
+             "ambulance_bot/selenium_local.py",
+             "d483b9dbc033d7e1516cfcde1f13bfb74957241e52ddcdcb51bd704469c75d83"),
+        ):
+            package = packages / area / filename
+            self.assertEqual(sha256(package.read_bytes()).hexdigest(), checksum)
+            with zipfile.ZipFile(package) as z:
+                sources[area] = commit, z.read("WinPython_公務電腦使用包/" + path)
+        options = webdriver.ChromeOptions()
+        for arg in ("--headless=new", "--disable-background-networking", "--disable-extensions",
+                    "--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=http://127.0.0.1:1",
+                    "--no-first-run", "--disable-sync", "--user-data-dir=" + str(root / "browser")):
+            options.add_argument(arg)
+        driver = webdriver.Chrome(service=Service(os.environ["SINPO_DRILL_DRIVER"]), options=options)
+        self.addCleanup(driver.quit)
+        model = None
+        if os.getenv("SINPO_DRILL_MODEL") == "1":
+            client = runner.CodexCli(Path(shutil.which("codex.exe")), os.environ["SINPO_CODEX_VERSION"])
+            budget = runner.ModelBudget(out.parent, 60000, 180000, 240000)
+            model = runner.DrillModel(client, budget, root / "model")
+        notices = {}
+        inbox = auto_repair.intake_store(root)
+        self.assertEqual({row["instance"] for row in inbox.pending() if row["area"] == "worker"},
+                         {auto_repair.instance_key(os.getenv("SINPO_DRILL_INSTANCE", "business-worker"))})
+        witness = uuid4().hex
+        evidence = {}
+        for row in inbox.pending():
+            area = row["area"]
+            proof = {k: row[k] for k in ("area", "event", "version", "instance", "source")}
+            proof.update(observed=int(store.clock()), revision=sources[area][0], submitted=False,
+                         reason="selector", phase="query", blocker="", ready=True, unique=True,
+                         form="QueryForm", tag="button", label="搜尋", kind="button", direct=True,
+                         handler="QueryData();" if area == "desktop" else "Query();")
+            evidence[row["event"]] = {"proof": proof, "signature": auto_repair.report_signature(witness, proof)}
+        def process():
+            return runner.process_intake(inbox, store, sources, evidence, witness, driver, notices.setdefault, model=model)
+        held = process()
+        self.assertEqual(held, ["baseline_missing"] * 3)
+        self.assertEqual(store.snapshot()["jobs"], [])
+        pins = json.loads(Path(auto_repair.__file__).with_name("shadow-sites.json").read_text("utf8"))
+        for area, (flow, point) in auto_repair.QUERY_POINTS.items():
+            pin = pins[area]
+            packet = {"flow": flow, "generation": pin["generation"], "revision": pin["revision"],
+                      "rows": {point: ["a" * 64, "b" * 64, 110]}}
+            for day in range(1, 4):
+                body = {"site_shadow": packet, "record_type": flow, "snapshot": {"app_version": pin["version"]},
+                        "status": "completed", "event_id": uuid4().hex, "occurred_at": f"2026-12-0{day}T08:00:00"}
+                task = None
+                if area == "worker":
+                    task = {"task": {"task_id": uuid4().hex}}
+                    body.update(worker_id=os.getenv("SINPO_DRILL_INSTANCE", "business-worker"),
+                                claim_id="mock", site_key=flow, status=flow + "_saved",
+                                package_version=pin["version"], status_event_id=uuid4().hex)
+                auto_repair._site_batch(root, body, task)
+        pending = evidence.copy()
+        evidence.clear()
+        self.assertEqual(process(), ["verify"] * 3)
+        for key, item in pending.items():
+            evidence[key] = item | {"signature": "0" * 64}
+        self.assertEqual(process(), ["stop"] * 3)
+        for key, item in pending.items():
+            proof = item["proof"] | {"submitted": True}
+            evidence[key] = {"proof": proof, "signature": auto_repair.report_signature(witness, proof)}
+        self.assertEqual(process(), ["verify"] * 3)
+        self.assertFalse(store.snapshot()["jobs"])
+        evidence.update(pending)
+        decisions = process()
+        if model:
+            (out / "reviews.json").write_text(json.dumps(model.reviews, ensure_ascii=False), encoding="utf8")
+        summary = [{k: j[k] for k in ("site", "status", "outcome", "tokens", "candidate")}
+                   for j in store.snapshot()["jobs"]]
+        (out / "outcomes.json").write_text(json.dumps(summary), encoding="utf8")
+        self.assertEqual(decisions, ["qualified"] * 3)
+        self.assertEqual(process(), ["duplicate"] * 3)
+        self.assertEqual(len(notices), 2)
+        self.assertTrue(all(n["allowed_mentions"] == {"parse": []} and "待人工核准" in n["content"]
+                            for n in notices.values()))
+        (out / "notifications.json").write_text(json.dumps(list(notices.values()), ensure_ascii=False),
+                                                 encoding="utf8")
+        self.assertIsNone(runner.run_query_drill(store, sources, None, None))
+        jobs = store.snapshot(include_diff=True)["jobs"]
+        self.assertEqual({j["site"] for j in jobs}, {"desktop", "worker"})
+        for job in jobs:
+            area = job["site"]
+            if model:
+                self.assertGreater(job["tokens"], 0)
+            self.assertNotEqual(job["repair_session"], job["review_session"])
+            candidate, diff = runner.drill_patch(area, sources[area][1])
+            self.assertFalse(runner.review_query(area, sources[area][1], candidate+b"\npass\n", diff, root))
+            self.assertEqual(sha256(diff.encode()).hexdigest(), job["candidate"])
+            # The outer archive has no installable public-package root or updater entry point.
+            source_zip = next((packages / area).glob("*-public-package.zip"))
+            target = "WinPython_公務電腦使用包/" + runner._QUERY_EDITS[area][0]
+            archive_path = out / (area + "-simulation.zip")
+            with zipfile.ZipFile(source_zip) as src, zipfile.ZipFile(archive_path, "x", zipfile.ZIP_DEFLATED) as dst:
+                self.assertEqual(src.read(target), sources[area][1])
+                dst.writestr("DRILL-ONLY.txt", "隔離演練，禁止發布或安裝。")
+                for name in src.namelist():
+                    dst.writestr("simulation/" + name, candidate if name == target else src.read(name))
+            with zipfile.ZipFile(source_zip) as src, zipfile.ZipFile(archive_path) as check_zip:
+                self.assertIsNone(check_zip.testzip())
+                self.assertEqual(len(check_zip.namelist()), len(src.namelist()) + 1)
+                changed = [name for name in src.namelist() if src.read(name) != check_zip.read("simulation/" + name)]
+                self.assertEqual(changed, [target])
+                packaged = check_zip.read("simulation/" + target)
+                self.assertEqual(packaged, candidate)
+                compile(packaged, target, "exec")
+                runner.check_query(driver, area, packaged, "old", 1)
+                runner.check_query(driver, area, packaged, "current", 1)
+            (out / (area + ".sha256")).write_text(sha256(archive_path.read_bytes()).hexdigest(), encoding="ascii")
+            (out / (area + ".diff")).write_text(diff, encoding="utf8")
+            (out / (area + ".json")).write_text(json.dumps({
+                "site": area, "decision": job["status"], "base": job["base_sha"],
+                "digest": job["candidate"], "tests": job["tests"], "simulation": True,
+                "message": "隔離修正通過，待人工核准，未發布。"}, ensure_ascii=False), encoding="utf8")
+
+        # Real command entry, separate Chrome profile, copied databases and non-installable diffs.
+        snapshot = root / "snapshot"
+        (snapshot / "auto_repair").mkdir(parents=True)
+        for name in ("intake.sqlite3", "shadow-sites.sqlite3"):
+            shutil.copyfile(root / "auto_repair" / name, snapshot / "auto_repair" / name)
+        for area, (_, raw) in sources.items():
+            source = snapshot / area / runner._QUERY_EDITS[area][0]
+            source.parent.mkdir(parents=True)
+            source.write_bytes(raw)
+        manifest = {"revisions": {area: pair[0] for area, pair in sources.items()}, "evidence": evidence}
+        (snapshot / "proofs.json").write_text(json.dumps(manifest), encoding="utf8")
+        command = [sys.executable, "-B", "-X", "utf8", "-m", "ambulance_bot.auto_repair_worker",
+                   "--isolated-intake", "--snapshot", str(snapshot), "--work-root", str(out / "review"),
+                   "--driver", os.environ["SINPO_DRILL_DRIVER"]]
+        for decision in ("qualified", "duplicate"):
+            result = subprocess.run(command, cwd=Path(runner.__file__).parents[1], timeout=100,
+                                    env=dict(os.environ, AUTO_REPAIR_WITNESS_KEY=witness),
+                                    capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(result.returncode, 0, result.stderr[-450:])
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["decisions"], [decision] * 3)
+            self.assertEqual(len(summary["notifications"]), 2 if decision == "qualified" else 0)
+        self.assertEqual(len(list((out / "review").glob("*.diff"))), 2)
+
+    def test_intake(self):
+        root = backend.artifacts_dir
+        pins = json.loads(Path(auto_repair.__file__).with_name("shadow-pins.json").read_text("utf8"))
+        ver, digest = pins["WORKER"].split(":")
+        os.environ.update(AUTO_REPAIR_MODE="intake", CREDENTIAL_SYNC_TOKEN="sync-token")
+        registry = auto_repair.intake_store(root)
+        proof = {"ppe_source_sha": digest, "ppe_signals": {"mileage_query": "unconfirmed"}}
+        for lab, saved, version in [(True, False, ver), (False, True, ver), (False, False, "old")]:
+            response, *_ = self.report("vehicle_mileage", lab=lab, saved=saved,
+                                       package_version=version, evidence=proof, code=None)
+            response.close()
+        self.assertFalse(registry.pending())
+        for i in range(2):
+            response, *_ = self.report("vehicle_mileage", lab=False, package_version=ver,
+                                       evidence=proof, code=None)
+            self.assertEqual(response.status_code, 200)
+            response.close()
+        record = {"tool_name": "daily_vehicle", "app_version": pins["DESKTOP"].split(":")[0],
+                      "ppe_signals": {"maintenance_query": "unconfirmed"},
+                      "daily_vehicle_report": {"ppe_source_sha": pins["DESKTOP"].split(":")[1], "verified": False}}
+        data = {"record_type": "tool_action_finished", "status": "failed", "event_id": uuid4().hex,
+                    "occurred_at": "2026-12-25T10:00:00", "snapshot": record}
+        blocked = [{"status": "pending"}, {"status": "completed"}, {"test": True},
+                   {"synthetic": True}, {"snapshot": record | {"tool_name": "other"}},
+                   {"snapshot": record | {"ppe_signals": {"maintenance_save": "unconfirmed"}}},
+                   {"snapshot": record | {"daily_vehicle_report": record["daily_vehicle_report"] |
+                                           {"ppe_signals": {"maintenance_query": "inline"}}}}]
+        for changes in blocked:
+            response = self.client.post("/api/sinposmart/events", json=data | {"event_id": uuid4().hex} | changes,
+                                        headers={"X-Credential-Sync-Token": "sync-token"})
+            response.close()
+        self.assertEqual(len(registry.pending()), 2)
+        for _ in range(2):
+            response = self.client.post("/api/sinposmart/events", json=data,
+                                        headers={"X-Credential-Sync-Token": "sync-token"})
+            self.assertEqual(response.status_code, 200)
+            response.close()
+        rows = registry.pending()
+        self.assertEqual(sorted(x["area"] for x in rows), ["desktop", "worker", "worker"])
+        self.assertEqual(self.claim().status_code, 404)
+        self.assertFalse(registry.claim("any"))
+        self.assertNotIn(b"SYNTHETIC-MUST-NOT-LEAK", registry.path.read_bytes())
+        self.assertNotIn(data["event_id"].encode(), registry.path.read_bytes())
+
     def test_worker_handoff_isolates_generations_and_keeps_desktop(self):
         root = backend.artifacts_dir
         folder = root / "auto_repair"
@@ -96,10 +457,13 @@ class AutoRepairApiTests(unittest.TestCase):
         new = pins["worker"]
         previous = new.get("previous") or {**new, "version": "2001.01.01.0000", "generation": "prior-001"}
         new["previous"] = previous
+        older = new.get("older") or {**previous, "version": "2000.06.01.0000", "generation": "older-001"}
+        new["older"] = older
         (folder / source.name).write_text(json.dumps(pins), encoding="utf8")
         flow = "vehicle_mileage"
         key = next(iter(set(new["approved"][flow]) & set(previous["approved"][flow])))
-        for policy, version in ((previous, previous["version"]), (new, new["version"]),
+        for policy, version in ((older, older["version"]), (new, older["version"]),
+                                (previous, previous["version"]), (new, new["version"]),
                                 (new, previous["version"]), (previous, new["version"]),
                                 (new, "2000.01.01.0000")):
             packet = {"revision": policy["revision"], "generation": policy["generation"],
@@ -109,7 +473,7 @@ class AutoRepairApiTests(unittest.TestCase):
                     "package_version": version, "status_event_id": uuid4().hex, "site_shadow": packet}
             auto_repair._site_batch(root, data, task)
         rows = auto_repair.site_shadow_summary(root)
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(len(rows), 3)
         self.assertTrue(all(r["samples"] == 1 for r in rows))
         self.assertFalse(auto_repair.store_at(root).snapshot()["jobs"])
 

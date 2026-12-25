@@ -197,9 +197,15 @@ def refresh_sampling(stage):
     revision = sampler_revision(read, config)
     pin = version + ":" + hashlib.sha256(read("ambulance_bot/selenium_local.py")).hexdigest()
     if version != config["version"]:
-        previous = {k: v for k, v in current.items() if k != "previous"}
-        current["previous"] = previous
+        previous = {k: v for k, v in current.items() if k not in ("previous", "older", "oldest")}
         saved = pins.get("previous", {})
+        if "older" in current:
+            current["oldest"] = current["older"]
+            pins["oldest"] = pins["older"]
+        if "previous" in current:
+            current["older"] = current["previous"]
+            pins["older"] = {k: saved[k] for k in WORKER_KEYS}
+        current["previous"] = previous
         pins["previous"] = {**saved, **{k: pins[k] for k in WORKER_KEYS}}
     elif revision != config["revision"] or pins["WORKER"] != pin:
         raise ValueError("Changed observation sources require a new version")
@@ -223,16 +229,23 @@ def verify_sampling(read, version):
         raise ValueError("Worker sampler and NAS observation versions must match the release")
     if config["generation"] != "observation-" + version.replace(".", ""):
         raise ValueError("Invalid Worker sampling generation")
-    if "previous" in receiver:
-        previous = receiver["previous"]
-        if ("previous" in previous or previous["realm"] != "field" or previous["version"] >= version
+    upper = version
+    for slot in ("previous", "older", "oldest"):
+        if slot not in receiver:
+            continue
+        previous = receiver[slot]
+        if (("previous" not in receiver and slot == "older")
+                or (slot == "oldest" and "older" not in receiver)
+                or any(k in previous for k in ("previous", "older", "oldest"))
+                or previous["realm"] != "field" or previous["version"] >= upper
                 or previous["generation"] != "observation-" + previous["version"].replace(".", "")
                 or not re.fullmatch(r"[a-f0-9]{64}", previous["revision"])
                 or set(previous["approved"]) != set(previous["flows"])
                 or set().union(*map(set, previous["approved"].values())) != set(previous["points"])
                 or any(not re.fullmatch(re.escape(previous["version"]) + r":[a-f0-9]{64}",
-                                        pins["previous"][k]) for k in WORKER_KEYS)):
+                                        pins.get(slot, {}).get(k, "")) for k in WORKER_KEYS)):
             raise ValueError("Invalid previous Worker handoff")
+        upper = previous["version"]
     points = set(config["points"])
     if (not points or len(points) != len(config["points"]) or not config["flows"]
             or set(receiver["approved"]) != set(config["flows"])
