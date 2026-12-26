@@ -51,7 +51,7 @@ test("勤務表公式異常暫停查詢與校正，保留舊結果及換檔入�
   result.files=[];result.selected="";result.mounted=true;
   await ctx.books();
   assert.equal($("teamOpen").disabled,false);
-  assert.equal($("query").disabled,true);
+  assert.equal($("query").disabled,false);
   assert.match($("bookState").textContent,/GSheet/);
 });
 

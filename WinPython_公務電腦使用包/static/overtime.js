@@ -135,7 +135,9 @@ function queryState(){
   $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
   $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||(!bookReady&&!sheetOnly);
-  $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
+  $("query").disabled=workerPaused||busy||working||bookBusy||(!bookReady&&!sheetOnly)||!$("leader").value||!current.state;
+  $("query").title=sheetOnly?"只讀勤務基準表，不同步停休、不登打":"同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊";
+  $("queryLabel").textContent=sheetOnly?"查詢勤務系統":"查詢全隊";
 }
 if(!consoleEntry)$("restartWorker").onclick=async()=>{
   $("restartWorker").disabled=true;
@@ -296,6 +298,12 @@ function showTeamTarget(){
   const target=teamTarget();
   $("teamTarget").textContent=target.month.replace("-"," 年 ")+" 月　"+(target.leader||"請先選擇幹部");
   $("teamConfirm").hidden=["public","history","pending"].includes(target.mode);
+  if(target.mode==="dutyView"){
+    $("teamConfirm").hidden=true;
+    $("teamPreview").textContent="查詢勤務系統";
+    $("teamHelp").textContent="只讀取勤務基準表第一列，依姓名對應當月 GSheet 番號。未核對 Excel，不同步停休，也不會登打。";
+    return;
+  }
   if(target.mode==="sheet"){
     $("teamConfirm").hidden=true;
     $("teamPreview").textContent="讀取 GSheet";
@@ -444,7 +452,7 @@ $("cleanupList").onchange=()=>{
   $("teamConfirm").textContent=(["rest","schedule"].includes(teamTarget().mode)?"確認校正 ":"確認刪除 ")+count+" 筆";
 };
 function teamLabel(r){
-  const mode={sheet:"GSheet 唯讀預覽",initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
+  const mode={dutyView:"勤務系統唯讀查詢",sheet:"GSheet 唯讀預覽",initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
   const state={confirmed:"等待超勤 Worker 接單",queued:"等待預覽",previewing:"預覽中",
     ready:"預覽有效 10 分鐘",writing:"已接單，執行中",failed:"作業未完成",done:"作業已結束，請核對結果"}[r.state]||"";
   const time=r.updated?new Date(r.updated*1000).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"";
@@ -609,19 +617,21 @@ async function teamRequest(action){
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
 }
-$("teamOpen").onclick=()=>{
+$("teamOpen").onclick=()=>openTeam(false);
+function openTeam(dutyView){
   const modes=$("teamMode"),initial=$("initialMode");
+  $("dutyViewMode").hidden=!sheetOnly;
   initial.value=sheetOnly?"sheet":"initial";
   initial.textContent=sheetOnly?"全隊班表預排（唯讀）":"全隊班表預排";
   $("initialHint").textContent=sheetOnly?"尚無 Excel，先查看 GSheet":"依 Excel 輪休基準表，只補空白";
   for(const group of modes.children)group.hidden=sheetOnly&&!group.contains(initial);
   if(sheetOnly){
-    for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===initial));
+    for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===(dutyView?$("dutyViewMode"):initial)));
   }
   $("teamDialog").showModal();
-  teamRequest("read");
+  teamRequest(dutyView?"preview":"read");
   if(!sheetOnly)loadTeamCounts();
-};
+}
 $("teamMode").onclick=event=>{
   const button=event.target.closest("button");
   if(!button||teamBusy||$("teamMode").disabled||button.getAttribute("aria-pressed")==="true")return;
@@ -998,6 +1008,10 @@ async function submit(action,fields={}){
 for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
   const period=$("year").value+" 年 "+Number($("month").value)+" 月";
   let target="全隊 · 會使用本人帳號補查缺漏資料";
+  if(id==="query"&&sheetOnly){
+    if(confirm(period+" · "+$("leader").value+"\n只查詢全隊勤務基準表，不同步停休，不登打。確定查詢？"))openTeam(true);
+    return;
+  }
   if(id==="query"){
     target="查詢幹部："+$("leader").value+"\n符合同步日期時，會先同步全隊停補休時數。";
   }else if(id==="duty"||id==="verify"){

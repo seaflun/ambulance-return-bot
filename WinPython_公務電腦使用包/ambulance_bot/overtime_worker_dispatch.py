@@ -130,9 +130,9 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
-        managed = team["mode"] in ("initial","sheet","rest","rotation","schedule")
-        if team["mode"]=="sheet" and (not independent or data.get("sheetPreview") is not True
-                                      or team["state"]!="queued"):
+        managed = team["mode"] in ("initial","sheet","dutyView","rest","rotation","schedule")
+        view = {"sheet":"sheetPreview","dutyView":"dutyView"}.get(team["mode"])
+        if view and (not independent or data.get(view) is not True or team["state"]!="queued"):
             return response(task=None)
         if team["mode"]=="schedule" and (not independent or data.get("scheduleReview") is not True
                                          or data.get("staffSupport") is not True):
@@ -148,7 +148,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         cleanup = team["mode"] in ("cleanup","rotation")
         if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
             return response(task=None)
-        if team["mode"]!="sheet" and mounted and book_block_reason:
+        if not view and mounted and book_block_reason:
             reason = book_block_reason(db,team["month"])
             if reason:
                 db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?", (now,reason,team["job"]))
