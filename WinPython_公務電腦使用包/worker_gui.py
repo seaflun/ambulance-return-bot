@@ -438,6 +438,7 @@ class WorkerGui(ctk.CTk):
         self.connection_summary = tk.StringVar(value=f"目前連線：{self.server_url.get()}")
         self.connection_status = tk.StringVar(value="目前連線：尚未檢查")
         self.saved_credentials: dict[str, DutyCredential] = {}
+        self._recent_synced_actor_no = ""
         self.credential_combo: ctk.CTkComboBox | None = None
         self.duty_saved_login_path = tk.StringVar(value=str(saved_login_path()))
         self.credential_sync_status = tk.StringVar(value="")
@@ -448,7 +449,8 @@ class WorkerGui(ctk.CTk):
         self._configure_styles()
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
-        self._refresh_credential_choices(apply_first_if_empty=True)
+        if not WorkerGui._work_disabled(self):
+            self._refresh_credential_choices(apply_first_if_empty=True)
         if not self._embedded:
             self.after(500, self.ensure_startup_tray_icon)
             self.after(1500, self._auto_hide_after_startup)
@@ -796,6 +798,8 @@ class WorkerGui(ctk.CTk):
         return worker_routes.fetch_server_identity(url, worker.request_json)
 
     def _start_local_web_app(self, *, open_browser: bool | None = None) -> None:
+        if worker.worker_lifecycle_disabled():
+            return
         if self.__dict__.get("_task_entry_discovery_pending", False) and not os.getenv("TASK_ENTRY_URL", "").strip():
             self.local_web_status.set("服務狀態：正在確認 NAS 登打入口")
             return
@@ -917,6 +921,8 @@ class WorkerGui(ctk.CTk):
             return False
 
     def _open_local_web_app(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         if self.__dict__.get("_task_entry_discovery_pending", False) and not os.getenv("TASK_ENTRY_URL", "").strip():
             self.local_web_status.set("服務狀態：正在確認 NAS 登打入口")
             return
@@ -942,6 +948,8 @@ class WorkerGui(ctk.CTk):
             self._log(f"開啟{page_name}失敗：{exc}")
 
     def _check_for_updates(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         launcher = find_update_launcher()
         if launcher is None:
             messagebox.showerror("檢查更新", "找不到 UPDATE_PACKAGE.bat；請確認公務電腦包是否完整。")
@@ -954,6 +962,8 @@ class WorkerGui(ctk.CTk):
         self._log(f"已開啟檢查更新：{launcher}")
 
     def _repair_worker_chrome(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         self.deiconify()
         self.lift()
         if not messagebox.askyesno(
@@ -1041,7 +1051,8 @@ class WorkerGui(ctk.CTk):
         self.worker_stopped_at = None
         self.worker_exit_error = ""
         self._worker_restart_rate_limited_reported = False
-        self.worker_status.set(f"執行中，啟動於 {self.worker_started_at}")
+        if not WorkerGui._work_disabled(self):
+            self.worker_status.set(f"執行中，啟動於 {self.worker_started_at}")
         self.worker_thread = threading.Thread(target=self._run_worker, name="ambulance-worker", daemon=True)
         self.worker_thread.start()
         self._log("worker 已啟動。")
@@ -1081,11 +1092,24 @@ class WorkerGui(ctk.CTk):
         except (tk.TclError, RuntimeError):
             pass
 
+    def _work_disabled(self) -> bool:
+        disabled = worker.worker_lifecycle_disabled()
+        if disabled != self.__dict__.get("_lifecycle_paused", False):
+            self._lifecycle_paused = disabled
+            status = "已停用，僅保留心跳及遠端恢復" if disabled else "執行中，已由後台恢復"
+            self.worker_status.set(status)
+            self._log(status)
+            if not disabled and self.__dict__.get("saved_credentials") == {}:
+                self._refresh_credential_choices(apply_first_if_empty=True)
+        return disabled
+
     def _supervise_worker_thread(self) -> None:
         try:
             now_monotonic = time.monotonic()
             worker_thread = self.worker_thread
             thread_alive = worker_thread is not None and worker_thread.is_alive()
+            if thread_alive:
+                WorkerGui._work_disabled(self)
             activity_active = False
             update_active = False
             if not thread_alive and self.worker_stopped_at is not None:
@@ -1267,6 +1291,8 @@ class WorkerGui(ctk.CTk):
             self.credential_sync_status.set(f"目前套用：{selected}")
 
     def _apply_selected_saved_credential(self, log: bool = True) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         credential = self.saved_credentials.get(self.credential_choice.get())
         if credential is None:
             if log:
@@ -1300,6 +1326,8 @@ class WorkerGui(ctk.CTk):
         self._log(f"已載入值班勤務系統自動化帳密：{credential.user_id}")
 
     def _import_credential_sync_file(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         filename = filedialog.askopenfilename(
             title="選擇帳密同步 JSON",
             filetypes=[("JSON files", "*.json"), ("All files", "*.*")],
@@ -1345,6 +1373,8 @@ class WorkerGui(ctk.CTk):
         self._log(f"帳密同步完成：{count} 筆；目前套用 {user_id}；儲存於 {path}{path_note}")
 
     def _refresh_tasks(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         self._apply_server_url()
         threading.Thread(target=self._refresh_tasks_background, daemon=True).start()
 
@@ -1417,6 +1447,8 @@ class WorkerGui(ctk.CTk):
         threading.Thread(target=self._run_selected_all_sites_background, args=(task_id,), daemon=True).start()
 
     def _selected_task_id(self) -> str:
+        if WorkerGui._work_disabled(self):
+            return ""
         if self.task_tree is None:
             return ""
         selected = self.task_tree.selection()
@@ -1831,6 +1863,8 @@ class WorkerGui(ctk.CTk):
         return WorkerGui._run_selected_all_sites_with_lease(self, task_id)
 
     def _warm_worker_chrome(self) -> None:
+        if WorkerGui._work_disabled(self):
+            return
         if os.getenv("WORKER_WARM_CHROME_ON_START", "true").strip().lower() in FALSE_ENV_VALUES:
             return
         threading.Thread(target=self._warm_worker_chrome_background, daemon=True).start()

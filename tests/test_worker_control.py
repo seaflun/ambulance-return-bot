@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import tempfile
 import threading
 import unittest
@@ -28,12 +29,22 @@ def _verified_control_response(command: dict[str, object] | None = None) -> work
 
 
 class WorkerControlTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.dict(sys.modules, {"winreg": mock.MagicMock(REG_SZ=1)}))
+        self.enterContext(mock.patch("winreg.OpenKey"))
+        self.enterContext(mock.patch(
+            "winreg.QueryValueEx", return_value=("7bf01f34-54ed-4cfa-a01d-bea576f89900", 1)
+        ))
+        self.enterContext(mock.patch("socket.gethostname", return_value="Old-PC"))
+
     def _loop(
         self,
         tmp: str,
         *,
         client: mock.Mock,
         snapshot: worker_control.RuntimeSnapshot | None = None,
+        worker_id: str = "PC-01",
+        lifecycle_dir: Path | None = None,
         interval_seconds: float = 10.0,
         status_refresh_seconds: float = 60.0,
     ) -> worker_control.WorkerControlLoop:
@@ -51,12 +62,13 @@ class WorkerControlTests(unittest.TestCase):
         current_snapshot = snapshot or worker_control.RuntimeSnapshot("idle", "", "", "")
         return worker_control.WorkerControlLoop(
             client=client,
-            worker_id="PC-01",
+            worker_id=worker_id,
             package_version=lambda: "2026.07.15.1326",
             package_path=lambda: "C:/Ambulance/WinPython_公務電腦使用包",
             execution_mode=lambda: "gui",
             snapshot=lambda: current_snapshot,
             mailbox_path=worker_health.worker_control_mailbox_path(),
+            lifecycle_dir=lifecycle_dir,
             interval_seconds=interval_seconds,
             status_refresh_seconds=status_refresh_seconds,
         )
@@ -71,6 +83,183 @@ class WorkerControlTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "Unsupported"):
             state.set("unexpected")
+
+    def test_control_reports_only_app_scoped_host_identity(self):
+        machine = "7bf01f34-54ed-4cfa-a01d-bea576f89900"
+        with tempfile.TemporaryDirectory() as tmp:
+            client = mock.Mock()
+            client.control.return_value = _verified_control_response()
+            self._loop(tmp, client=client).run_once()
+            first = client.control.call_args.args[0]
+            self.assertRegex(first["host_id"], r"^[0-9a-f]{32}$")
+            self.assertNotEqual(first["host_id"], machine.replace("-", ""))
+            self.assertNotIn(machine, json.dumps(first))
+            self.assertEqual(first["host_name"], "Old-PC")
+            self.assertEqual(first["lifecycle_state"], "enabled")
+            self.assertEqual(first["lifecycle_request_id"], "")
+            with mock.patch("socket.gethostname", return_value="Renamed"):
+                self._loop(tmp, client=client, worker_id="public-duty-pc").run_once()
+            self.assertEqual(first["host_id"], client.control.call_args.args[0]["host_id"])
+            with mock.patch("winreg.QueryValueEx", side_effect=OSError()):
+                self._loop(tmp, client=client).run_once()
+            self.assertFalse(
+                {"host_id", "host_name", "lifecycle_state", "lifecycle_request_id"}
+                & client.control.call_args.args[0].keys()
+            )
+
+    def _lifecycle(self, payload, action="disable", **override):
+        response = _verified_control_response()
+        response["lifecycle"] = {
+            "worker_id": payload["worker_id"], "host_id": payload["host_id"],
+            "server_id": "nas-a", "request_id": ("d" if action == "disable" else "e") * 32,
+            "action": action, "process_started_at": payload["process_started_at"], **override,
+        }
+        return response
+
+    def test_disable_at_idle_survives_account_change_offline_and_verified_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            client = mock.Mock()
+            client.control.side_effect = self._lifecycle
+            target = dict(client=client, worker_id="public-duty-pc", lifecycle_dir=shared)
+            loop = self._loop(tmp, **target)
+            parallel = self._loop(str(Path(tmp) / "parallel"), **target)
+            loop.run_once()
+            self.assertTrue(loop.lifecycle_pending())
+            self.assertFalse(loop.apply_lifecycle_if_idle(False))
+            self.assertFalse(loop.lifecycle_disabled())
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            parallel.run_once()
+            self.assertTrue(parallel.lifecycle_disabled())
+            self.assertTrue(worker_control.lifecycle_disabled_on_startup("public-duty-pc", shared))
+            self.assertFalse(worker_control.lifecycle_disabled_on_startup("sinposmart-duty-desk", shared))
+            loop = self._loop(str(Path(tmp) / "account2"), **target)
+            client.control.side_effect = OSError("offline")
+            loop.run_once()
+            self.assertTrue(loop.lifecycle_disabled())
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_state"], "disabled")
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_request_id"], "d" * 32)
+            client.control.side_effect = lambda p: self._lifecycle(p, action="resume")
+            loop.run_once()
+            self.assertTrue(loop.lifecycle_disabled())
+            self.assertFalse(loop.apply_lifecycle_if_idle(False))
+            parallel.run_once()
+            self.assertFalse(parallel.lifecycle_disabled())
+            loop.run_once()
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_state"], "enabled")
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_request_id"], "e" * 32)
+            self.assertFalse(worker_control.lifecycle_disabled_on_startup("public-duty-pc", shared))
+
+    def test_lifecycle_requires_verified_current_request_and_exact_worker_host_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = mock.Mock()
+            client.control.side_effect = self._lifecycle
+            for protected in ("sinposmart-duty-desk", "overtime-worker", "public-duty-pc-copy"):
+                loop = self._loop(tmp, client=client, worker_id=protected)
+                loop.run_once()
+                self.assertFalse(loop.lifecycle_pending())
+            loop = self._loop(tmp, client=client, worker_id="public-duty-pc")
+            for override in (
+                {"worker_id": "sinposmart-duty-desk"}, {"host_id": "b" * 32},
+                {"process_started_at": "another-start"}, {"server_id": "nas-b"},
+                {"action": "restart"}, {"request_id": "A" * 32}, {"request_id": 123},
+            ):
+                with self.subTest(override=override):
+                    client.control.side_effect = lambda p: self._lifecycle(p, **override)
+                    loop.run_once()
+                    self.assertFalse(loop.lifecycle_pending())
+            client.control.side_effect = lambda p: dict(self._lifecycle(p))
+            loop.run_once()
+            self.assertFalse(loop.lifecycle_pending())
+            for bad_response in ({"ok": 1}, {"server": {"instance_id": "other"}}):
+                client.control.side_effect = lambda p: worker_routes.ControlResponse(
+                    {**self._lifecycle(p), **bad_response}, _verified_request_route()
+                )
+                loop.run_once()
+                self.assertFalse(loop.lifecycle_pending())
+            client.control.side_effect = self._lifecycle
+            loop.run_once()
+            client.choice = worker_routes.RouteChoice(
+                "http://lan", "", "lan", "verified", "nas-b", "changed"
+            )
+            self.assertFalse(loop.apply_lifecycle_if_idle(True))
+
+    def test_replayed_command_cannot_undo_a_more_recent_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = mock.Mock()
+            loop = self._loop(tmp, client=client, worker_id="public-duty-pc")
+            client.control.side_effect = self._lifecycle
+            loop.run_once()
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            client.control.side_effect = lambda p: self._lifecycle(p, action="resume")
+            loop.run_once()
+            self.assertFalse(loop.apply_lifecycle_if_idle(True))
+            client.control.side_effect = self._lifecycle
+            loop.run_once()
+            self.assertFalse(loop.apply_lifecycle_if_idle(True))
+
+    def test_lifecycle_drops_cancelled_disconnected_and_expired_commands(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = mock.Mock()
+            loop = self._loop(tmp, client=client, worker_id="public-duty-pc")
+            for cancelled in (OSError("offline"), lambda p: _verified_control_response()):
+                client.control.side_effect = self._lifecycle
+                loop.run_once()
+                self.assertTrue(loop.lifecycle_pending())
+                client.control.side_effect = cancelled
+                loop.run_once()
+                self.assertFalse(loop.apply_lifecycle_if_idle(True))
+            client.control.side_effect = self._lifecycle
+            with mock.patch("time.monotonic", return_value=10) as clock:
+                loop.run_once()
+                clock.return_value = 41
+                self.assertFalse(loop.lifecycle_pending())
+                self.assertFalse(loop.apply_lifecycle_if_idle(True))
+
+    def test_lifecycle_failed_write_never_acknowledged_and_disabled_refuses_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = mock.Mock()
+            client.control.side_effect = self._lifecycle
+            loop = self._loop(tmp, client=client, worker_id="public-duty-pc")
+            loop.run_once()
+            with mock.patch.object(worker_health, "write_json_atomic", side_effect=OSError("full")):
+                self.assertFalse(loop.apply_lifecycle_if_idle(True))
+            loop.run_once()
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_request_id"], "")
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            client.control.side_effect = lambda p: _verified_control_response(
+                {"request_id": "update", "status": "pending"}
+            )
+            loop.run_once()
+            self.assertFalse(worker_health.worker_control_mailbox_path().exists())
+            self.assertIsNone(loop.pending_command())
+            client.control.side_effect = lambda p: self._lifecycle(p, action="resume")
+            loop.run_once()
+            with mock.patch.object(worker_health, "write_json_atomic", side_effect=OSError("full")):
+                self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            loop.run_once()
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_request_id"], "d" * 32)
+
+    def test_lifecycle_marker_is_host_bound_and_invalid_marker_stays_stopped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            client = mock.Mock()
+            client.control.side_effect = self._lifecycle
+            target = dict(client=client, worker_id="public-duty-pc", lifecycle_dir=shared)
+            loop = self._loop(tmp, **target)
+            loop.run_once()
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            with mock.patch("winreg.QueryValueEx", side_effect=OSError()):
+                self.assertTrue(self._loop(tmp, **target).lifecycle_disabled())
+            with mock.patch("winreg.QueryValueEx", return_value=("b" * 32, 1)):
+                self.assertFalse(self._loop(tmp, **target).lifecycle_disabled())
+            marker, = shared.glob("*.json")
+            marker.write_text("{", encoding="utf-8")
+            client.control.side_effect = lambda p: self._lifecycle(p, action="resume")
+            loop = self._loop(tmp, **target)
+            loop.run_once()
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            self.assertEqual(client.control.call_args.args[0]["lifecycle_request_id"], "")
 
     def test_control_loop_writes_heartbeat_before_control_and_persists_sanitized_command(self):
         with tempfile.TemporaryDirectory() as tmp:

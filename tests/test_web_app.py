@@ -10810,6 +10810,176 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertEqual(first["server"]["instance_id"], second["server"]["instance_id"])
         self.assertNotEqual(first["server"]["instance_id"], "")
 
+    def _lifecycle_pair(self):
+        os.environ["WORKER_TOKEN"] = "test-token"
+        enabled = mock.patch.dict(os.environ, {"NAS_RECORD_FOLDERS_ENABLED": "true"})
+        enabled.start()
+        self.addCleanup(enabled.stop)
+        root = app_module.artifacts_dir / "settings"
+        root.mkdir(exist_ok=True)
+        (root / "worker_task_dispatch.json").write_text('{"primary_worker_id":"sinposmart-duty-desk"}')
+        server = self.client.get("/worker/identity", headers={"X-Worker-Token": "test-token"}).get_json()["server"]
+        base = self._valid_control_payload(route={
+            "name": "lan", "identity_status": "verified", "instance_id": server["instance_id"]})
+        old = dict(base, worker_id="public-duty-pc", host_id="a" * 32, host_name="OLD-PC",
+                   lifecycle_state="enabled", lifecycle_request_id="")
+        main = dict(old, worker_id="sinposmart-duty-desk", host_id="b" * 32, host_name="DUTY-DESK")
+        for payload in (main, old):
+            self.assertEqual(self.post_worker_control(payload).status_code, 200)
+        return old, main
+
+    def _lifecycle_post(self, **changes):
+        fields = dict(csrf_token=app_module.remote_update_csrf_token(), admin_token="test-admin-token",
+                      action="disable", worker_id="public-duty-pc", host_id="a" * 32,
+                      confirm_host="OLD-PC", previous_request_id="", primary_host_id="b" * 32)
+        return self.client.post("/admin/public-pc/lifecycle", data={**fields, **changes})
+
+    def test_lifecycle_waits_for_confirmed_heartbeat_and_resumes_only_same_host(self):
+        old, main = self._lifecycle_pair()
+        self.assertIn("OLD-PC", self.client.get("/admin/public-pc").get_data(as_text=True))
+        self.assertEqual(self._lifecycle_post().status_code, 302)
+        self.assertNotIn("lifecycle", self.post_worker_control(main).get_json())
+        cmd = self.post_worker_control(old).get_json()["lifecycle"]
+        self.assertEqual((cmd["host_id"], cmd["worker_id"], cmd["server_id"], cmd["process_started_at"]),
+                         (old["host_id"], old["worker_id"], old["route"]["instance_id"], old["process_started_at"]))
+        self.assertEqual(cmd["action"], "disable")
+        self.assertEqual(self.post_worker_control(old).get_json()["lifecycle"], cmd)
+        self.assertIn("等待閒置", self.client.get("/admin/public-pc").get_data(as_text=True))
+        old.update(lifecycle_state="disabled", lifecycle_request_id=cmd["request_id"])
+        self.assertNotIn("lifecycle", self.post_worker_control(old).get_json())
+        self.assertEqual(app_module.worker_heartbeat_admin_view([])["worker_id"], main["worker_id"])
+        self.assertIn("已停用", self.client.get("/admin/public-pc").get_data(as_text=True))
+        self.assertEqual(self._lifecycle_post(action="resume", previous_request_id=cmd["request_id"]).status_code, 302)
+        resume = self.post_worker_control(old).get_json()["lifecycle"]
+        self.assertEqual(resume["action"], "resume")
+        self.assertNotEqual(cmd["request_id"], resume["request_id"])
+        old.update(lifecycle_state="enabled", lifecycle_request_id=resume["request_id"])
+        self.assertNotIn("lifecycle", self.post_worker_control(old).get_json())
+        self.assertIn("已恢復", self.client.get("/admin/public-pc").get_data(as_text=True))
+
+    def test_lifecycle_guards_auth_target_collision_and_legacy(self):
+        old, main = self._lifecycle_pair()
+        for change in (dict(admin_token="invalid"), dict(csrf_token="invalid")):
+            self.assertEqual(self._lifecycle_post(**change).status_code, 403)
+        for change in (dict(worker_id=main["worker_id"]), dict(worker_id="overtime"), dict(action="shutdown"),
+                       dict(host_id="c" * 32), dict(primary_host_id="d" * 32), dict(confirm_host="unknown"),
+                       dict(previous_request_id="f" * 32)):
+            self.assertEqual(self._lifecycle_post(**change).status_code, 409)
+        for invalid in [dict(host_name="<img>"), dict(host_id="bad"), dict(lifecycle_state="other"),
+                        dict(lifecycle_request_id=["a"])]:
+            self.assertEqual(self.post_worker_control({**old, **invalid}).status_code, 400)
+        with mock.patch.object(app_module, "nas_task_dispatch_primary_worker", return_value="public-duty-pc"):
+            self.assertEqual(self._lifecycle_post().status_code, 409)
+        self.post_worker_control(dict(old, host_name="DUTY-DESK"))
+        self.assertEqual(self._lifecycle_post(confirm_host="DUTY-DESK").status_code, 409)
+        self.post_worker_control(dict(old, host_id=main["host_id"]))
+        self.assertEqual(self._lifecycle_post(host_id=main["host_id"]).status_code, 409)
+        self.post_worker_control(old)
+        self.assertEqual(self._lifecycle_post().status_code, 409)
+        legacy = dict(self._valid_control_payload(route=old["route"]), worker_id=old["worker_id"])
+        self.assertEqual(self.post_worker_control(legacy).status_code, 200)
+        self.assertEqual(self._lifecycle_post().status_code, 409)
+        self.assertFalse(app_module._lifecycle_path().exists())
+
+    def test_lifecycle_busy_offline_unverified_primary_and_update_are_fenced(self):
+        old, main = self._lifecycle_pair()
+        self.post_worker_control(dict(old, state="busy"))
+        self.assertEqual(self._lifecycle_post().status_code, 302)
+        self.assertEqual(self._lifecycle_post().status_code, 409)
+        for change in [dict(state="busy"), dict(busy_reason="manual"), dict(request_id="update"),
+                       dict(route={**old["route"], "identity_status": "unverified"}),
+                       dict(route={**old["route"], "instance_id": "other"})]:
+            self.assertNotIn("lifecycle", self.post_worker_control({**old, **change}).get_json())
+        app_module._upsert_worker_heartbeat_unlocked(main, datetime.now() - timedelta(hours=2))
+        self.assertNotIn("lifecycle", self.post_worker_control(old).get_json())
+        self.post_worker_control(main)
+        self.post_remote_update()
+        self.assertIsNone(self.post_worker_control(old).get_json()["command"])
+        self.assertIsNone(self.client.get("/worker/remote-update?worker_id=public-duty-pc",
+                          headers={"X-Worker-Token": "test-token"}).get_json()["command"])
+        self.assertEqual(self.post_worker_control(main).get_json()["command"]["worker_id"], main["worker_id"])
+        self.assertNotIn("lifecycle", self.post_worker_control(dict(old, host_id="d" * 32)).get_json())
+
+    def test_lifecycle_cancels_pending_and_protects_invalid_local_state(self):
+        old, main = self._lifecycle_pair()
+        self.assertEqual(self._lifecycle_post().status_code, 302)
+        cmd = self.post_worker_control(old).get_json()["lifecycle"]
+        self.assertEqual(self._lifecycle_post(action="resume", previous_request_id=cmd["request_id"]).status_code, 302)
+        self.assertEqual(self.post_worker_control(old).get_json()["lifecycle"]["action"], "resume")
+        invalid = dict(old, lifecycle_state="disabled", lifecycle_request_id="")
+        self.assertNotIn("lifecycle", self.post_worker_control(invalid).get_json())
+        self.assertNotIn("name=\"confirm_host\"", self.client.get("/admin/public-pc").get_data(as_text=True))
+
+    def test_lifecycle_active_update_or_corrupt_command_cannot_disable(self):
+        old, main = self._lifecycle_pair()
+        self.post_remote_update()
+        self.assertEqual(self._lifecycle_post().status_code, 409)
+        app_module._lifecycle_path().write_text("{", encoding="utf-8")
+        self.assertNotIn("lifecycle", self.post_worker_control(old).get_json())
+        self.assertEqual(self._lifecycle_post().status_code, 409)
+
+    def test_lifecycle_control_round_trip_survives_restart_without_live_network(self):
+        from ambulance_bot import worker_control, worker_routes
+
+        old, main = self._lifecycle_pair()
+        root = app_module.artifacts_dir
+        choice = worker_routes.RouteChoice("http://test.invalid", "", "lan", "verified",
+                                           main["route"]["instance_id"], "")
+        client = worker_routes.WorkerControlClient(
+            choice, request_json=mock.Mock(side_effect=AssertionError("unexpected request")),
+            post_json=lambda url, data: self.post_worker_control(data).get_json())
+
+        def start():
+            with mock.patch.object(worker_control, "_host_identity", return_value=(old["host_id"], old["host_name"])):
+                return worker_control.WorkerControlLoop(
+                    client=client, worker_id=old["worker_id"], package_version=lambda: old["package_version"],
+                    package_path=lambda: old["package_path"], execution_mode=lambda: "gui",
+                    mailbox_path=root / "mailbox.json", lifecycle_dir=root / "worker_lifecycle",
+                    snapshot=lambda: worker_control.RuntimeSnapshot("idle", "", "", ""))
+
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(root)}):
+            loop = start()
+            self.assertTrue(loop.run_once()["ok"])
+            self.assertEqual(self._lifecycle_post().status_code, 302)
+            cmd = loop.run_once()["lifecycle"]
+            self.assertFalse(loop.apply_lifecycle_if_idle(False))
+            self.assertTrue(loop.apply_lifecycle_if_idle(True))
+            reboot = start()
+            self.assertTrue(reboot.lifecycle_disabled())
+            self.assertNotIn("lifecycle", reboot.run_once())
+            self.assertEqual(self._lifecycle_post(action="resume", previous_request_id=cmd["request_id"]).status_code, 302)
+            self.assertEqual(reboot.run_once()["lifecycle"]["action"], "resume")
+            self.assertFalse(reboot.apply_lifecycle_if_idle(False))
+            self.assertFalse(start().lifecycle_disabled())
+            self.assertNotIn("lifecycle", reboot.run_once())
+            self.assertNotIn("lifecycle", self.post_worker_control(main).get_json())
+
+    def test_lifecycle_rejects_cross_site_post_and_blocks_disabled_local_work(self):
+        from ambulance_bot import worker_control
+        from ambulance_bot.desktop_fast_runner import DesktopFastRunner
+        from ambulance_bot.manual_task_lock import manual_task_lock_active
+
+        self._lifecycle_pair()
+        with mock.patch.object(app_module, "_require_remote_update_admin_auth") as auth:
+            response = self.client.post("/admin/public-pc/lifecycle", headers={"Origin": "https://other.invalid"})
+            self.assertEqual(response.status_code, 403)
+            auth.assert_not_called()
+        root = app_module.artifacts_dir
+        local = {"PUBLIC_PC_REPORT_ENABLED": "true", "WORKER_ID": "public-duty-pc"}
+        with mock.patch.dict(os.environ, local), mock.patch.object(
+                worker_control, "lifecycle_disabled_on_startup", return_value=True), mock.patch.object(
+                app_module.store, "list_due_auto_starts", return_value=[]) as due:
+            for path in ("/cases/query", "/tasks/unused/run"):
+                self.assertEqual(self.client.post(path).status_code, 423)
+            app_module.run_due_task_auto_starts()
+            due.assert_not_called()
+            runner = DesktopFastRunner(root, store=self.store)
+            self.assertEqual(runner._prepare_execution("test", "test", "busy"), "")
+            self.assertFalse(manual_task_lock_active(root))
+            os.environ["PUBLIC_PC_REPORT_ENABLED"] = "false"
+            app_module.run_due_task_auto_starts()
+            due.assert_called_once()
+
     def test_worker_control_requires_token_and_valid_schema(self):
         self.assertEqual(self.post_worker_control({}).status_code, 403)
         os.environ["WORKER_TOKEN"] = "test-token"

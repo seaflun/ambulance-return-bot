@@ -1,11 +1,15 @@
-"""Independent Worker control heartbeat and remote-update mailbox."""
+"""Independent Worker heartbeat, lifecycle controls and remote-update mailbox."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import socket
 import threading
 import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -46,6 +50,86 @@ REMOTE_UPDATE_STATUSES = frozenset(
 )
 TERMINAL_REMOTE_UPDATE_STATUSES = frozenset({"completed", "up_to_date", "failed", "timed_out"})
 WAITING_REMOTE_UPDATE_STATUSES = frozenset({"waiting_busy", "waiting_idle"})
+LIFECYCLE_TARGET = "public-duty-pc"
+LIFECYCLE_PENDING_SECONDS = 30.0
+
+
+def _host_identity() -> tuple[str, str]:
+    """Read the Windows installation ID once, exposing only an app-specific digest."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography", 0,
+            winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
+        ) as key:
+            raw, kind = winreg.QueryValueEx(key, "MachineGuid")
+        if kind != winreg.REG_SZ or not isinstance(raw, str):
+            return "", ""
+        machine = uuid.UUID(raw)
+        if not machine.int:
+            return "", ""
+        digest = hashlib.sha256(b"SinpoSmart:ambulance-worker:v1\0" + machine.bytes).hexdigest()
+    except (ImportError, ValueError, OSError):
+        return "", ""
+    try:
+        name = socket.gethostname()
+    except OSError:
+        name = ""
+    return digest[:32], name if re.fullmatch(r"[A-Za-z0-9_.-]{1,63}", name) else ""
+
+
+@dataclass(frozen=True)
+class _Lifecycle:
+    disabled: bool = False
+    request_id: str = ""
+    server_id: str = ""
+
+
+def _lifecycle_path(directory: Path, host_id: str) -> Path:
+    return directory / f"lifecycle-{LIFECYCLE_TARGET}-{host_id}.json"
+
+
+def _read_lifecycle(directory: Path, worker_id: str, host_id: str) -> _Lifecycle:
+    if worker_id != LIFECYCLE_TARGET:
+        return _Lifecycle()
+    try:
+        if not host_id:
+            # If Windows cannot supply its ID, do not silently bypass a prior stop.
+            prefix = f"lifecycle-{LIFECYCLE_TARGET}-"
+            return _Lifecycle(disabled=any(p.name.startswith(prefix) for p in directory.iterdir()))
+        saved = json.loads(_lifecycle_path(directory, host_id).read_text(encoding="utf-8"))
+        if (
+            isinstance(saved, dict)
+            and saved.get("worker_id") == worker_id
+            and saved.get("host_id") == host_id
+            and type(saved.get("disabled")) is bool
+            and isinstance(saved.get("request_id"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", saved["request_id"])
+            and isinstance(saved.get("server_id"), str)
+            and saved["server_id"].strip()
+        ):
+            return _Lifecycle(saved["disabled"], saved["request_id"], saved["server_id"])
+    except FileNotFoundError:
+        return _Lifecycle()
+    except (OSError, ValueError):
+        pass
+    print("[worker-control] invalid lifecycle record; work suspended pending local review", flush=True)
+    return _Lifecycle(disabled=True)
+
+
+def lifecycle_disabled_on_startup(worker_id: str, lifecycle_dir: Path) -> bool:
+    if worker_id.strip() != LIFECYCLE_TARGET:
+        return False
+    return _read_lifecycle(lifecycle_dir, LIFECYCLE_TARGET, _host_identity()[0]).disabled
+
+
+def local_entry_disabled(artifacts_dir: Path) -> bool:
+    if os.getenv("PUBLIC_PC_REPORT_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        return False
+    return lifecycle_disabled_on_startup(
+        os.getenv("WORKER_ID", socket.gethostname() or LIFECYCLE_TARGET), artifacts_dir / "worker_lifecycle"
+    )
 
 
 @dataclass(frozen=True)
@@ -101,6 +185,7 @@ class WorkerControlLoop:
         execution_mode: Callable[[], str],
         snapshot: Callable[[], RuntimeSnapshot],
         mailbox_path: Path,
+        lifecycle_dir: Path | None = None,
         interval_seconds: float = 10.0,
         status_refresh_seconds: float = 60.0,
         process_started_at: str | None = None,
@@ -112,6 +197,13 @@ class WorkerControlLoop:
         self._execution_mode = execution_mode
         self._snapshot = snapshot
         self._mailbox_path = Path(mailbox_path)
+        self._host_id, self._host_name = _host_identity()
+        self._lifecycle_dir = lifecycle_dir or self._mailbox_path.parent
+        self._lifecycle = _read_lifecycle(self._lifecycle_dir, self._worker_id, self._host_id)
+        self._applied_lifecycle_ids = {self._lifecycle.request_id}
+        self._pending_lifecycle: _Lifecycle | None = None
+        self._lifecycle_deadline = 0.0
+        self._lifecycle_lock = threading.Lock()
         self._interval_seconds = max(0.1, float(interval_seconds))
         self._status_refresh_seconds = max(0.0, float(status_refresh_seconds))
         self._process_started_at = str(process_started_at or _utc_now()).strip()
@@ -140,6 +232,19 @@ class WorkerControlLoop:
             self._thread.join(timeout=max(0.0, float(timeout_seconds)))
 
     def run_once(self) -> dict[str, object] | None:
+        with self._lifecycle_lock:
+            self._pending_lifecycle = None
+            # Another Windows session may have applied the command to this installation.
+            # A missing marker alone never revokes an existing stop.
+            if self._worker_id == LIFECYCLE_TARGET:
+                shared = _read_lifecycle(self._lifecycle_dir, self._worker_id, self._host_id)
+                if shared.disabled and not shared.request_id:
+                    self._lifecycle = shared
+                elif (shared.request_id and shared.request_id not in self._applied_lifecycle_ids
+                      and shared.server_id == self._client.choice.instance_id):
+                    self._lifecycle = shared
+                    self._applied_lifecycle_ids.add(shared.request_id)
+            current = self._lifecycle
         try:
             heartbeat = self._write_local_heartbeat()
         except Exception as exc:
@@ -151,9 +256,17 @@ class WorkerControlLoop:
             if key != "observed_at"
         }
         payload["process_started_at"] = self._process_started_at
-        waiting = self._waiting_payload()
+        if self._host_id and self._host_name:
+            payload.update(
+                host_id=self._host_id,
+                host_name=self._host_name,
+                lifecycle_state="disabled" if current.disabled else "enabled",
+                lifecycle_request_id=current.request_id,
+            )
+        waiting = None if current.disabled else self._waiting_payload()
         if waiting is not None:
             payload["remote_update"] = waiting
+        sent_at = time.monotonic()
         try:
             response = self._client.control(payload)
         except Exception as exc:
@@ -165,13 +278,83 @@ class WorkerControlLoop:
             print("[worker-control] invalid control response", flush=True)
             return None
         request_route = getattr(response, "request_route", None)
+        self._receive_lifecycle(response, request_route, sent_at)
         command = response.get("command")
-        if isinstance(command, Mapping):
+        if not current.disabled and isinstance(command, Mapping):
             try:
                 self._write_mailbox(command, request_route)
             except Exception as exc:
                 print(f"[worker-control] mailbox write deferred: {exc}", flush=True)
         return dict(response)
+
+    def _receive_lifecycle(self, response: Mapping[str, object], route: object, sent_at: float) -> None:
+        command = response.get("lifecycle")
+        server = response.get("server")
+        if not (
+            self._worker_id == LIFECYCLE_TARGET and self._host_id and self._host_name
+            and response.get("ok") is True
+            and _request_route_is_verified(route)
+            and isinstance(server, Mapping) and server.get("instance_id") == route.instance_id
+            and isinstance(command, Mapping)
+            and command.get("worker_id") == self._worker_id
+            and command.get("host_id") == self._host_id
+            and command.get("server_id") == route.instance_id
+            and command.get("process_started_at") == self._process_started_at
+            and command.get("action") in ("disable", "resume")
+            and isinstance(command.get("request_id"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", command["request_id"])
+        ):
+            return
+        with self._lifecycle_lock:
+            current = self._lifecycle
+            if command["request_id"] in self._applied_lifecycle_ids or (current.disabled and not current.server_id):
+                return
+            if current.server_id and current.server_id != route.instance_id:
+                return
+            self._pending_lifecycle = _Lifecycle(
+                command["action"] == "disable", command["request_id"], route.instance_id,
+            )
+            self._lifecycle_deadline = sent_at + LIFECYCLE_PENDING_SECONDS
+
+    def lifecycle_disabled(self) -> bool:
+        with self._lifecycle_lock:
+            return self._lifecycle.disabled
+
+    def lifecycle_pending(self) -> bool:
+        with self._lifecycle_lock:
+            return self._pending_lifecycle is not None and time.monotonic() < self._lifecycle_deadline
+
+    def apply_lifecycle_if_idle(self, idle: bool) -> bool:
+        """Called only at a work boundary. Acknowledgement follows durable storage."""
+        with self._lifecycle_lock:
+            command = self._pending_lifecycle
+            if command is None or (command.disabled and idle is not True):
+                return self._lifecycle.disabled
+            self._pending_lifecycle = None
+            choice = self._client.choice
+            if (
+                time.monotonic() >= self._lifecycle_deadline
+                or choice.identity_status != "verified"
+                or choice.instance_id != command.server_id
+            ):
+                return self._lifecycle.disabled
+            try:
+                worker_health.write_json_atomic(
+                    _lifecycle_path(self._lifecycle_dir, self._host_id),
+                    {
+                        "worker_id": self._worker_id,
+                        "host_id": self._host_id,
+                        "server_id": command.server_id,
+                        "request_id": command.request_id,
+                        "disabled": command.disabled,
+                    },
+                )
+            except OSError:
+                print("[worker-control] lifecycle storage failed; command deferred", flush=True)
+            else:
+                self._lifecycle = command
+                self._applied_lifecycle_ids.add(command.request_id)
+            return self._lifecycle.disabled
 
     def _write_local_heartbeat(self) -> dict[str, object]:
         current = self._snapshot()
@@ -199,6 +382,8 @@ class WorkerControlLoop:
             self._waiting_status = (normalized_request_id, normalized_status, str(detail or "").strip())
 
     def pending_command(self) -> dict[str, object] | None:
+        if self.lifecycle_disabled():
+            return None
         with self._mailbox_lock:
             payload = _read_json_object(self._mailbox_path)
             command = payload.get("command") if payload else None

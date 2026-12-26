@@ -16,6 +16,7 @@ from disinfect import login_and_get_driver as login_disinfection_and_get_driver
 from .adapters import SITE_DEFINITIONS, SiteAutomationResult
 from .failure_evidence import browser_session_recovery_attempts, is_browser_session_recovery_error
 from .login_audit import login_audit_for_site, with_login_audit
+from .worker_control import local_entry_disabled
 from .manual_task_lock import (
     acquire_manual_task_lock,
     clear_manual_task_lock,
@@ -235,6 +236,11 @@ class DesktopFastRunner:
                 self._running.discard(running_key)
             return ""
         try:
+            if local_entry_disabled(self.artifacts_dir):
+                clear_manual_task_lock(self.artifacts_dir, lock_owner)
+                with self._lock:
+                    self._running.discard(running_key)
+                return ""
             self._register_execution_owner(task_id, lock_owner)
         except Exception as exc:
             print(f"[desktop-fast] execution owner registration failed task={task_id}: {exc}", flush=True)

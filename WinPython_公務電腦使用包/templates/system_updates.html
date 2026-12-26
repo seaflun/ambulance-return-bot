@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.26.2311">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.26.2311') }}</p>
+          <h3>救護 Worker 主機核對、閒置停用與恢復</h3>
+        </div>
+        <span class="update-card__versions">2026.12.26.2311</span>
+      </header>
+      <ul>
+        <li>救護後台列出主力與待核對電腦的名稱、識別碼及最後回報時間，識別不完整或重複時暫停遠端操作。</li>
+        <li>管理員核對目標後可安排非主力 Worker 等待勤務結束及電腦閒置再停用，也可取消等待或恢復運作。</li>
+        <li>重開機後維持停用並保留控制心跳。後台收到同一台電腦的執行回報後才顯示完成。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.26.2307">
       <header class="update-card__header">
         <div>

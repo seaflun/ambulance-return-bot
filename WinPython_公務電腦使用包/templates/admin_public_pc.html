@@ -159,6 +159,11 @@
     }
     .remote-update-secret:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
     .remote-update-card button[disabled] { background: #d7d2ca; color: #706d68; box-shadow: none; cursor: not-allowed; }
+    #worker-lifecycle { margin: 0 0 16px; overflow-wrap: anywhere; }
+    #worker-lifecycle summary { cursor: pointer; font-weight: 700; padding: 10px 0; }
+    #worker-lifecycle form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+    #worker-lifecycle label { display: grid; gap: 6px; font-size: var(--text-sm); max-width: 100%; }
+    #worker-lifecycle input { max-width: 100%; }
     .result-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
     .result-filter { min-height: 40px; padding: 0 14px; background: #fff; color: var(--ink); border-color: var(--line-strong); box-shadow: none; }
     .result-filter.active { background: var(--accent); color: #fff; border-color: var(--accent); box-shadow: 0 8px 18px rgba(184, 107, 91, .18); }
@@ -355,6 +360,30 @@
                '確定下達遠端更新？系統會等待勤務完成且電腦閒置後才在背景執行。', update_fields) }}
         {% endif %}
       {% endcall %}
+    {% endif %}
+
+    {% if lifecycle and not service_filter_locked %}
+      <details id="worker-lifecycle" {% if lifecycle.previous_request_id %}open{% endif %}>
+        <summary>救護 Worker 主機與停用管理 · {{ lifecycle.problem or lifecycle.status }}</summary>
+        {% for role, pulse in [('主力', lifecycle.primary), ('待核對', lifecycle.target)] %}
+          <div>{{ role }} · {{ pulse.worker_id or '尚無心跳' }} · {{ pulse.host_name or '未回報電腦名稱' }}
+            {% if pulse.host_id %} · 識別碼 {{ pulse.host_id[:8] }}{% endif %}
+            · {{ pulse.received_at or '未連線' }}</div>
+        {% endfor %}
+        {% if not lifecycle.problem and not lifecycle.restoring and remote_update_enabled %}
+          <p>請先比對設備紀錄。停用會等待勤務結束與電腦閒置，重開機後仍保留控制心跳。恢復也能取消等待中的停用。</p>
+          <form method="post" action="{{ url_for('admin_public_pc_lifecycle') }}" autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ remote_update_csrf_token }}">
+            <input type="hidden" name="previous_request_id" value="{{ lifecycle.previous_request_id }}">
+            <input type="hidden" name="worker_id" value="{{ lifecycle.target.worker_id }}">
+            <input type="hidden" name="host_id" value="{{ lifecycle.target.host_id }}">
+            <input type="hidden" name="primary_host_id" value="{{ lifecycle.primary.host_id }}">
+            <label>輸入已核對的目標電腦名稱<input class="remote-update-secret" name="confirm_host" required maxlength="63"></label>
+            <label>管理密碼<input class="remote-update-secret" type="password" name="admin_token" required></label>
+            <button class="button" name="action" value="{{ lifecycle.action }}">{{ '閒置後停用' if lifecycle.action == 'disable' else '恢復運作' }}</button>
+          </form>
+        {% endif %}
+      </details>
     {% endif %}
 
     {% if not service_filter_locked %}<nav class="result-filters" aria-label="救災救護分類">

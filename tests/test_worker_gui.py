@@ -16,6 +16,41 @@ from ambulance_bot.duty_credentials import DutyCredential, load_synced_worker_cr
 
 
 class WorkerGuiEnvTests(unittest.TestCase):
+    def setUp(self):
+        host = mock.patch.object(worker_gui.worker.worker_control, "_host_identity", return_value=("b" * 32, "test-pc"))
+        host.start()
+        self.addCleanup(host.stop)
+
+    def test_disabled_supervisor_shows_heartbeat_only_and_resume_without_restart(self):
+        gui = self._supervisor_stub(worker_thread=SimpleNamespace(is_alive=lambda: True))
+        with mock.patch.object(worker_gui.worker, "worker_lifecycle_disabled", side_effect=[True, True, False]):
+            for _ in range(3):
+                worker_gui.WorkerGui._supervise_worker_thread(gui)
+        self.assertEqual(gui.worker_status.set.call_count, 2)
+        self.assertIn("停用", gui.worker_status.set.call_args_list[0].args[0])
+        self.assertIn("執行中", gui.worker_status.set.call_args_list[1].args[0])
+        gui._restart_worker.assert_not_called()
+
+    def test_disabled_gui_cannot_start_work_or_update_before_worker_first_poll(self):
+        gui = self._supervisor_stub(task_tree=mock.Mock(), local_web_status=mock.Mock())
+        gui.task_tree.selection.return_value = ("case",)
+        with (
+            mock.patch.object(worker_gui.worker, "worker_lifecycle_disabled", return_value=True),
+            mock.patch.object(worker_gui, "find_update_launcher") as launcher,
+            mock.patch.object(worker_gui, "task_entry_url") as entry,
+            mock.patch.object(worker_gui.threading, "Thread") as thread,
+        ):
+            self.assertEqual(worker_gui.WorkerGui._selected_task_id(gui), "")
+            worker_gui.WorkerGui._refresh_tasks(gui)
+            worker_gui.WorkerGui._start_local_web_app(gui)
+            worker_gui.WorkerGui._open_local_web_app(gui)
+            worker_gui.WorkerGui._check_for_updates(gui)
+            worker_gui.WorkerGui._warm_worker_chrome(gui)
+            launcher.assert_not_called()
+            entry.assert_not_called()
+            thread.assert_not_called()
+            gui.task_tree.selection.assert_not_called()
+
     def test_bundle_relaunch_defaults_to_embedded_mode(self):
         with (
             tempfile.TemporaryDirectory() as directory,

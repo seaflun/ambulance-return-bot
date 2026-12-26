@@ -146,6 +146,48 @@ def task_site_count_label(request: AmbulanceReturnRequest) -> str:
     )
 
 
+def worker_lifecycle_disabled(artifacts_dir: Path | None = None) -> bool:
+    """Guard GUI entry points, including the interval before the control loop starts."""
+    worker_id = os.getenv("WORKER_ID", socket.gethostname() or "public-duty-pc")
+    directory = artifacts_dir or Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
+    return worker_control.lifecycle_disabled_on_startup(worker_id, directory / "worker_lifecycle")
+
+
+def _lifecycle_disabled_at_boundary(
+    control: worker_control.WorkerControlLoop,
+    artifacts_dir: Path,
+) -> bool:
+    if not control.lifecycle_pending():
+        return control.lifecycle_disabled()
+    if control.lifecycle_disabled():
+        # A resume cannot interrupt work. No idle check or manual lease is needed.
+        return control.apply_lifecycle_if_idle(False)
+    if not _TASK_EXECUTION_LOCK.acquire(blocking=False):
+        return False
+    try:
+        if remote_update_busy_reason(artifacts_dir) or find_pending_update_transaction() is not None:
+            return False
+        owner = f"worker-lifecycle:{os.getpid()}:{uuid4().hex}"
+        if not acquire_manual_task_lock(artifacts_dir, owner):
+            return False
+        try:
+            if (
+                MANUAL_TASK_ACTIVE.is_set()
+                or _local_lookup_busy_reason(artifacts_dir)
+                or control.pending_command() is not None
+                or windows_user_idle_seconds() < max(30, remote_update_idle_seconds())
+            ):
+                return False
+            return control.apply_lifecycle_if_idle(True)
+        finally:
+            clear_manual_task_lock(artifacts_dir, owner)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"[worker] lifecycle check deferred: {type(exc).__name__}", flush=True)
+        return control.lifecycle_disabled()
+    finally:
+        _TASK_EXECUTION_LOCK.release()
+
+
 def main(*, on_credential_sync_saved: Callable[[], None] | None = None) -> None:
     global _WORKER_CONTROL_CLIENT
     configured_server_url = os.getenv("WORKER_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
@@ -190,6 +232,15 @@ def main(*, on_credential_sync_saved: Callable[[], None] | None = None) -> None:
         control.start()
         while True:
             try:
+                if (
+                    worker_id.strip() == worker_control.LIFECYCLE_TARGET
+                    and _lifecycle_disabled_at_boundary(control, artifacts_dir)
+                ):
+                    runtime_state.set("idle", activity="remote_disabled")
+                    if run_once:
+                        return
+                    time.sleep(poll_seconds)
+                    continue
                 runtime_state.set("idle")
                 flush_status_outbox(server_url)
                 try:
@@ -402,6 +453,7 @@ def build_worker_control_loop(
         execution_mode=current_worker_runtime_kind,
         snapshot=lambda: worker_control_runtime_snapshot(runtime_state, artifacts_dir),
         mailbox_path=worker_health.worker_control_mailbox_path(),
+        lifecycle_dir=artifacts_dir / "worker_lifecycle",
         interval_seconds=worker_control_interval_seconds(),
         process_started_at=worker_process_started_at(),
     )
@@ -412,7 +464,7 @@ def worker_control_runtime_snapshot(
     artifacts_dir: Path,
 ) -> worker_control.RuntimeSnapshot:
     snapshot = runtime_state.snapshot()
-    if snapshot.state in {"busy", "update_handoff", "recovering", "stopping"}:
+    if snapshot.activity == "remote_disabled" or snapshot.state in {"busy", "update_handoff", "recovering", "stopping"}:
         return snapshot
     busy_reason = remote_update_busy_reason(artifacts_dir)
     if not busy_reason:
@@ -428,6 +480,10 @@ def remote_update_busy_reason(artifacts_dir: Path) -> str:
         return "Worker 仍在執行案件查詢或勤務"
     if remote_update_marker_is_healthy():
         return "既有遠端更新程序仍在執行"
+    return _local_lookup_busy_reason(artifacts_dir)
+
+
+def _local_lookup_busy_reason(artifacts_dir: Path) -> str:
     request_path = artifacts_dir / "cases" / "request.json"
     if not request_path.exists():
         return ""
@@ -1642,6 +1698,14 @@ def begin_manual_task_execution(
     if not acquired:
         _TASK_EXECUTION_LOCK.release()
         MANUAL_TASK_ACTIVE.clear()
+        return None
+    # Check only after acquiring both locks. A GUI click might have raced a disable.
+    if worker_lifecycle_disabled(effective_artifacts_dir):
+        try:
+            clear_manual_task_lock(effective_artifacts_dir, owner)
+        finally:
+            _TASK_EXECUTION_LOCK.release()
+            MANUAL_TASK_ACTIVE.clear()
         return None
     event = threading.Event()
     registered = False

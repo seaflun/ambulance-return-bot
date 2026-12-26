@@ -33,6 +33,7 @@ from flask import Flask, abort, g, has_request_context, jsonify, make_response, 
 
 from ambulance_bot.adapters import SITE_DEFINITIONS, SiteAutomationResult
 from ambulance_bot import auto_repair
+from ambulance_bot.worker_control import local_entry_disabled
 from ambulance_bot.browser_case_selection import BrowserCaseSelectionStore
 from ambulance_bot.failure_evidence import collect_task_failure_evidence, store_task_failure_evidence
 from ambulance_bot.worker_http import create_worker_api_opener
@@ -513,7 +514,7 @@ def reject_cross_site_browser_mutations():
         "create_task", "create_disaster_task", "update_task", "confirm_ems_case_closed",
         "delete_task", "run_task", "run_task_site", "select_site_vehicle_candidate",
         "complete_site", "abort_task", "save_disaster_vehicle_option",
-        "delete_disaster_vehicle_option", "request_disaster_vehicle_mileage_query",
+        "delete_disaster_vehicle_option", "request_disaster_vehicle_mileage_query", "admin_public_pc_lifecycle",
         "save_disaster_action_package_options", "admin_public_pc_remote_update",
         "overtime_month", "overtime_access",
         "admin_sinposmart_cancel_unreturned", "admin_sinposmart_remote_update", "admin_sinposmart_notice_credentials",
@@ -523,6 +524,11 @@ def reject_cross_site_browser_mutations():
     }
     if request.method in {"GET", "HEAD", "OPTIONS"} or request.endpoint not in browser_endpoints:
         return None
+    if (request.endpoint in {"query_cases", "import_case", "create_task", "create_disaster_task",
+                             "run_task", "run_task_site", "request_vehicle_mileage_query",
+                             "request_disaster_vehicle_mileage_query", "request_civilpower_roster_query"}
+            and local_entry_disabled(artifacts_dir)):
+        return "這台電腦的救護 Worker 已停用，請使用主力值班台。", 423
     if request.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
         abort(403)
     origin = request.headers.get("Origin")
@@ -1984,6 +1990,7 @@ def render_admin_public_pc(*, locked_service: str = ""):
         auto_repair_enabled=auto_repair.enabled(),
         worker_health=worker_heartbeat_admin_view(reports),
         worker_health_enabled=worker_health_enabled,
+        lifecycle=worker_lifecycle_view() if worker_health_enabled else {},
         remote_update=remote_update_admin_view() if remote_update_enabled else {},
         remote_update_enabled=remote_update_enabled,
         remote_update_csrf_token=csrf_token if remote_update_enabled else "",
@@ -2001,6 +2008,16 @@ def _require_remote_update_admin_auth() -> None:
     supplied_admin_token = str(request.form.get("admin_token") or "").strip()
     if not expected_admin_token or not hmac.compare_digest(supplied_admin_token, expected_admin_token):
         abort(403)
+
+
+@app.post("/admin/public-pc/lifecycle")
+def admin_public_pc_lifecycle():
+    if public_pc_reporting_enabled():
+        abort(404)
+    _require_remote_update_admin_auth()
+    with _public_pc_report_lock:
+        issue_worker_lifecycle_unlocked(request.form)
+    return redirect(url_for("admin_public_pc", _anchor="worker-lifecycle"))
 
 
 @app.post("/admin/public-pc/remote-update")
@@ -2433,6 +2450,7 @@ def worker_control():
             and route["identity_status"] == "verified"
             and route["instance_id"] == server["instance_id"]
         )
+        lifecycle = _worker_lifecycle_delivery_unlocked(heartbeat, server["instance_id"]) if route_is_verified else None
         command, command_delivery = _claim_remote_update_command_unlocked(
             str(payload["worker_id"]),
             str(payload["package_version"]),
@@ -2458,6 +2476,8 @@ def worker_control():
         "command": command,
         "command_delivery": command_delivery,
     }
+    if lifecycle:
+        response["lifecycle"] = lifecycle
     if remote_update_delivery:
         response["remote_update_delivery"] = remote_update_delivery
     return jsonify(response)
@@ -3710,6 +3730,135 @@ def _normalize_worker_control_remote_update(data: object) -> dict[str, object] |
     }
 
 
+LIFECYCLE_TARGET = "public-duty-pc"
+LIFECYCLE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _worker_host_fields(data: Mapping[str, object]) -> dict[str, str]:
+    keys = ("host_id", "host_name", "lifecycle_state", "lifecycle_request_id")
+    if not any(key in data for key in keys):
+        return {}  # Older installations still report health and receive updates.
+    fields = {key: _worker_control_text(data, key, 63) for key in keys}
+    if (not LIFECYCLE_ID.fullmatch(fields["host_id"])
+            or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,63}", fields["host_name"])
+            or fields["lifecycle_state"] not in ("enabled", "disabled")
+            or (fields["lifecycle_request_id"] and not LIFECYCLE_ID.fullmatch(fields["lifecycle_request_id"]))):
+        abort(400)
+    return fields
+
+
+def _lifecycle_path() -> Path:
+    return worker_heartbeat_file().with_name("worker_lifecycle.json")
+
+
+def _read_lifecycle_unlocked() -> dict:
+    try:
+        item = json.loads(_lifecycle_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return {"error": True}
+    if (not isinstance(item, dict) or item.get("worker_id") != LIFECYCLE_TARGET
+            or item.get("action") not in ("disable", "resume")
+            or not LIFECYCLE_ID.fullmatch(str(item.get("request_id", "")))):
+        return {"error": True}
+    return item
+
+
+def _lifecycle_problem(target: dict, primary: dict, server_id: str, item: dict) -> str:
+    if public_pc_reporting_enabled() or nas_task_dispatch_primary_worker() != TASK_ENTRY_DUTY_WORKER_ID:
+        return "未確認主力派工設定"
+    if item.get("error"):
+        return "控制紀錄無法讀取"
+    if target.get("lifecycle_state") == "disabled" and not target.get("lifecycle_request_id"):
+        return "停用記錄異常，需先核對本機狀態"
+    for pulse in (primary, target):
+        route = pulse.get("route") or {}
+        if not pulse.get("host_id") or not pulse.get("host_name"):
+            return "等待兩端回報主機識別"
+        if (not worker_heartbeat_is_fresh(pulse) or pulse.get("state") not in ("idle", "busy")
+                or not isinstance(route, dict) or route.get("identity_status") != "verified"
+                or route.get("instance_id") != server_id):
+            return "等待兩端有效心跳"
+        if worker_heartbeat_is_fresh({"received_at": pulse.get("identity_conflict_at")}):
+            return "同一 Worker 代號有不同主機回報"
+    if (primary.get("lifecycle_state") != "enabled" or primary["host_id"] == target["host_id"]
+            or primary["host_name"].casefold() == target["host_name"].casefold()):
+        return "無法區分主力與目標電腦"
+    if item and (item.get("host_id") != target["host_id"] or item.get("host_name") != target["host_name"]
+                 or item.get("primary_host_id") != primary["host_id"] or item.get("server_id") != server_id):
+        return "主機或伺服器識別已變更，請重新核對"
+    return ""
+
+
+def _lifecycle_acknowledged(target: dict, item: dict) -> bool:
+    expected = "disabled" if item.get("action") == "disable" else "enabled"
+    return bool(item.get("request_id") and target.get("lifecycle_request_id") == item["request_id"]
+                and target.get("lifecycle_state") == expected)
+
+
+def _lifecycle_context_unlocked() -> dict:
+    pulses = _read_worker_heartbeats_unlocked()
+    primary = pulses.get(TASK_ENTRY_DUTY_WORKER_ID, {})
+    target = pulses.get(LIFECYCLE_TARGET, {})
+    item = _read_lifecycle_unlocked()
+    server_id = _worker_server_identity_unlocked()["instance_id"] if target.get("host_id") else ""
+    problem = _lifecycle_problem(target, primary, server_id, item)
+    disabled = target.get("lifecycle_state") == "disabled"
+    waiting = item.get("action") and not _lifecycle_acknowledged(target, item)
+    if waiting:
+        status = "等待閒置並確認停用" if item["action"] == "disable" else "等待恢復確認"
+    else:
+        status = "已停用" if disabled else "已恢復" if item.get("action") else "運作中"
+    return dict(primary=primary, target=target, server_id=server_id, status=status, problem=problem,
+                previous_request_id=item.get("request_id", ""),
+                action="resume" if (disabled or item.get("action") == "disable") else "disable",
+                restoring=bool(waiting and item.get("action") == "resume"))
+
+
+def worker_lifecycle_view() -> dict:
+    with _public_pc_report_lock:
+        return _lifecycle_context_unlocked()
+
+
+def issue_worker_lifecycle_unlocked(fields: Mapping[str, str]) -> None:
+    ctx = _lifecycle_context_unlocked()
+    if ctx["problem"] or ctx["restoring"] or fields.get("worker_id") != LIFECYCLE_TARGET:
+        abort(409)
+    target = ctx["target"]
+    if (fields.get("host_id") != target["host_id"] or fields.get("primary_host_id") != ctx["primary"]["host_id"]
+            or fields.get("confirm_host", "").strip().casefold() != target["host_name"].casefold()
+            or fields.get("action") != ctx["action"]
+            or fields.get("previous_request_id") != ctx["previous_request_id"]):
+        abort(409)
+    update = _read_remote_update_snapshot_unlocked("ambulance_worker")
+    if (update.get("status") in REMOTE_UPDATE_ACTIVE_STATUSES
+            and update.get("worker_id") in ("", None, LIFECYCLE_TARGET)):
+        abort(409)
+    item = dict(worker_id=LIFECYCLE_TARGET, host_id=target["host_id"], host_name=target["host_name"],
+                primary_host_id=ctx["primary"]["host_id"], server_id=ctx["server_id"],
+                request_id=uuid4().hex, action=ctx["action"], requested_at=datetime.now().isoformat(timespec="seconds"))
+    write_json_atomic(_lifecycle_path(), item)
+
+
+def _worker_lifecycle_delivery_unlocked(heartbeat: dict, server_id: str) -> dict | None:
+    if heartbeat["worker_id"] != LIFECYCLE_TARGET or not heartbeat.get("host_id"):
+        return None
+    item = _read_lifecycle_unlocked()
+    if not item or item.get("error") or _lifecycle_acknowledged(heartbeat, item):
+        return None
+    primary = _read_worker_heartbeats_unlocked().get(TASK_ENTRY_DUTY_WORKER_ID, {})
+    if _lifecycle_problem(heartbeat, primary, server_id, item):
+        return None
+    # Never start a new handoff in the middle of existing work. Keep the desired
+    # state after acknowledgment, so a restarted client can reconcile its state.
+    if item["action"] == "disable" and (heartbeat["state"] != "idle" or heartbeat.get("busy_reason")
+                                        or heartbeat.get("request_id")):
+        return None
+    return {key: item[key] for key in ("worker_id", "host_id", "server_id", "request_id", "action")} | {
+        "process_started_at": heartbeat["process_started_at"]}
+
+
 def _normalize_worker_control_payload(data: object) -> dict[str, object]:
     if not isinstance(data, Mapping):
         abort(400)
@@ -3726,6 +3875,7 @@ def _normalize_worker_control_payload(data: object) -> dict[str, object]:
     if identity_status not in WORKER_ROUTE_IDENTITY_STATUSES:
         abort(400)
     return {
+        **_worker_host_fields(data),
         "worker_id": _worker_control_text(data, "worker_id", 128, required=True),
         "package_version": _worker_control_text(data, "package_version", 128, required=True),
         "pid": pid,
@@ -3787,6 +3937,7 @@ def _upsert_worker_heartbeat_unlocked(data: Mapping[str, object], received_at: d
     normalized_route = route if isinstance(route, Mapping) else {}
     worker_id = str(data.get("worker_id") or "").strip()
     heartbeat = {
+        **_worker_host_fields(data),
         "worker_id": worker_id,
         "package_version": str(data.get("package_version") or "").strip(),
         "pid": int(data.get("pid") or 0),
@@ -3805,6 +3956,13 @@ def _upsert_worker_heartbeat_unlocked(data: Mapping[str, object], received_at: d
         "received_at": received_at.isoformat(timespec="seconds"),
     }
     heartbeats = _read_worker_heartbeats_unlocked()
+    previous = heartbeats.get(worker_id, {})
+    if worker_id in (LIFECYCLE_TARGET, TASK_ENTRY_DUTY_WORKER_ID):
+        if (worker_heartbeat_is_fresh(previous) and previous.get("host_id")
+                and previous["host_id"] != heartbeat.get("host_id")):
+            heartbeat["identity_conflict_at"] = heartbeat["received_at"]
+        elif previous.get("identity_conflict_at"):
+            heartbeat["identity_conflict_at"] = previous["identity_conflict_at"]
     heartbeats[worker_id] = heartbeat
     write_json_atomic(worker_heartbeat_file(), {"workers": heartbeats})
     return heartbeat
@@ -4007,6 +4165,10 @@ def _claim_remote_update_command_unlocked(
         return None, "no_active_command"
     if not allow_claim:
         return None, "unverified_route"
+    if normalized_target == "ambulance_worker" and worker_id == LIFECYCLE_TARGET:
+        current = _read_worker_heartbeats_unlocked().get(worker_id, {})
+        if current.get("lifecycle_state") == "disabled" or _read_lifecycle_unlocked().get("action") == "disable":
+            return None, "worker_disabled"
     owner = str(command.get("worker_id") or "").strip()
     if owner and owner != worker_id:
         return None, "owned_by_other_worker"
@@ -4247,7 +4409,8 @@ def worker_heartbeat_admin_view(
 ) -> dict[str, object]:
     now_value = now or datetime.now()
     with _public_pc_report_lock:
-        heartbeats = _read_worker_heartbeats_unlocked()
+        heartbeats = {key: value for key, value in _read_worker_heartbeats_unlocked().items()
+                      if value.get("lifecycle_state") != "disabled"}
         if with_receipt:
             command = _read_remote_update_snapshot_unlocked("ambulance_worker")
     latest_heartbeat = max(
@@ -4255,6 +4418,8 @@ def worker_heartbeat_admin_view(
         key=lambda item: str(item.get("received_at") or ""),
         default={},
     )
+    if with_receipt and command.get("worker_id") in heartbeats:
+        latest_heartbeat = heartbeats[command["worker_id"]]
     received_at = str(latest_heartbeat.get("received_at") or "").strip()
     received_datetime: datetime | None = None
     if received_at:
@@ -6701,6 +6866,13 @@ def cleanup_case_lookup_timeout_residue() -> int:
 
 
 def run_local_case_lookup(lookup_range: str, request_id: str = "") -> None:
+    if local_entry_disabled(artifacts_dir):
+        return
+    if public_pc_reporting_enabled() and os.getenv("WORKER_ID", "").strip() == LIFECYCLE_TARGET:
+        # A disable in progress holds the same lease until its durable marker is visible.
+        owner = str(manual_task_lock_snapshot(artifacts_dir).get("owner", ""))
+        if owner.startswith("worker-lifecycle:") or local_entry_disabled(artifacts_dir):
+            return
     request_id = str(request_id or read_case_lookup_request().get("request_id") or "").strip()
     try:
         result = run_case_lookup_query(lookup_range)
@@ -8040,6 +8212,8 @@ def created_task_auto_start_mode() -> str:
 
 
 def run_due_task_auto_starts() -> None:
+    if local_entry_disabled(artifacts_dir):
+        return
     for payload in store.list_due_auto_starts():
         task_id = str(dict(payload.get("task") or {}).get("task_id") or "")
         try:

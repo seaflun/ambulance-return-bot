@@ -133,6 +133,9 @@ class WorkerTests(unittest.TestCase):
         login.assert_not_called()
 
     def setUp(self):
+        host = mock.patch.object(worker_module.worker_control, "_host_identity", return_value=("b" * 32, "test-pc"), create=True)
+        host.start()
+        self.addCleanup(host.stop)
         status_artifacts = tempfile.TemporaryDirectory()
         self.addCleanup(status_artifacts.cleanup)
         status_env = mock.patch.dict(os.environ, {"ARTIFACTS_DIR": status_artifacts.name})
@@ -2244,6 +2247,126 @@ class WorkerTests(unittest.TestCase):
         choice = start.call_args.args[0]._client.choice
         self.assertEqual((choice.primary_url, choice.route_name, choice.identity_status, choice.instance_id),
                          (tailnet_url, "tailscale", "verified", instance_id))
+
+    def test_disabled_worker_keeps_heartbeat_until_resume_before_any_work(self):
+        calls = []
+        control = self._control_stub(calls=calls)
+        control.lifecycle_disabled = mock.Mock(return_value=True)
+        control.lifecycle_pending = mock.Mock(side_effect=[False, True])
+        control.apply_lifecycle_if_idle = mock.Mock(side_effect=lambda idle: calls.append("resumed") or False)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {
+                "WORKER_ID": "public-duty-pc", "WORKER_RUN_ONCE": "false", "WORKER_AUTO_CLAIM_TASKS": "true",
+            }))
+            for name in ("wait_for_update_probe_gate", "maybe_recover_interrupted_update"):
+                stack.enter_context(mock.patch.object(worker_module, name, return_value=False))
+            stack.enter_context(mock.patch.object(worker_module, "build_worker_control_loop", return_value=control))
+            actions = [
+                "report_remote_update_result", "maybe_run_credential_sync", "maybe_run_case_lookup",
+                "maybe_run_manual_refresh_command", "maybe_run_civilpower_roster_refresh", "fetch_next_task",
+                "maybe_run_daily_vehicle_mileage_sync", "maybe_start_remote_update",
+            ]
+            skipped = [stack.enter_context(mock.patch.object(worker_module, name)) for name in actions]
+            stack.enter_context(mock.patch.object(worker_module.time, "sleep", side_effect=lambda _: calls.append("sleep")))
+            stack.enter_context(mock.patch.object(worker_module, "flush_status_outbox", side_effect=KeyboardInterrupt))
+            with self.assertRaises(KeyboardInterrupt):
+                worker_module.main()
+        self.assertEqual(calls, ["control_start", "sleep", "resumed", "control_stop"])
+        for action in skipped:
+            action.assert_not_called()
+
+    def test_disable_waits_for_safe_boundary_and_holds_both_execution_locks(self):
+        directory = Path(os.environ["ARTIFACTS_DIR"])
+        control = self._control_stub()
+        control.lifecycle_disabled = lambda: False
+        control.lifecycle_pending = lambda: True
+        applied = []
+
+        def apply(idle):
+            if idle:
+                self.assertTrue(worker_module._TASK_EXECUTION_LOCK.locked())
+                self.assertTrue(manual_task_lock_active(directory))
+                self.assertIsNone(worker_module.begin_manual_task_execution("competing-gui", directory))
+                applied.append(True)
+            return idle
+
+        control.apply_lifecycle_if_idle = apply
+        with (
+            mock.patch.object(worker_module, "windows_user_idle_seconds", return_value=600) as idle,
+            mock.patch.object(worker_module, "remote_update_idle_seconds", return_value=120),
+            mock.patch.object(worker_module, "find_pending_update_transaction", return_value=None) as handoff,
+            mock.patch.object(worker_module, "remote_update_marker_is_healthy", return_value=False) as update,
+            mock.patch.object(worker_health, "activity_is_fresh", return_value=False) as activity,
+        ):
+            check = lambda: worker_module._lifecycle_disabled_at_boundary(control, directory)
+            idle.return_value = 119
+            self.assertFalse(check())
+            idle.return_value = 120
+            for guard in (activity, update, handoff):
+                guard.return_value = True
+                self.assertFalse(check())
+                guard.return_value = None
+            with mock.patch.object(control, "pending_command", return_value={"request_id": "pending"}):
+                self.assertFalse(check())
+            with worker_module._TASK_EXECUTION_LOCK:
+                self.assertFalse(check())
+            self.assertTrue(acquire_manual_task_lock(directory, "different-process"))
+            try:
+                self.assertFalse(check())
+                self.assertEqual(manual_task_lock_owner(directory), "different-process")
+            finally:
+                clear_manual_task_lock(directory, "different-process")
+            self.assertFalse(applied)
+            self.assertTrue(check())
+        self.assertEqual(applied, [True])
+        self.assertFalse(worker_module._TASK_EXECUTION_LOCK.locked())
+        self.assertFalse(manual_task_lock_active(directory))
+
+    def test_gui_lease_rechecks_persistent_stop_under_lock_after_restart(self):
+        directory = Path(os.environ["ARTIFACTS_DIR"])
+        with (
+            mock.patch.dict(os.environ, {"WORKER_ID": "public-duty-pc"}),
+            mock.patch.object(worker_module.worker_control, "lifecycle_disabled_on_startup", return_value=True) as stopped,
+        ):
+            event = worker_module.begin_manual_task_execution("denied", directory)
+            if event:
+                worker_module.end_manual_task_execution("denied", event, directory)
+            self.assertIsNone(event)
+            stopped.assert_called_with("public-duty-pc", directory / "worker_lifecycle")
+        self.assertFalse(worker_module._TASK_EXECUTION_LOCK.locked())
+        self.assertFalse(worker_module.MANUAL_TASK_ACTIVE.is_set())
+        self.assertFalse(manual_task_lock_active(directory))
+
+    def test_shared_stop_survives_restart_under_new_user_but_never_blocks_primary(self):
+        directory = Path(os.environ["ARTIFACTS_DIR"])
+        marker = directory / "worker_lifecycle" / ("lifecycle-public-duty-pc-" + "b" * 32 + ".json")
+        marker.parent.mkdir()
+        marker.write_text(json.dumps({
+            "worker_id": "public-duty-pc", "host_id": "b" * 32, "server_id": "fixture-nas",
+            "request_id": "a" * 32, "disabled": True,
+        }), encoding="utf-8")
+        for profile, worker_id, disabled in (
+            ("first", "public-duty-pc", True), ("second", "public-duty-pc", True),
+            ("second", "sinposmart-duty-desk", False),
+        ):
+            with (
+                self.subTest(profile=profile, worker_id=worker_id),
+                mock.patch.dict(os.environ, {
+                    "LOCALAPPDATA": str(directory / profile), "WORKER_ID": worker_id, "WORKER_RUN_ONCE": "true",
+                }),
+                mock.patch.object(worker_module, "wait_for_update_probe_gate", return_value="none"),
+                mock.patch.object(worker_module, "maybe_recover_interrupted_update", return_value=False),
+                mock.patch.object(worker_module.worker_control.WorkerControlLoop, "start") as start,
+                mock.patch.object(worker_module.worker_control.WorkerControlLoop, "stop"),
+                mock.patch.object(worker_module, "flush_status_outbox", side_effect=KeyboardInterrupt),
+            ):
+                self.assertEqual(worker_module.worker_lifecycle_disabled(), disabled)
+                if disabled:
+                    worker_module.main()
+                else:
+                    with self.assertRaises(KeyboardInterrupt):
+                        worker_module.main()
+                start.assert_called_once()
 
     def test_main_starts_control_before_case_lookup_and_uses_mailbox_after_work_is_safe(self):
         calls: list[str] = []
