@@ -91,7 +91,7 @@ from .overtime_rules import (
     valid_result,
 )
 from .overtime_worker_dispatch import record_worker_state, claim_worker_job
-from .overtime_worker_results import record_team_result, record_month_progress, finish_month_job
+from .overtime_worker_results import saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
 
 
 BOOK_ROOT = Path("/data/duty-books")
@@ -292,6 +292,40 @@ def book_roster(raw, month, *, with_hours=False, only_day=None):
         return sorted(members)
     finally:
         book.close()
+
+
+def preview_rotation(raw,month):
+    import openpyxl
+    year,num = map(int,month.split("-"))
+    days = calendar.monthrange(year+1911,num)[1]
+    roster = {(no,name) for no,name,_ in book_roster(raw,month)}
+    def read(cached):
+        book = openpyxl.load_workbook(io.BytesIO(raw),read_only=True,data_only=cached,keep_links=False)
+        try:
+            sheet, = [s for s in book if "輪休" in s.title]
+            return list(sheet.iter_rows(max_row=5+days,values_only=True))
+        finally:
+            book.close()
+    headers,rows = read(True),read(False)
+    title = re.search(r"(\d{2,3})年\s*(\d{1,2})月份",str(headers[2][2]))
+    if (not title or tuple(map(int,title.groups()))!=(year,num) or len(headers)!=5+days
+            or any(str(row[2]).strip()!=str(i) for i,row in enumerate(headers[5:],1))):
+        raise ValueError
+    symbols = {"":"","休":"○","月":"⊙","請":"△","補":"補","超":"補","公":"公","消":"消","喪":"喪","心":"❤"}
+    reference = []
+    for col,name in enumerate(headers[4][4:],4):
+        if name=="番號":
+            break
+        no = headers[3][col]
+        if not name and not no:
+            continue
+        name = "".join(str(name).split())
+        if not str(no).isdigit() or (int(no),name) not in roster:
+            raise ValueError
+        reference.append([int(no),name,[symbols[str(r[col]).strip() if r[col] is not None else ""] for r in rows[5:]]])
+    if not valid_rows(reference,month,reference=True):
+        raise ValueError
+    return reference
 
 
 def make_plan_reader():
@@ -495,7 +529,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review','training_periods','unit_months','ot_users','ot_sessions','monthly_annotations'
+        'travel_review','training_periods','unit_months','ot_users','ot_sessions','monthly_annotations','duty_preview'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -503,9 +537,10 @@ _SCHEMA_CHECK = """
 
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
-    # 29 tables and two small indexes containing only queued / unsaved screenshots.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 31:
+    # 30 tables and two small indexes containing only queued / unsaved screenshots.
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 32:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS duty_preview (month TEXT PRIMARY KEY,payload TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ot_users (username TEXT PRIMARY KEY,role TEXT NOT NULL,digest TEXT,"
                "enabled INTEGER NOT NULL,temporary INTEGER NOT NULL,failures INTEGER NOT NULL,retry INTEGER NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS ot_sessions (id TEXT PRIMARY KEY,username TEXT NOT NULL,expires INTEGER NOT NULL)")
@@ -580,8 +615,21 @@ def _make_month_reader(storage, logger, response):
 
     def read_month(db, month, row, now, *, known=None):
         nonlocal previous_report
+        def first_row():
+            saved = saved_preview(db,month)
+            if not saved or (row and row["result"] and saved["updated"]<=row["updated"]):
+                return None
+            try:
+                red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[month]
+                if not isinstance(red,list) or not red or not all(type(i)==int and 1<=i<=31 for i in red):
+                    red = None
+            except (OSError,ValueError,KeyError,TypeError):
+                red = None
+            return preview_report(month,saved,red,hour_limits(db,month))
+
         if not row:
-            return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month))
+            return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month),
+                            dutyPreview=first_row())
         timing = db.execute("SELECT elapsed FROM timing WHERE month=?", (month,)).fetchone()
         seconds = timing[0] if timing else None
         limits, annual = hour_limits(db, month), annual_rule(db, month)
@@ -612,6 +660,10 @@ def _make_month_reader(storage, logger, response):
                       limits=limits, annual=annual, result=result,
                       canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
                       publicReasons=public_reasons, restReasons=day_reasons(db, month, result))
+        if not result or row["state"]=="done":
+            preview = first_row()
+            if preview:
+                values["dutyPreview"] = preview
         payload = _poll_payload(month, known, values, progress)
         if snapshot is not None and result:
             previous_report = (snapshot, payload["reportTag"])
@@ -1156,6 +1208,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     abort(409)
                 if mode not in ("sheetInitial","sheet","dutyView","rest","rotation","schedule"):
                     check_selected_book(db,month)
+                if action=="preview" and row and row["mode"]=="dutyView" and row["state"]=="done":
+                    saved = saved_preview(db,row["month"])
+                    if saved:
+                        save_preview(db,row["month"],saved)
                 job = secrets.token_hex(16)
                 if mode in ("rest","rotation","schedule"):
                     prior = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
@@ -1268,6 +1324,35 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 title = month+(" 年度累計" if annual else " 全隊")
                 return response(workbook=base64.b64encode(stop_workbook(report,title)).decode("ascii"))
             return response(report=report)
+        if data.get("action")=="previewExcel":
+            def checked(db):
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"previewExcel")
+                selected,files,folder = book_list(db,month)
+                saved = saved_preview(db,month)
+                if not saved or selected!=data.get("book") or selected not in files:
+                    abort(409)
+                return saved,folder,selected
+            with transaction(read_at=int(time.time()),snapshot_only=True) as db:
+                saved,folder,selected = checked(db)
+            path = folder/selected
+            try:
+                stamp = path.stat()
+                raw = book_bytes(folder,selected)
+                reference = preview_rotation(raw,month)
+            except Exception:
+                abort(422)
+            with transaction() as db:
+                if checked(db)!=(saved,folder,selected) or saved["updated"]!=data.get("updated"):
+                    abort(409)
+                try:
+                    current = path.stat()
+                except OSError:
+                    abort(409)
+                if (current.st_mtime_ns,current.st_size,current.st_ino)!=(stamp.st_mtime_ns,stamp.st_size,stamp.st_ino):
+                    abort(409)
+                saved.update(reference=reference,source="Excel")
+                save_preview(db,month,saved)
+            return response()
         if data.get("action") == "restPlan":
             with transaction() as db:
                 require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"restPlan")

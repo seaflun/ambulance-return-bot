@@ -10,6 +10,25 @@ from unittest import mock
 
 
 class OvertimeConcurrencyTests(unittest.TestCase):
+    def test_first_row_office_check(self):
+        from ambulance_bot.overtime_worker_results import legacy_rows, preview_report
+        text = ("116-01 勤務基準表第一列（唯讀）｜1 人，1 人有內容，0 人全月空白。尚未比對 Excel。\n"
+                "23 番 測試甲｜○ 16、17、23、24　△ 15、18、19、20、21、22、25")
+        rows = legacy_rows("116-01",text)
+        self.assertFalse(legacy_rows("116-02",text))
+        self.assertFalse(legacy_rows("116-01",text+"、15"))
+        saved = dict(updated=123,firstRows=rows,reference=[[24,"測試甲",rows[0][2]]],source="GSheet")
+        p = preview_report("116-01",saved,[16,17,23,24],{})["people"][0]
+        self.assertEqual(p["number"],24)
+        self.assertEqual(p["warnings"][15],"內勤應登連△")
+        self.assertEqual(p["warnings"][16],"內勤應登連○")
+        self.assertEqual(len(p["warnings"]),11)
+        saved["reference"]=[[23,"測試乙",rows[0][2]]]
+        unmatched=preview_report("116-01",saved,None,{})
+        self.assertEqual(unmatched["missing"],["測試乙"])
+        self.assertFalse(unmatched["people"][0]["matched"])
+        self.assertFalse(unmatched["people"][0]["warnings"])
+
     def test_books_does_not_lock_out_leaders_during_excel_validation(self):
         import sqlite3
         from flask import Flask
@@ -556,7 +575,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 31)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 32)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 

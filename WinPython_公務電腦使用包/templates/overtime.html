@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-notes-1225b') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='first-row-1226') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-notes-1225b') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='gs-plan-1226') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='first-row-1226') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -147,6 +147,7 @@
       <ol id="liveSteps"></ol>
       <p id="liveWarning" role="status" hidden></p>
     </section>
+    <section id="dutySummary" class="panel" hidden aria-label="勤務第一列預覽"></section>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
       <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休。不自動登入本人差勤，必要時可補查或手動設定請假時段。</p></section>
     <div id="results" hidden>

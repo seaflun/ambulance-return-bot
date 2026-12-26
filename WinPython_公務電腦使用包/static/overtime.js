@@ -70,10 +70,21 @@ async function books(action="books"){
   }
 }
 $("bookRefresh").onclick=()=>books();
-$("excelOnly").onclick=()=>{
+$("excelOnly").onclick=async()=>{
   if($("excelOnly").disabled)return;
   $("bookMenu").open=false;
   $("bookState").textContent="";
+  if(current.dutyPreview&&!data()){
+    const period=month();
+    $("excelOnly").disabled=true;
+    try{
+      await api("month",{month:period,action:"previewExcel",book:$("bookPick").value,updated:current.dutyPreview.updated});
+      if(period===month())await reload();
+    }catch{
+      if(period===month())error("未能核對勤務表月份、姓名或假別，保留原預覽。請重新整理後再試。");
+    }finally{queryState();}
+    return;
+  }
   submit("excelOnly",{book:$("bookPick").value,stamp:current.stamp});
 };
 $("bookPick").onchange=()=>books($("bookPick").value?"selectBook":"books");
@@ -130,8 +141,8 @@ function queryState(){
   $("leader").disabled=busy||working||!$("leader").options.length;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
-  $("excelOnly").disabled=workerPaused||busy||working||bookBusy||!bookReady||!data()||
-    !$("bookPick").value||!["done","failed","cancelled"].includes(current.state);
+  $("excelOnly").disabled=busy||working||bookBusy||!bookReady||!$("bookPick").value||
+    (data()?workerPaused||!["done","failed","cancelled"].includes(current.state):!current.dutyPreview);
   $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
   $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||(!bookReady&&!sheetOnly);
@@ -465,7 +476,15 @@ function teamLabel(r){
   const time=r.updated?new Date(r.updated*1000).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"";
   return [r.month,mode,r.count?r.count+" 筆":"",state,time].filter(Boolean).join(" · ");
 }
+let pendingFirstRow="";
 function showTeamLive(r){
+  if(r&&r.month===month()&&["initial","sheetInitial","sheet","dutyView"].includes(r.mode)){
+    if(["queued","previewing","confirmed","writing"].includes(r.state))pendingFirstRow=r.ref;
+    if(r.state==="done"&&pendingFirstRow&&pendingFirstRow===r.ref){
+      pendingFirstRow="";
+      if(!$("teamDialog").open)reload();
+    }
+  }
   const box=$("teamLive");
   box.hidden=!r||r.month!==month()||["empty","ready"].includes(r.state);
   box.textContent="";
@@ -614,7 +633,7 @@ async function teamRequest(action){
     }
     $("teamPreview").disabled=busy||!target.leader;
     $("teamMode").disabled=busy;
-    if(!busy&&r.state==="done"&&same&&selectable)reload();
+    if(!busy&&r.state==="done"&&same&&(selectable||["initial","sheetInitial","sheet","dutyView"].includes(r.mode)))reload();
     if(busy)teamTimer=setTimeout(()=>teamRequest("read"),3000);
   }catch(e){
     if(seq===teamSeq){
@@ -690,6 +709,7 @@ function gate(initial) {
   clearStopReport();
   $("preview").replaceChildren();$("destination").textContent="";
   clearLive();
+  renderDutySummary(null);
   current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;$("workerBadge").hidden=true;$("bookMenu").open=$("schedule").open=false;
   for(const id of ["list","days","warnings","progressCount","percent","cutoff","name","role","summary","status","pairs","candidates","metrics","resultCount","reportTitle","time","editTitle"]) $(id).replaceChildren();
   audits=[];$("business").replaceChildren();$("progressBar").value=0;
@@ -950,10 +970,60 @@ function openMonth(){
   $("business").value="all";audits=[];exportText="";
   clearStopReport();
   current={};selected=0;filter="all";tab=lastReport="1";$("search").value="";$("editor").close();error();
+  renderDutySummary(null);
   $("results").hidden=$("empty").hidden=true;placeTools();$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
   clearBooks();books();reload();
 }
+function renderDutySummary(report){
+  const box=$("dutySummary");
+  box.replaceChildren();
+  box.hidden=!report;
+  if(!report)return;
+  function add(parent,tag,text,style=""){
+    const el=document.createElement(tag);
+    el.textContent=text;
+    el.className=style;
+    parent.append(el);
+    return el;
+  }
+  const {people,source,red,missing}=report;
+  const count=people.filter(p=>Object.keys(p.warnings).length).length;
+  const stamp=new Date(report.updated*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false});
+  add(box,"h2",month()+" 勤務第一列 · "+people.length+" 人");
+  add(box,"p","唯讀回查 "+stamp+" · "+(source==="Excel"?"依 Excel 輪休基準表比對":
+    "待勤務表建立 · "+(source?"暫依 GSheet 比對":"可從預排與校正讀取 GSheet 比對"))+" · 尚未查核實際差勤與工時");
+  add(box,"p",red?"本月內勤請法提醒 "+count+" 人 · 橘色為應調整或來源不同的日期，未自動修改":"缺少辦公日曆，內勤請法待核");
+  if(missing.length)add(box,"p",source+" 有名冊但未取得勤務第一列 · "+missing.join("、"));
+  const table=add(add(box,"div","","dutyScroll"),"table","");
+  const head=add(add(table,"thead",""),"tr","");
+  add(head,"th","番號／姓名");
+  add(head,"th","查核提醒");
+  people[0].top.forEach((_,i)=>add(head,"th",i+1,red?.includes(i+1)?"holiday":""));
+  const body=add(table,"tbody","");
+  for(const p of people){
+    const row=add(body,"tr","");
+    add(row,"th",(p.number??"待核")+" "+p.name);
+    const notes=new Map();
+    function note(label,day){
+      if(!notes.has(label))notes.set(label,[]);
+      notes.get(label).push(day);
+    }
+    if(source&&!p.matched)note("姓名待核","");
+    if(!p.top.some(Boolean))note("全月空白","");
+    const detail=add(row,"td","","dutyNotes");
+    p.top.forEach((v,i)=>{
+      const day=i+1,w=p.warnings[day],diff=p.differences[day];
+      if(w)note(w,day);
+      if(diff)note(source+" 排 "+diff,day);
+      const cell=add(row,"td",v||"—",w||diff?"attention":"");
+      cell.title=day+" 日 · "+(v||"空白")+(w?" · "+w:"")+(diff?" · "+source+" 排 "+diff:"");
+    });
+    if(!notes.size)detail.textContent="—";
+    for(const [label,days] of notes)add(detail,"div",label+" "+days.join("、"));
+  }
+}
+
 async function reload(poll=false){
   const seq=++version;
   clearTimeout(timer);
@@ -988,7 +1058,8 @@ async function reload(poll=false){
     $("cancel").hidden=!busy;
     queryState();
     $("transfer").disabled=busy||!data();
-    $("empty").hidden=!!data()||busy;
+    renderDutySummary(current.dutyPreview);
+    $("empty").hidden=!!data()||busy||!!current.dutyPreview;
     $("results").hidden=!data();placeTools();
     if(data()){
       $("time").textContent="勤務資料查詢於 "+data().queried.replace("T"," ")+

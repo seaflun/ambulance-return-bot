@@ -1,5 +1,6 @@
 """Validate Worker progress and results before updating the current lease or team record."""
 
+import calendar
 import json
 import re
 import secrets
@@ -14,7 +15,7 @@ from .overtime_queue import (
     attachment_target,
     team_status,
 )
-from .overtime_attendance import keep_public_notice
+from .overtime_attendance import keep_public_notice, office_leave
 from .overtime_corrections import log_corrections, compare_corrections, correction_source
 from .overtime_rules import staff_key, safe_result, valid_result
 
@@ -33,6 +34,8 @@ def record_team_result(db, team, data, now, job, lease, *, response):
         if text!="公務機核對中，請稍候":
             db.execute("UPDATE team SET updated=?,info=?", (now,text))
     elif data["action"] == "team_result":
+        if capture_preview(db,team,data,now) is False:
+            text += "\n第一列資料未能唯一核對，未更新預覽，請唯讀查詢，勿重送。"
         ready = team["mode"] not in ("sheet","dutyView") and team["state"] == "previewing" and data.get("ready") is True
         if ready and team["mode"] in ("cleanup","manual"):
             choices = data.get("choices")
@@ -317,3 +320,111 @@ def finish_month_job(db, row, data, now, job, *, response):
     db.execute("UPDATE months SET result=?,stamp=?,updated=?,state='done',lease='',info=? WHERE job=?",
                (json.dumps(result,ensure_ascii=False),now,now,info,job))
     return response()
+
+
+def month_length(month):
+    y,m = map(int,month.split("-"))
+    return calendar.monthrange(y+1911,m)[1]
+
+
+def valid_rows(rows,month,*,reference=False):
+    if not isinstance(rows,list) or not 1<=len(rows)<=100:
+        return False
+    names, numbers = set(),set()
+    for row in rows:
+        if not isinstance(row,list) or len(row)!=3:
+            return False
+        no,name,cells = row
+        if no is not None or reference:
+            if type(no)!=int or not 1<=no<=999 or no in numbers:
+                return False
+            numbers.add(no)
+        if (not isinstance(name,str) or not re.fullmatch(r"[\w·・]{1,24}",name)
+                or name in names or not isinstance(cells,list) or len(cells)!=month_length(month)
+                or any(not isinstance(v,str) or len(v)>32 for v in cells)
+                or re.search(r"[a-z][1289]\d{8}|tyfd\d+",name+" "+" ".join(cells),re.I)):
+            return False
+        names.add(name)
+    return True
+
+
+def legacy_rows(month,text):
+    lines = text.splitlines()
+    header = re.match(re.escape(month)+r" 勤務基準表第一列（唯讀）｜(\d+) 人，",lines[0] if lines else "")
+    if not header or int(header[1])!=len(lines)-1:
+        return []
+    rows = []
+    for line in lines[1:]:
+        match = re.fullmatch(r"(?:(\d{1,3}) 番|番號待核) (\S+?)｜(.+)",line)
+        if not match:
+            return []
+        cells = [""]*month_length(month)
+        if match[3]!="全月空白":
+            for group in match[3].split("　"):
+                code,_,days = group.rpartition(" ")
+                if not code or not re.fullmatch(r"\d{1,2}(、\d{1,2})*",days):
+                    return []
+                for day in map(int,days.split("、")):
+                    if not 1<=day<=len(cells) or cells[day-1]:
+                        return []
+                    cells[day-1] = code
+        rows.append([int(match[1]) if match[1] else None,match[2],cells])
+    return rows if valid_rows(rows,month) else []
+
+
+def saved_preview(db,month):
+    record = db.execute("SELECT payload FROM duty_preview WHERE month=?",(month,)).fetchone()
+    if record:
+        return json.loads(record[0])
+    old = db.execute("SELECT updated,info FROM team WHERE month=? AND mode='dutyView' AND state='done'",(month,)).fetchone()
+    if old:
+        first = legacy_rows(month,old[1])
+        if first:
+            return dict(firstRows=first,updated=old[0])
+
+
+def save_preview(db,month,payload):
+    db.execute("INSERT OR REPLACE INTO duty_preview VALUES(?,?)",(month,json.dumps(payload,ensure_ascii=False)))
+
+
+def capture_preview(db,team,data,now):
+    mode,month = team["mode"],team["month"]
+    if mode=="sheet":
+        saved = saved_preview(db,month)
+        if not saved or saved.get("source")=="Excel":
+            return
+    elif mode=="dutyView" or (mode in ("initial","sheetInitial") and team["state"]=="writing"):
+        first = data.get("firstRows") or legacy_rows(month,data["text"])
+        if not valid_rows(first,month):
+            return False if data.get("firstRows") else None
+        saved = dict(firstRows=first,updated=now)
+        previous = saved_preview(db,month)
+        if previous and previous.get("source")=="Excel" and mode!="initial":
+            saved.update(source="Excel",reference=previous["reference"])
+    else:
+        return
+    ref = data.get("reference")
+    if saved.get("source")!="Excel" and valid_rows(ref,month,reference=True):
+        saved.update(reference=ref,source="Excel" if mode=="initial" else "GSheet")
+    save_preview(db,month,saved)
+
+
+def preview_report(month,saved,red,limits):
+    lookup = {name:(no,plan) for no,name,plan in saved.get("reference",[])}
+    people = []
+    for number,name,top in saved["firstRows"]:
+        no,plan = lookup.pop(name,(number,None))
+        warnings = {}
+        if red is not None:
+            info = office_leave(dict(top=top,lower=[""]*len(top),details={}),month,set(red),None,None,
+                                limits.get("leaveDays",7),limits.get("publicMin",8))
+            warnings = info.get("errors",{})
+        differences = {}
+        for i,expected in enumerate(plan or [],1):
+            actual = top[i-1].strip()
+            if expected!=actual and not (not expected and re.fullmatch(r"休\d+",actual)):
+                differences[i] = expected or "未排假"
+        people.append(dict(number=no,name=name,top=top,warnings=warnings,differences=differences,
+                           matched=plan is not None))
+    return dict(people=sorted(people,key=lambda p:p["number"] or 1000),red=red,updated=saved["updated"],
+                source=saved.get("source",""),missing=list(lookup))

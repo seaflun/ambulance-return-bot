@@ -164,7 +164,7 @@ test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>
   const ctx={sameBusyReport,version:0,timer:null,current:{},selected:0,restCache:null,
     api:read,month:()=>"115-12",data:()=>ctx.current.result,
     $:()=>({classList:{toggle(){}},querySelector:()=>({})}),placeTools(){},queryState(){},
-    overview(){draws++;},liveProgress(){ticks++;},error(message){errors.push(message);},
+    renderDutySummary(report){assert.equal(report,undefined);},overview(){draws++;},liveProgress(){ticks++;},error(message){errors.push(message);},
     setTimeout(fn,ms){const task={fn,ms};pending.add(task);return task;},
     clearTimeout(task){pending.delete(task);}};
   require("node:vm").runInNewContext(reloadSource,ctx);

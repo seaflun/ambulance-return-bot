@@ -467,3 +467,17 @@ dialog::backdrop{background:#030914aa}
 .stopBox details button{display:block;white-space:normal;overflow-wrap:anywhere;text-align:left}
 #stopReport .stopRank strong{display:grid;place-items:center;background:var(--tint);border-radius:50%;aspect-ratio:1}
 #stopReport .stopRank small{grid-column:2/-1}
+
+#dutySummary { min-width:0; max-width:100%; padding:18px; }
+#dutySummary h2 { font-size:1.15rem; margin:0; }
+#dutySummary p { margin:6px 0; line-height:1.5; }
+.dutyScroll { overflow:auto; max-height:68vh; margin-top:14px; }
+#dutySummary table { width:max-content; min-width:100%; border-collapse:separate; border-spacing:0; }
+#dutySummary :is(td,th) { padding:8px 6px; text-align:center; min-width:42px; white-space:nowrap; position:static; }
+#dutySummary th { color:#e5f7ff; background:#17293b; }
+#dutySummary thead th { position:sticky; top:0; z-index:2; }
+#dutySummary tr th:first-child { position:sticky; left:0; z-index:1; text-align:left; }
+#dutySummary thead tr th:first-child { z-index:3; }
+#dutySummary .dutyNotes { text-align:left; width:230px; white-space:normal; line-height:1.5; }
+#dutySummary .holiday { color:#ffbaba; }
+#dutySummary .attention { background:#613919; color:#ffe2ae; font-weight:700; }

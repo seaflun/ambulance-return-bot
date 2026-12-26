@@ -4534,6 +4534,47 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(initial("confirm",job=task["job"]).status_code,200)
         confirmed=agent(**caps,sheetInitial=True).json["task"]
         self.assertEqual((confirmed["action"],confirmed["mode"]),("confirm","sheetInitial"))
+        def preview_month(action="read",**kw):
+            return self.client.post("/admin/overtime/month",headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,month="116-01",**kw))
+        first = [[23,"甲",["○"]+["休2"]*30]]
+        self.assertEqual(agent("team_result",job=confirmed["job"],lease=confirmed["lease"],ready=False,
+                               firstRows=first,reference=first,text="回查完成").status_code,200)
+        report = preview_month().json["dutyPreview"]
+        self.assertEqual(report["source"],"GSheet")
+        self.assertEqual(report["people"][0]["top"][0],"○")
+        self.assertFalse(report["people"][0]["differences"])
+        self.assertNotIn("result",preview_month().json)
+        self.assertEqual(preview_month("previewExcel",book="missing",updated=report["updated"]).status_code,409)
+        self.assertEqual(report,preview_month().json["dutyPreview"])
+        import openpyxl
+        from tempfile import TemporaryDirectory
+        from ambulance_bot import overtime_web as web_module
+        with TemporaryDirectory() as folder, patch.object(web_module,"BOOK_ROOT",Path(folder)):
+            path=Path(folder)/"116"/"1月"/"新坡勤務表116年1月.xlsm"
+            path.parent.mkdir(parents=True)
+            book=openpyxl.Workbook()
+            first=book.active
+            first["D2"],first["E2"],first["G2"]=116,1,31
+            sheet=book.create_sheet("輪休基準表")
+            sheet["C3"],sheet["E4"],sheet["E5"]="116年1月份",24,"甲"
+            sheet["F5"],sheet["G5"],sheet["H5"]="番號","姓名","班表欄位"
+            sheet["F6"],sheet["G6"],sheet["H6"]=24,"甲","隊員"
+            for day in range(1,32):
+                sheet.cell(5+day,3,day)
+            def reread():
+                book.save(path)
+                return preview_month("previewExcel",book=path.name,updated=report["updated"])
+            sheet["E6"]="=1"
+            self.assertEqual(reread().status_code,422)
+            self.assertEqual(preview_month().json["dutyPreview"],report)
+            sheet["E6"]="請"
+            self.assertEqual(reread().status_code,200)
+            switched=preview_month().json["dutyPreview"]
+            self.assertEqual(switched["source"],"Excel")
+            self.assertEqual(switched["people"][0]["number"],24)
+            self.assertEqual(switched["people"][0]["differences"],{"1":"△"})
+            self.assertEqual(switched["people"][0]["top"][0],"○")
 
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
         self._check_direct_refresh(False)
