@@ -66,8 +66,8 @@ def _recover_unacknowledged_query(db,now,runner,names):
     if command.get("teamDays"):
         return
     if command.get("_reclaimed") or set(command)-{"action","leader","month","_reclaimed"}:
-        db.execute("UPDATE months SET state='failed',lease='',info='接單後未收到進度，已保留原總表，請重新查詢' "
-                   "WHERE job=?",(row["job"],))
+        db.execute("UPDATE months SET state='failed',updated=?,lease='',info='接單後未收到進度，已保留原總表，請重新查詢' "
+                   "WHERE job=?",(now,row["job"]))
         return
     command["_reclaimed"] = True
     db.execute("UPDATE months SET state='queued',lease='',updated=?,command=?,info='未收到接單確認，等待重新接收' "
@@ -147,7 +147,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                     return response(task=None)
                 bundle=json.loads(smart["items"])
                 if bundle["book"]!=selected or (smart["source"] and not review_current(db,team["month"],smart)):
-                    db.execute("UPDATE team SET state='failed',info='班表或總表已變動，請重新比對' WHERE job=?",(team["job"],))
+                    db.execute("UPDATE team SET state='failed',updated=?,info='班表或總表已變動，請重新比對' WHERE job=?",
+                               (now,team["job"]))
                     return response(task=None)
             sheet_initial = not selected
         if sheet_initial and (not independent or data.get("sheetInitial") is not True):
@@ -188,7 +189,9 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[period]
             except (OSError,ValueError,TypeError,KeyError):
                 red = None
-            extra["officeRule"] = dict(month=period,red=red,minimum=hour_limits(db,period).get("leaveDays",7))
+            from .overtime_worker_results import adjacent_rows
+            extra["officeRule"] = dict(month=period,red=red,minimum=hour_limits(db,period).get("leaveDays",7),
+                                       adjacent=adjacent_rows(db,period))
         if team["mode"]=="sheet":
             year,month = map(int,team["month"].split("-"))
             previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"
@@ -226,10 +229,12 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                     if v["kind"]=="revision":
                         extra["selected"].append(token)
                         extra["revisionDays"].append([v["no"],v["name"],v["day"]])
+                        if v.get("schedule"):
+                            extra.setdefault("review",[]).append(v["schedule"])
                     else:
                         batches.setdefault(v["kind"],[]).append(v)
                 extra["batches"]=batches
-                if "rest" in batches or "schedule" in batches:
+                if "rest" in batches or "schedule" in batches or extra.get("review"):
                     source=storage() / "overtime" / "rest_sheet.txt"
                     if source.is_file():
                         extra.update(restSheet=source.read_text("utf-8-sig").strip(),
@@ -237,7 +242,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             if direct:
                 review = db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
                 if not review_current(db, team["month"], review):
-                    db.execute("UPDATE team SET state='failed',info='總表已變動，請重新預覽'")
+                    db.execute("UPDATE team SET state='failed',updated=?,info='總表已變動，請重新預覽' WHERE job=?",
+                               (now,team["job"]))
                     return response(task=None)
                 items = json.loads(review["items"])
                 extra["review"] = [items[k] for k in extra["selected"]]

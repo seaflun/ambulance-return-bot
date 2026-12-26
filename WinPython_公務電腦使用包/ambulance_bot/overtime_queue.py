@@ -145,7 +145,7 @@ def interrupted_readback(db,prior,ref,names):
     if not correction_source(prior):
         return None
     team=db.execute("SELECT * FROM team WHERE id=1").fetchone()
-    if (not team or team["state"]!="failed" or team["mode"]!="rest" or team["lease"]
+    if (not team or team["state"]!="failed" or team["mode"] not in ("rest","revision") or team["lease"]
             or team["month"]!=prior["month"] or team["leader"] not in names
             or hashlib.sha256(team["job"].encode()).hexdigest()[:16]!=ref
             or team["info"] not in ("逾時，請先回查，勿重送","超勤 Worker 中斷，請先回查，勿重送")):
@@ -156,27 +156,54 @@ def interrupted_readback(db,prior,ref,names):
     result=safe_result(prior)
     if not review or not chosen or not chosen[0] or not result:
         return None
-    items,keys=json.loads(review[0]),json.loads(chosen[0])
-    if not keys or len(set(keys))!=len(keys):
+    try:
+        items,keys=json.loads(review[0]),json.loads(chosen[0])
+    except (ValueError,TypeError):
+        return None
+    smart=team["mode"]=="revision"
+    if smart and isinstance(items,dict):
+        items=items.get("items")
+    if (not isinstance(items,dict) or not isinstance(keys,list) or not keys
+            or any(not isinstance(k,str) for k in keys) or len(set(keys))!=len(keys)):
         return None
     days=[]
+    board=[]
     named=set()
+    seen=set()
     for key in keys:
         item=items.get(key)
-        if not item or not (item.get("personId") or item.get("byName")):
+        if not isinstance(item,dict):
             return None
-        if item.get("byName"):
-            from .overtime_corrections import correction_keys
-            if item.get("personId") or (item["name"],"") not in correction_keys(result["people"]):
+        kind=item.get("kind") if smart else "rest"
+        no,name,day=item.get("no"),item.get("name"),item.get("day")
+        if (kind not in ("rest","rotation","schedule","revision") or not isinstance(name,str)
+                or not name or type(no)!=int or type(day)!=int or (name,day) in seen):
+            return None
+        seen.add((name,day))
+        matches=[p for p in result["people"] if p["name"]==name]
+        if len(matches)!=1 or str(matches[0]["number"])!=str(no) or not 1<=day<=len(matches[0]["top"]):
+            return None
+        person=matches[0]
+        # A preplan row carries a name and number, never an account. Require a
+        # unique, identified member of the exact reviewed monthly snapshot.
+        if kind=="revision":
+            if (not person.get("personId") or item.get("top")!=person["top"][day-1]
+                    or person["lower"][day-1].strip()):
                 return None
-            named.add(item["name"])
-        matches=[p for p in result["people"] if p.get("personId")==item.get("personId","") and
-                 p["name"]==item["name"] and str(p["number"])==str(item["no"])]
-        day=item["day"]
-        if len(matches)!=1 or type(day)!=int or not 1<=day<=len(matches[0]["top"]):
+        elif item.get("byName"):
+            from .overtime_corrections import correction_keys
+            if (kind!="rest" or item.get("personId") or person.get("personId")!=""
+                    or (name,"") not in correction_keys(result["people"])):
+                return None
+            named.add(name)
+        elif not item.get("personId") or item["personId"]!=person.get("personId"):
             return None
-        days.append([item["no"],item["name"],day])
+        days.append([no,name,day])
+        if kind in ("schedule","revision"):
+            board.append([name,day,kind])
     command=dict(action="query",month=team["month"],leader=team["leader"],teamDays=days,recoveryRef=ref)
+    if board:
+        command.update(scheduleRefresh=True,smartBoard=board)
     if named:
         command["restNames"]=sorted(named)
     return command
@@ -270,12 +297,14 @@ def visible_job(row):
 
 
 def team_status(db):
-    row = db.execute("SELECT t.job,t.month,t.mode,t.state,t.updated,t.info,s.selected FROM team t "
+    row = db.execute("SELECT t.job,t.month,t.mode,t.state,t.updated,t.info,t.leader,s.selected FROM team t "
                      "LEFT JOIN team_selection s ON s.job=t.job WHERE t.id=1").fetchone()
     if not row:
         return None
-    can_read=bool(row["state"]=="failed" and row["mode"]=="rest" and row["selected"] and
-                  db.execute("SELECT 1 FROM team_review r JOIN months m ON r.source=m.job AND m.month=? "
-                             "WHERE r.job=? AND m.state IN ('done','cancelled')",(row["month"],row["job"])).fetchone())
-    return dict(ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16], month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],canReadback=can_read,
+    ref=hashlib.sha256(row["job"].encode()).hexdigest()[:16]
+    can_read=False
+    if row["state"]=="failed" and row["mode"] in ("rest","revision") and row["selected"]:
+        prior=db.execute("SELECT * FROM months WHERE month=?",(row["month"],)).fetchone()
+        can_read=bool(interrupted_readback(db,prior,ref,[row["leader"]]))
+    return dict(ref=ref, month=row["month"], mode=row["mode"], state=row["state"], updated=row["updated"],canReadback=can_read,
                 count=len(json.loads(row["selected"] or "[]")), info=row["info"])

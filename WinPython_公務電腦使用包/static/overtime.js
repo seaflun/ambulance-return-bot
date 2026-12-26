@@ -138,7 +138,9 @@ function queryState(){
   $("rules").disabled=busy||working||!current.state;
   $("verify").disabled=workerPaused||busy||working||!data();
   $("duty").disabled=$("verify").disabled||bookBusy||!bookReady;
-  $("leader").disabled=busy||working||!$("leader").options.length;
+  const unavailable=$("teamActions").disabled;
+  $("leader").disabled=unavailable||busy||working||!$("leader").options.length;
+  if(unavailable)$("enableDaily").disabled=true;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
   $("bookRefresh").disabled=bookBusy;
   $("excelOnly").disabled=busy||working||bookBusy||!bookReady||!$("bookPick").value||
@@ -146,7 +148,7 @@ function queryState(){
   $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
   $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||(!bookReady&&!sheetOnly);
-  $("query").disabled=workerPaused||busy||working||bookBusy||(!bookReady&&!sheetOnly)||!$("leader").value||!current.state;
+  $("query").disabled=unavailable||workerPaused||busy||working||bookBusy||(!bookReady&&!sheetOnly)||!$("leader").value||!current.state;
   $("query").title=sheetOnly?"只讀勤務基準表，不同步停休、不登打":"同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊";
   $("queryLabel").textContent=sheetOnly?"查詢勤務系統":"查詢全隊";
 }
@@ -213,8 +215,32 @@ async function officers(){
   try{
     response=await api("month",{action:"leaders",month:requested});
     names=response.leaders;
-  }catch(e){if(seq===rosterVersion)error(e.message);}
+    if(!Array.isArray(names))throw new Error("名單未確認");
+    if(seq!==rosterVersion)return;
+    if($("teamActions").disabled&&$("teamDialog").open&&reviewed&&!teamBusy){
+      const job=reviewed,generation=teamSeq,target=teamTarget();
+      const ticket=await api("team",{action:"read"});
+      if(seq!==rosterVersion)return;
+      if(generation===teamSeq&&$("teamDialog").open&&reviewed===job&&
+         (!ticket.can_confirm||ticket.state!=="ready"||ticket.job!==job||
+          ticket.month!==target.month||ticket.leader!==target.leader||ticket.mode!==target.mode)){
+        resetTeam();
+        teamRequest("read");
+      }
+    }
+  }catch(e){
+    if(seq!==rosterVersion)return;
+    $("teamActions").disabled=true;
+    $("officerIssue").hidden=$("teamRosterIssue").hidden=false;
+    $("officerIssue").textContent="暫時無法核對幹部名單，15 秒後自動重試。";
+    $("teamRosterIssue").textContent="幹部名單待核對，已保留勾選並暫停送出。15 秒後自動重試。";
+    queryState();
+    officerTimer=setTimeout(officers,15000);
+    return;
+  }
   if(seq!==rosterVersion)return;
+  $("teamActions").disabled=false;
+  $("officerIssue").hidden=$("teamRosterIssue").hidden=true;
   if(response){
     showWorker(response.worker);
     if(!consoleEntry&&["previewing","writing"].includes(response.teamStatus?.state))$("restartWorker").disabled=true;
@@ -355,7 +381,7 @@ let pendingFirstRow="";
 function showTeamLive(r){
   if(r&&r.month===month()&&["initial","sheetInitial","sheet","dutyView","revision"].includes(r.mode)){
     if(["queued","previewing","confirmed","writing"].includes(r.state))pendingFirstRow=r.ref;
-    if(r.state==="done"&&pendingFirstRow&&pendingFirstRow===r.ref){
+    if(["done","failed"].includes(r.state)&&pendingFirstRow&&pendingFirstRow===r.ref){
       pendingFirstRow="";
       if(!$("teamDialog").open)reload();
     }
@@ -390,6 +416,8 @@ function showTeamLive(r){
     };
     box.append(read);
   }
+  if(r.mode==="revision"&&r.state==="failed"&&r.count&&!r.canReadback)
+    box.append(el("div","請勿重送。"+(sheetOnly?"請先用「查詢勤務系統」核對第一列，時段另查勤務明細。":"請重新查詢全隊，核對原勾選日期。")));
   const waiting=r.state==="confirmed";
   const warn=r.state==="failed"||/中斷|失敗|逾時|未確認|已停止|未執行/.test(r.info||"");
   box.classList.toggle("warn",warn);
@@ -398,7 +426,7 @@ function showTeamLive(r){
   if(info)box.append(el("div",info.length>220?info.slice(0,220)+"… 請開啟預排與校正查看完整內容。":info));
 }
 async function teamRequest(action){
-  if(teamBusy&&action!=="read")return;
+  if((teamBusy||$("teamActions").disabled)&&action!=="read")return;
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
   clearTimeout(teamTimer);
   const selected=selectedIds();
@@ -438,7 +466,8 @@ async function teamRequest(action){
     }
     $("teamPreview").disabled=busy||!target.leader;
     $("teamMode").disabled=busy;
-    if(!busy&&same&&(r.state==="done"||selectable&&r.state==="failed"&&r.count)&&(selectable||["initial","sheetInitial","sheet","dutyView"].includes(r.mode)))reload();
+    if(!busy&&same&&["done","failed"].includes(r.state)&&
+       (selectable||["initial","sheetInitial","sheet","dutyView"].includes(r.mode)))reload();
     if(busy)teamTimer=setTimeout(()=>teamRequest("read"),3000);
   }catch(e){
     if(seq===teamSeq){
@@ -676,6 +705,8 @@ function gate(initial) {
   clearTimeout(officerTimer);rosterVersion++;exportText="";
   assigned="";$("dailyState").textContent="";
   $("leader").replaceChildren();delete $("leader").dataset.names;
+  $("teamActions").disabled=false;
+  $("officerIssue").hidden=$("teamRosterIssue").hidden=true;
   clearStopReport();
   $("preview").replaceChildren();$("destination").textContent="";
   clearLive();
@@ -951,7 +982,8 @@ function renderDutySummary(report){
   box.replaceChildren();
   box.hidden=!report;
   if(!report)return;
-  const {people,source,red,missing}=report;
+  const {people,source,red,missing,referenceAt,referenceStale}=report;
+  const basis=referenceStale&&source==="GSheet"?"上次 GSheet":source;
   const period=month(),[year,m]=period.split("-").map(Number);
   const stamp=new Date(report.updated*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
   const records=people.map(p=>{
@@ -964,19 +996,28 @@ function renderDutySummary(report){
     if(!p.top.some(Boolean))note("全月空白");
     p.top.forEach((v,i)=>{
       if(p.warnings[i+1])note(p.warnings[i+1],i+1);
-      if(p.differences[i+1])note(source+" 排 "+p.differences[i+1],i+1);
+      if(p.differences[i+1])note(basis+" 排 "+p.differences[i+1],i+1);
     });
     return {p,notes,days};
   });
+  for(const name of missing){
+    const no=report.missingNumbers?.[name];
+    records.push({p:{name,number:no},missing:true,notes:new Map([["未取得勤務第一列",[]]])});
+  }
+  if(missing.length)records.sort((a,b)=>(a.p.number??1000)-(b.p.number??1000));
   const flagged=records.filter(v=>v.notes.size),head=el("div",undefined,"dutyHeader");
   const intro=el("div"),title=el("h2",year+" 年 "+m+" 月　預排預覽");
-  title.append(el("span",source==="Excel"?"Excel 正式班表":source?"GSheet 暫排":"尚無基準表","sourcePill"));
+  title.append(el("span",source==="Excel"?"Excel 正式班表":source?basis+" 暫排":"尚無基準表","sourcePill"));
   intro.append(title,el("small","勤務第一列 · "+stamp+" 回查　｜　僅供比對，未查核實際差勤與工時"));
   const controls=el("div",undefined,"dutySegment");
-  const all=el("button","全隊 "+people.length),alert=el("button","待核對 "+flagged.length);
+  const all=el("button","全隊 "+records.length),alert=el("button","待核對 "+flagged.length);
   controls.append(all,alert);head.append(intro,controls);box.append(head);
   if(!red)box.append(el("p","缺少辦公日曆，內勤連假待核。","opWarn"));
-  if(missing.length)box.append(el("p",source+" 名冊有列，未取得勤務第一列　"+missing.join("、"),"opWarn"));
+  if(referenceStale){
+    const when=referenceAt?new Date(referenceAt*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"時間未知";
+    box.append(el("p",source?"本次 GSheet 基準未能核對，暫用上次資料（"+when+"）比對。請重新讀取後再判斷差異。":
+      "本次 GSheet 基準未能核對，僅顯示勤務資料。","opWarn"));
+  }
   const scroll=el("div",undefined,"dutyScroll"),table=el("table"),tr=el("tr"),thead=el("thead"),body=el("tbody");
   scroll.tabIndex=0;
   table.setAttribute("aria-label",period+" 勤務第一列");
@@ -996,11 +1037,17 @@ function renderDutySummary(report){
   function populate(only){
     all.setAttribute("aria-pressed",String(!only));alert.setAttribute("aria-pressed",String(only));
     body.replaceChildren();
-    for(const {p,notes,days} of only?flagged:records){
-      const row=el("tr"),name=el("th"),label=el(notes.size?"button":"span",undefined,"dutyName");
+    for(const {p,notes,days,missing:absent} of only?flagged:records){
+      const row=el("tr"),name=el("th"),label=el(notes.size&&!absent?"button":"span",undefined,"dutyName");
       name.scope="row";
       label.append(el("small",String(p.number??"？").padStart(2,"0")),el("strong",p.name));
       name.append(label);row.append(name);body.append(row);
+      if(absent){
+        const cell=el("td",basis+" 名冊有列，未取得勤務第一列，請核對姓名與職稱。","opWarn");
+        cell.colSpan=length;
+        row.append(cell);
+        continue;
+      }
       if(notes.size){
         const extra=el("tr"),td=el("td"),content=el("div",undefined,"dutyReasons");
         td.colSpan=length+1;td.append(content);extra.append(td);body.append(extra);
@@ -1013,7 +1060,7 @@ function renderDutySummary(report){
       p.top.forEach((v,i)=>{
         const d=i+1,cell=el("td"),problem=days.has(d);
         const pill=el(problem?"button":"span",v||"·",problem?"check":/^[○⊙]|^連○/.test(v)?"off":/^休/.test(v)?"work":"leave");
-        pill.title=[p.name+" "+d+" 日",v||"空白",p.warnings[d],p.differences[d]?source+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
+        pill.title=[p.name+" "+d+" 日",v||"空白",p.warnings[d],p.differences[d]?basis+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
         if(problem){pill.setAttribute("aria-label",pill.title);pill.onclick=()=>label.click();}
         if(v.length>2)pill.classList.add("longCode");
         cell.append(pill);row.append(cell);
@@ -2699,7 +2746,16 @@ function renderStopReport(root,r,options,valid){
 let opSequence=0, opData=[], opPeriod="";
 const opFields=["Person","Day","Actor","Kind","Status"];
 function operationFilters(){
-  return Object.fromEntries(opFields.map(k=>[k.toLowerCase(),$("op"+k).value.trim()]));
+  return Object.fromEntries(opFields.map(k=>[k.toLowerCase(),$("op"+k).value]));
+}
+function operationMatches(row,query){
+  if(!query)return true;
+  const person=query.trim();
+  if(!person)return false;
+  const normalize=value=>String(value).trim().replace(/[０-９]/g,c=>String(c.charCodeAt(0)-0xFF10))
+    .match(/^([0-9]+)\s*番?$/)?.[1].replace(/^0+/,"");
+  const number=normalize(person);
+  return number===undefined?row.name.includes(person):!!number&&normalize(row.number)===number;
 }
 function operationText(value){
   if(!value)return "—";
@@ -2735,7 +2791,7 @@ function renderOperations(){
   const f=operationFilters(),list=$("opList"),batches=new Map();
   let count=0,attention=0;
   for(const r of opData){
-    if(f.person&&!r.name.includes(f.person)&&r.number!==f.person)continue;
+    if(!operationMatches(r,f.person))continue;
     if(["day","actor","kind","status"].some(k=>f[k]&&String(r[k])!==f[k]))continue;
     if(!batches.has(r.batch))batches.set(r.batch,[]);
     batches.get(r.batch).push(r);

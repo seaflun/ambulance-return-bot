@@ -37,8 +37,18 @@ def merge_smart(items,blocked):
                     or len({(v["no"],v["top"],v["target"]) for _,v in group})!=1):
                 notes.append(dict(name=key[0],day=key[1],reason="多項校正目標衝突，請核對"))
                 continue
-            group=[pair for pair in group if pair[1]["kind"]=="schedule"]
-        token,item=group[0]
+            schedule=next(v for _,v in group if v["kind"]=="schedule")
+            token,revision=next(pair for pair in group if pair[1]["kind"]=="revision")
+            before=schedule.get("before",[])
+            if (([] if before=="none" else before)!=revision.get("before",[])
+                    or schedule.get("hours",[])!=revision.get("hours",[])):
+                notes.append(dict(name=key[0],day=key[1],reason="預排與班表休息時段衝突，請核對"))
+                continue
+            # Only the revision ticket carries a first-row receipt. Keep the
+            # board review for the correction log, never for a second write.
+            item=dict(revision,schedule=schedule)
+        else:
+            token,item=group[0]
         choices[token]=item
     return choices,notes
 
@@ -125,8 +135,6 @@ def smart_readback(chosen,data,month):
         return False
     actual={(no,name):row for no,name,row in data["firstRows"]}
     reference={(no,name):row for no,name,row in data["reference"]}
-    if actual.keys()!=reference.keys():
-        return False
     for cell in confirmed:
         if not isinstance(cell,list) or len(cell)!=3:
             return False
@@ -135,7 +143,8 @@ def smart_readback(chosen,data,month):
                 or not isinstance(hours,list) or any(type(h)!=int or h<8 or h>=32 for h in hours)):
             return False
         item=revisions.pop((name,day),None)
-        if not item or (item["no"],name) not in actual:
+        if (not item or (item["no"],name) not in actual or (item["no"],name) not in reference
+                or hours!=item.get("hours",[])):
             return False
         target=item["target"]
         if (target and hours) or (not target and (len(hours) not in (2,3,4)
@@ -149,10 +158,54 @@ def smart_readback(chosen,data,month):
     return not revisions
 
 
+def initial_label(day,symbol,hours):
+    """Recreate the exact approval label for one initial day (one provisional rest or one symbol)."""
+    if not isinstance(symbol,str) or not isinstance(hours,list):
+        return None
+    if symbol:
+        return f"{day}日 {symbol}" if not hours and not re.search(r"\s|[–-]|休\d",symbol) else None
+    if (len(hours) not in (2,3,4) or any(type(h)!=int or not 8<=h<32 for h in hours)
+            or hours!=list(range(hours[0],hours[0]+len(hours)))):
+        return None
+    start,end=hours[0],hours[-1]+1
+    return (f"{day}日 "+("翌日 " if start>=24 else "")+f"{start%24:02}–"
+            +("翌日 " if start<24<=end else "")+f"{end%24:02}")
+
+
+def initial_receipts(db,team,data):
+    """Only the entries approved before dispatch can become a new baseline."""
+    approved={(r[0],r[1],r[2]):r[3] for r in db.execute(
+        "SELECT name,day,number,target FROM ot_operations WHERE job=? AND day>0 AND status='處理中'",(team["job"],))}
+    month=team["month"]
+    if (not approved or not valid_rows(data.get("firstRows"),month)
+            or not valid_rows(data.get("reference"),month,reference=True)):
+        return [],False
+    actual={(name,str(no)):row for no,name,row in data["firstRows"]}
+    reference={(name,str(no)):row for no,name,row in data["reference"]}
+    receipts={(name,d):hours for name,d,hours in data.get("confirmedDays",[])}
+    accepted=[]
+    for (name,d,no),label in approved.items():
+        if (name,d) not in receipts or (name,no) not in actual or (name,no) not in reference:
+            continue
+        hours=receipts[name,d]
+        top=actual[name,no][d-1]
+        planned=reference[name,no][d-1]
+        if hours:
+            if planned or top!=f"休{len(hours)}":
+                continue
+        elif not top or (planned!=top and not (planned in ("△","○") and top in ("連△","連○"))):
+            continue
+        if initial_label(d,"" if hours else top,hours)==label:
+            accepted.append([name,d,hours])
+    return accepted,len(accepted)==len(approved)
+
+
 def record_team_result(db, team, data, now, job, lease, *, response):
     if team["state"] not in ("previewing","writing") or team["lease"] != lease:
         abort(409)
     if data["action"]=="failed":
+        if team["mode"]=="sheet" and team["state"]=="previewing":
+            capture_preview(db,team,{},now)
         db.execute("UPDATE team SET state='failed',lease='',updated=?,info=?",
                    (now,"超勤 Worker 中斷，請先回查，勿重送"))
         return response()
@@ -166,6 +219,28 @@ def record_team_result(db, team, data, now, job, lease, *, response):
         incomplete=False
         ready = team["mode"] not in ("sheet","dutyView") and team["state"] == "previewing" and data.get("ready") is True
         smart = db.execute("SELECT * FROM team_review WHERE job=?",(job,)).fetchone() if team["mode"]=="revision" else None
+        outcome=data.get("outcome")
+        if team["state"]=="previewing":
+            # Older clients did not send outcome. Only a ready ticket, checked
+            # rows or a structured board review are evidence of a usable result.
+            mode=team["mode"]
+            checked=data.get("checkedPeople")
+            if mode in ("sheet","dutyView"):
+                sheet=mode=="sheet"
+                rows=data.get("reference") if sheet else data.get("firstRows") or legacy_rows(team["month"],text)
+                incomplete=outcome not in (None,"read") or not valid_rows(rows,team["month"],reference=sheet)
+                if incomplete and sheet:
+                    capture_preview(db,team,{},now)
+            elif ready:
+                incomplete=outcome not in (None,"ready")
+            elif smart and outcome is None:
+                incomplete=not data.get("smartObserved")
+            else:
+                incomplete=outcome!="unchanged" or type(checked)!=int or not 1<=checked<=100
+            if incomplete:
+                db.execute("UPDATE team SET state='failed',updated=?,lease='',info=?",
+                           (now,text+" · 預覽或查詢未確認，未登打。"))
+                return response()
         if not smart and "confirmedDays" in data:
             cells=data["confirmedDays"]
             if not isinstance(cells,list) or len(cells)>3100:
@@ -183,7 +258,15 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                         or len(hours)!=len(set(hours))):
                     abort(400)
                 seen.add((name,d))
-        if smart and team["state"]=="writing":
+        if team["mode"] in ("initial","sheetInitial") and team["state"]=="writing":
+            accepted,complete=initial_receipts(db,team,data)
+            data=dict(data,confirmedDays=accepted)
+            if accepted:
+                capture_preview(db,team,data,now)
+            if not complete:
+                incomplete=True
+                text+=f"\n僅確認 {len(accepted)} 筆。其餘預排缺少回查或與核准內容不符，請先回查，勿重送。"
+        elif smart and team["state"]=="writing":
             bundle=json.loads(smart["items"])
             items=bundle["items"]
             ids=json.loads(db.execute("SELECT selected FROM team_selection WHERE job=?",(job,)).fetchone()[0])
@@ -198,21 +281,36 @@ def record_team_result(db, team, data, now, job, lease, *, response):
             if incomplete:
                 text+=f"\n已確認 {len(data.get('verified',[]))}／{len(chosen)} 筆，其餘請先回查，勿重送。"
         elif capture_preview(db,team,data,now) is False:
+            incomplete=True
             text += "\n第一列資料未能唯一核對，未更新預覽，請唯讀查詢，勿重送。"
         if smart and team["state"]=="previewing":
             choices=smart_preview(db,smart,data)
             ready=bool(choices)
             if choices is None:
+                incomplete=True
                 text+=" · 來源或預覽未確認，請重新比對。"
             else:
                 data["choices"]=choices
                 text="智慧校正比對完成，請核對下方清單。"
+        if team["state"]=="previewing" and not incomplete:
+            if mode in ("sheet","dutyView"):
+                summary=f"已讀取 {len(rows)} 人"
+            elif ready:
+                summary="已產生預覽，待確認"
+            else:
+                summary="無可直接校正項目" if smart else "無可登打項目"
+            db.execute("UPDATE ot_operations SET actual=? WHERE job=? AND status='處理中'",(summary,job))
+        if ready and team["mode"] in ("initial","sheetInitial") and "auditTargets" in data and "auditCells" not in data:
+            abort(400)
         if ready and team["mode"] in ("initial","sheetInitial","correct") and "auditCells" in data:
             cells=data["auditCells"]
             if not isinstance(cells,list) or not 1<=len(cells)<=3100:
                 abort(400)
+            targets=data.get("auditTargets")
+            if "auditTargets" in data and (not isinstance(targets,list) or len(targets)!=len(cells)):
+                abort(400)
             seen=set()
-            for cell in cells:
+            for index,cell in enumerate(cells):
                 if not isinstance(cell,list) or len(cell)!=6:
                     abort(400)
                 no,name,d,top,lower,target=cell
@@ -220,6 +318,12 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                         or not all(isinstance(s,str) and len(s)<=180 for s in (name,top,lower,target))
                         or not name or (name,d) in seen or re.search(r"[a-z][1289]\d{8}|tyfd\d+",name+top+lower+target,re.I)):
                     abort(400)
+                if targets is not None:
+                    change=targets[index]
+                    if (not isinstance(change,list) or len(change)!=5 or change[:3]!=cell[:3]
+                            or type(change[0])!=int or type(change[2])!=int
+                            or initial_label(d,change[3],change[4])!=target):
+                        abort(400)
                 seen.add((name,d))
             db.execute("INSERT OR REPLACE INTO team_review VALUES(1,?,'','',?)",(job,json.dumps(cells,ensure_ascii=False)))
         if ready and team["mode"] in ("cleanup","manual","revision"):
@@ -236,6 +340,8 @@ def record_team_result(db, team, data, now, job, lease, *, response):
             done={(x[0],x[1]) for x in verified if isinstance(x,list) and len(x)==2}
             for kind in ("schedule","rotation","rest"):
                 subset=[v for v in chosen if v["kind"]==kind]
+                if kind=="schedule":
+                    subset.extend(v["schedule"] for v in chosen if v.get("schedule"))
                 checked=[[v["no"],v["day"]] for v in subset if (v["no"],v["day"]) in done]
                 log_corrections(db,dict(team,mode=kind),subset,checked,now)
             for token in ids:
@@ -282,6 +388,7 @@ def record_team_result(db, team, data, now, job, lease, *, response):
             if not isinstance(verified,list):
                 abort(400)
             checked={(r[0],r[1]) for r in verified if isinstance(r,list) and len(r)==2 and all(type(i)==int for i in r)}
+            incomplete=incomplete or outcome not in (None,"verified")
             for log in pending:
                 name,day=log["name"],log["day"]
                 no=int(log["number"] or 0)
@@ -290,6 +397,8 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                     actual={"勤務":top[no,name][day-1],"休息時段":hour_spans(receipts[name,day])}
                 elif team["mode"] in ("rest","rotation","revision","schedule") and (no,day) in checked:
                     actual="逐筆回查相符 · "+log["target"]
+                if not actual:
+                    incomplete=True
                 db.execute("UPDATE ot_operations SET actual=?,status=?,reason=?,finished=? WHERE id=?",
                            (log_value(actual),"已確認" if actual else "未確認","" if actual else text[:400],now,log["id"]))
         db.execute("UPDATE team SET state=?,updated=?,lease='',info=?",
@@ -467,7 +576,7 @@ def finish_month_job(db, row, data, now, job, *, response):
         before, after = original["people"][index], result["people"][index]
         if (not staff_key(before) or staff_key(before)!=staff_key(after)
                 or before["role"]!=after["role"]):
-            db.execute("UPDATE months SET state='failed',lease='',info='人員不符，已保留原資料' WHERE job=?", (job,))
+            db.execute("UPDATE months SET state='failed',lease='',updated=?,info='人員不符，已保留原資料' WHERE job=?", (now,job))
             return response(),409
         original["people"][index] = after
         result = original
@@ -667,8 +776,8 @@ def archive_preplan(db,team,saved,confirmed):
     # Advance only verified cells. A later query, skipped day or unselected edit is not proof of ownership.
     month = team["month"]
     baseline = preplan_baseline(db,month)
-    plans = {name:cells for _,name,cells in saved["reference"]}
-    live = {name:cells for _,name,cells in saved["firstRows"]}
+    plans = {name:(no,cells) for no,name,cells in saved["reference"]}
+    live = {name:(no,cells) for no,name,cells in saved["firstRows"]}
     changed,previous = [],{}
     if not isinstance(confirmed,list) or len(confirmed)>3100:
         return
@@ -677,10 +786,10 @@ def archive_preplan(db,team,saved,confirmed):
             return
         name,day,hours = item
         if (not isinstance(name,str) or name not in plans or name not in live or type(day)!=int
-                or not 1<=day<=len(live[name]) or not isinstance(hours,list)
+                or plans[name][0]!=live[name][0] or not 1<=day<=len(live[name][1]) or not isinstance(hours,list)
                 or any(type(h)!=int or not 8<=h<32 for h in hours)):
             return
-        code,actual = plans[name][day-1],live[name][day-1]
+        code,actual = plans[name][1][day-1],live[name][1][day-1]
         if (not actual or (not code and (not hours or len(set(hours))!=len(hours) or actual!=f"休{len(hours)}"))
                 or (code and (hours or (actual!=code and not (code in ("○","△") and actual in ("連△","連○")))))):
             continue
@@ -707,13 +816,15 @@ def capture_preview(db,team,data,now):
         first = data.get("firstRows") or legacy_rows(month,data["text"])
         if not valid_rows(first,month):
             return False if data.get("firstRows") else None
-        owned={(name,d) for name,d,_ in data.get("confirmedDays",[])}
+        owned={(name,d):hours for name,d,hours in data.get("confirmedDays",[])}
         observe_duty(db,month,[dict(name=name,number=no,top=cells) for no,name,cells in first],
                      now,team["job"],owned=owned)
         saved = dict(firstRows=first,updated=now)
         previous = saved_preview(db,month)
-        if previous and previous.get("source")=="Excel" and mode=="dutyView":
-            saved.update(source="Excel",reference=previous["reference"])
+        if (previous and previous.get("source") in ("Excel","GSheet") and mode=="dutyView"
+                and valid_rows(previous.get("reference"),month,reference=True)):
+            saved.update(source=previous["source"],reference=previous["reference"],
+                         referenceAt=previous.get("referenceAt",previous["updated"]))
     else:
         return
     ref = data.get("reference")
@@ -721,26 +832,91 @@ def capture_preview(db,team,data,now):
         source = data.get("source") if mode=="revision" else "Excel" if mode=="initial" else "GSheet"
         if source not in ("Excel","GSheet"):
             return False
-        saved.update(reference=ref,source=source)
+        saved.update(reference=ref,source=source,referenceAt=now,referenceStale=False)
         if team["state"]=="writing" and mode in ("initial","sheetInitial","revision"):
             archive_preplan(db,team,saved,data.get("confirmedDays",[]))
+    elif mode in ("sheet","dutyView") and saved.get("source")!="Excel":
+        # Preserve comparison context only. Dispatch still requires a new source read.
+        if saved.get("source")=="GSheet":
+            saved.setdefault("referenceAt",saved["updated"])
+        saved["referenceStale"]=True
     save_preview(db,month,saved)
 
 
-def preview_report(month,saved,red,limits):
+def adjacent_rows(db,month):
+    """Use the newest successful duty rows, never a changed number as identity."""
+    year,m=map(int,month.split("-"))
+    result={}
+    for offset,side in ((-1,"previous"),(1,"following")):
+        y,index=divmod(year*12+m-1+offset,12)
+        period=f"{y}-{index+1:02}"
+        preview=saved_preview(db,period)
+        row=db.execute("SELECT * FROM months WHERE month=?",(period,)).fetchone()
+        report=safe_result(row) if row and row["state"]=="done" else None
+        if report and (not preview or (row["stamp"] or 0)>=preview["updated"]):
+            rows=[(p["name"],p["top"]) for p in report["people"]]
+        elif preview and valid_rows(preview.get("firstRows"),period):
+            rows=[(name,cells) for _,name,cells in preview["firstRows"]]
+        else:
+            continue
+        names=[name for name,_ in rows]
+        for name,cells in rows:
+            if names.count(name)==1:
+                result.setdefault(name,{})[side]=cells
+    return result
+
+
+def edge_warnings(top,neighbors,converted):
+    result={}
+    for side,step in (("previous",1),("following",-1)):
+        edge=neighbors.get(side,[])
+        # Trailing leave alone does not prove the adjoining month is complete.
+        uncertain=not edge
+        for raw in (reversed(edge) if step==1 else edge):
+            code="".join(raw.split()).replace("請","△")
+            if code not in ("△","連△","○","連○"):
+                if not re.fullmatch(r"(休\d+)+",code):
+                    uncertain=True
+                break
+            uncertain=code=="連○"
+        if not uncertain:
+            continue
+        days=[]
+        for day in (range(1,len(top)+1) if step==1 else range(len(top),0,-1)):
+            code=top[day-1].strip()
+            if not code or re.fullmatch(r"(休\d+)+",code):
+                break
+            days.append(day)
+        while days and top[days[-1]-1].strip() in ("○","連○","⊙","月補","消","消防節假"):
+            days.pop()
+        for day in days:
+            if day not in converted:
+                result[day]="跨月連假待核，"+("上" if step==1 else "下")+"月請假起訖未確認"
+    return result
+
+
+def preview_report(month,saved,red,limits,adjacent=None):
     lookup = {name:(no,plan) for no,name,plan in saved.get("reference",[])}
     people = []
     for number,name,top in saved["firstRows"]:
         no,plan = lookup.pop(name,(number,None))
         warnings = {}
+        neighbors=(adjacent or {}).get(name,{})
+        def neighbor(side):
+            cells=neighbors.get(side)
+            return dict(top=cells,lower=[""]*len(cells),details={}) if cells else None
+        previous,following=neighbor("previous"),neighbor("following")
         if red is not None:
-            info = office_leave(dict(top=top,lower=[""]*len(top),details={}),month,set(red),None,None,
+            info = office_leave(dict(top=top,lower=[""]*len(top),details={}),month,set(red),previous,following,
                                 limits.get("leaveDays",7),limits.get("publicMin",8))
             warnings = info.get("errors",{})
+            if adjacent is not None:
+                for day,reason in edge_warnings(top,neighbors,set(info["days"])).items():
+                    warnings.setdefault(day,reason)
         differences = {}
         converted = set()
         if plan and red is not None and any(v in ("連△","連○") for v in top):
-            source = office_leave(dict(top=plan,lower=[""]*len(plan),details={}),month,set(red),None,None,
+            source = office_leave(dict(top=plan,lower=[""]*len(plan),details={}),month,set(red),previous,following,
                                   limits.get("leaveDays",7),limits.get("publicMin",8))
             converted = set(source["days"])
         for i,expected in enumerate(plan or [],1):
@@ -753,4 +929,6 @@ def preview_report(month,saved,red,limits):
         people.append(dict(number=no,name=name,top=top,warnings=warnings,differences=differences,
                            matched=plan is not None))
     return dict(people=sorted(people,key=lambda p:p["number"] or 1000),red=red,updated=saved["updated"],
-                source=saved.get("source",""),missing=list(lookup))
+                source=saved.get("source",""),missing=list(lookup),
+                missingNumbers={name:no for name,(no,_) in lookup.items()},
+                referenceAt=saved.get("referenceAt"),referenceStale=saved.get("referenceStale",False))

@@ -470,6 +470,14 @@ def hour_spans(hours):
     return "、".join(f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
 
 
+_OPERATION_DIGITS=str.maketrans("０１２３４５６７８９","0123456789")
+
+
+def _operation_number(value):
+    match=re.fullmatch(r"([0-9]+)\s*番?",value.strip().translate(_OPERATION_DIGITS))
+    return match[1].lstrip("0") if match else None
+
+
 def operation_rows(db,month,filters):
     sql="SELECT * FROM ot_operations WHERE month=?"
     params=[month]
@@ -477,16 +485,25 @@ def operation_rows(db,month,filters):
         if filters.get(key):
             sql+=f" AND {key}=?"
             params.append(filters[key])
-    if filters.get("person"):
-        sql+=" AND (instr(name,?) OR number=?)"
-        params.extend([filters["person"]]*2)
+    person=filters.get("person","")
+    number=None
+    if person!="":
+        if not isinstance(person,str) or not person.strip():
+            return []
+        number=_operation_number(person)
+        if number=="":
+            return []
+        if number is None:
+            sql+=" AND instr(name,?)"
+            params.append(person.strip())
     def stamp(t):
         return datetime.fromtimestamp(t,timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") if t else ""
     return [dict(batch=hashlib.sha256(r["job"].encode()).hexdigest()[:16],
                  at=stamp(r["stamp"]),finished=stamp(r["finished"]),actor=r["actor"],kind=r["kind"],
-                 source=r["source"],number=r["number"],name=r["name"],day=r["day"] or "",
+                 source=r["source"],number=str(r["number"] or ""),name=r["name"],day=r["day"] or "",
                  before=r["prior"],target=r["target"],after=r["actual"],status=r["status"],reason=r["reason"])
-            for r in db.execute(sql+" ORDER BY id DESC",params)]
+            for r in db.execute(sql+" ORDER BY id DESC",params)
+            if number is None or _operation_number(r["number"] or "")==number]
 
 
 def duty_cell(p,day):
@@ -498,8 +515,41 @@ def duty_cell(p,day):
     return value
 
 
+def _observed_fields(person,day):
+    """Omitted or unread fields are unknown. An explicitly read empty cell is a value."""
+    fields={}
+    for key,label in (("top","勤務"),("lower","差勤")):
+        cells=person.get(key) or ()
+        if day<=len(cells) and isinstance(cells[day-1],str):
+            fields[label]=cells[day-1]
+    details=person.get("details")
+    if isinstance(details,dict) and not any(w.startswith(("個人明細未完整讀取","個人連結重複","此帳號未顯示個人明細連結"))
+                                            for w in person.get("warnings",())):
+        rows=details.get(str(day),details.get(day))
+        if isinstance(rows,list) and rows:
+            fields["明細"]=sorted(rows,key=str)
+        elif fields.get("勤務")==fields.get("差勤")=="":
+            fields["明細"]=[]
+    return fields
+
+
+def _matches_confirmed_detail(fields,hours):
+    rows=fields["明細"]
+    if (len(rows)!=1 or not isinstance(rows[0],list) or len(rows[0])<3 or
+            not isinstance(rows[0][0],str) or any(str(v).strip() for v in rows[0][3:])):
+        return None
+    top=fields.get("勤務","")
+    if hours:
+        slots=rest_signature({"top":[top],"details":{"1":rows}},1)
+        return slots==hours if isinstance(slots,list) else None
+    label=rows[0][0].replace("（","(").replace("）",")")
+    labels={"○":("輪休",),"⊙":("月輪休","月休"),"△":("請假","請休","休假","請假(休假)","請假(請休)"),
+            "連△":("連休(請休)","連休(休假)","連休(請假)","連請"),"連○":("連休","連休(輪休)","連續輪休")}
+    return True if label in labels.get(top,()) and rows[0][1:3]==["08–20","8"] else None
+
+
 def observe_duty(db,month,people,now,job,*,owned=(),scope=None,previous=()):
-    """Compare only common observed fields. Never infer who made an outside change."""
+    """Retain each field and when its last distinct value was first observed."""
     last={(name,d):raw for name,d,raw in db.execute(
         "SELECT name,day,record FROM ot_observed WHERE month=?",(month,))}
     prior={p["name"]:p for p in previous}
@@ -513,17 +563,50 @@ def observe_duty(db,month,people,now,job,*,owned=(),scope=None,previous=()):
             key=name,d
             if scope is not None and key not in scope:
                 continue
-            new=duty_cell(p,d)
+            new=_observed_fields(p,d)
+            if not new:
+                continue
             raw=last.get(key)
-            old=json.loads(raw) if raw else (duty_cell(prior[name],d) if name in prior and d<=len(prior[name]["top"]) else {})
-            if key not in owned:
-                if any(old[k]!=new[k] for k in old.keys() & new.keys()):
-                    operation(db,month,now,"未知","外部異動待核","勤務系統兩次讀取",job=job,
-                              number=p.get("number"),name=name,day=d,before=old,after=new,
-                              status="待確認",reason="兩次讀取結果不同，無法判定實際操作人與時間")
-                elif old:
-                    new={**old,**new}
-            encoded=log_value(new)
+            saved=json.loads(raw) if raw else {}
+            if name in prior and any(field not in saved for field in ("勤務","差勤","明細")):
+                for field,value in _observed_fields(prior[name],d).items():
+                    saved.setdefault(field,value)
+            times=saved.setdefault("_observed",{})
+            diff=[field for field in new if field in saved and saved[field]!=new[field]]
+            # A verified first-row write may precede its detail query. Suppress only a matching
+            # detail once, never a lower-row change or an unrelated later edit on that date.
+            if key in owned:
+                saved.pop("_confirmed",None)
+                if isinstance(owned,dict) and "明細" not in new:
+                    saved["_confirmed"]=owned[key]
+                diff=[field for field in diff if field=="差勤"]
+            elif "勤務" in diff:
+                saved.pop("_confirmed",None)
+            elif "明細" in new and "_confirmed" in saved:
+                hours=saved.pop("_confirmed")
+                matches=_matches_confirmed_detail(new,hours)
+                if matches and "明細" in diff:
+                    diff.remove("明細")
+                elif matches is False and "明細" not in diff:
+                    operation(db,month,now,"未知","回查不符待核","系統已確認時段與勤務明細",job=job,
+                              number=p.get("number"),name=name,day=d,before=hour_spans(hours),
+                              after={"明細":new["明細"]},status="待確認",
+                              reason="後續明細與已確認時段不同，無法判定實際操作人與時間")
+            if diff:
+                dates=[]
+                for field in diff:
+                    when=times.get(field)
+                    stamp=datetime.fromtimestamp(when,timezone(timedelta(hours=8))).strftime("%m/%d %H:%M:%S") if when else "未知"
+                    dates.append(field+" "+stamp)
+                operation(db,month,now,"未知","外部異動待核","勤務系統兩次讀取",job=job,
+                          number=p.get("number"),name=name,day=d,before={k:saved[k] for k in diff},
+                          after={k:new[k] for k in diff},status="待確認",
+                          reason="前值首次觀測時間（台灣）"+"、".join(dates)+"。無法判定實際操作人與時間")
+            for field,value in new.items():
+                if field not in times or saved.get(field)!=value:
+                    times[field]=now
+                    saved[field]=value
+            encoded=log_value(saved)
             if encoded!=raw:
                 changed.append((month,name,d,encoded))
     db.executemany("INSERT OR REPLACE INTO ot_observed VALUES(?,?,?,?)",changed)

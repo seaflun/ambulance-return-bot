@@ -4632,11 +4632,71 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(history[0]["previous"],{"甲":{"1":"○"}})
             self.assertEqual([row["rows"] for row in history],[new,[[23,"甲",["○"]+["休2"]*30]]])
 
+    def test_overtime_terminal_clock(self):
+        import json,sqlite3,time
+        from contextlib import closing
+        from ambulance_bot.overtime_corrections import operation
+        from ambulance_bot.overtime_worker_dispatch import _recover_unacknowledged_query
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        headers={"X-Sinpo-Overtime":"1"}
+        self.assertEqual(self.client.post("/admin/overtime/access",headers=headers,
+            json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test")).status_code,200)
+        month="115-12"
+        end=int(time.time())+1
+        start=end-1250
+        def post(action,route="month",**payload):
+            with mock.patch("time.time",return_value=end):
+                res=self.client.post("/admin/overtime/"+route,headers=headers,json=dict(month=month,action=action,**payload))
+            self.assertEqual(res.status_code,200)
+            return res.json
+        with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
+            db.row_factory=sqlite3.Row
+            person=dict.fromkeys("stats approvals moves warnings workdays rest_total pending summary gaps capacity notes".split(),[])
+            person.update(name="甲",role="隊員",number="2",personId="a"*32,top=["休2"]*31,lower=[""]*31,
+                          reports=[""]*3,details={},plan={})
+            old=json.dumps(dict(month=month,people=[person],queried="old",rule={}))
+            saved=dict(updated=start+10,firstRows=[[2,"甲",["○"]*31]])
+            db.execute("INSERT INTO duty_preview VALUES(?,?)",(month,json.dumps(saved)))
+            command=json.dumps(dict(action="query",leader="甲",month=month,_reclaimed=True))
+            def finished(job):
+                return tuple(db.execute("SELECT status,finished FROM ot_operations WHERE job=?",(job,)).fetchone())
+            for job in ("timeout","cancel","unclaimed"):
+                since=start if job=="timeout" else end-50
+                db.execute("INSERT OR REPLACE INTO months VALUES(?,?,'running','lease',?,?,?,?,'')",
+                           (month,job,since,command,old,start-10))
+                operation(db,month,since,"lead01","全隊查詢","超勤管理",job=job,status="處理中")
+                db.commit()
+                if job=="cancel":
+                    post("cancel",job=job)
+                if job=="unclaimed":
+                    db.execute("INSERT INTO query_progress VALUES(?,?,?,?,'claimed',0,0,'')",(month,job,since,since))
+                    _recover_unacknowledged_query(db,end,dict(updated=end),["甲"])
+                    db.commit()
+                view=post("read")
+                with self.subTest(job=job):
+                    self.assertEqual(finished(job),("已取消" if job=="cancel" else "失敗",end))
+                    self.assertEqual(view["stamp"],start-10)
+                    self.assertEqual(view["dutyPreview"]["updated"],saved["updated"])
+            db.execute("UPDATE months SET state='done',stamp=?,updated=? WHERE month=?",(end,end,month))
+            db.commit()
+            self.assertNotIn("dutyPreview",post("read"))
+            db.execute("INSERT INTO team VALUES(1,'smart','writing',?,'甲','revision',NULL,'lease',?,'')",(month,start))
+            operation(db,month,start,"lead01","智慧校正","勤務系統",job="smart",day=3,status="處理中")
+            db.commit()
+            self.assertEqual(post("read","team")["state"],"failed")
+            self.assertEqual(finished("smart"),("未確認",end))
+
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
         self._check_direct_refresh(False)
 
     def test_overtime_cancelled_missing_keeps_correction_source(self):
         self._check_direct_refresh(True)
+
+    def test_overtime_interrupted_smart_mixed_readback(self):
+        self._check_direct_refresh(False,"browser",smart=True)
+
+    def test_overtime_interrupted_smart_timed_out(self):
+        self._check_direct_refresh(False,"timeout",smart=True)
 
     def test_interrupted_rest_recovery(self):
         self._check_direct_refresh(False,"operator")
@@ -4684,6 +4744,9 @@ process.stdout.write(JSON.stringify(states));
                 p[field]={}
             p.update(name="甲",role="隊員",number="2",personId="a"*32,top=["休2"]*31,lower=[""]*31,reports=[""]*3,
                      details={str(i):[["休息","08–10","2",""]] for i in [1,2]})
+            if smart and recovery:
+                p["top"][2]="○"
+                p["details"]["3"]=[["輪休","08–20","8",""]]
             saved=dict(month="115-12",people=[p],queried="test",rule={})
             with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db, db:
                 db.execute("INSERT INTO months VALUES('115-12','old','done','',0,'{}',?,0,'')",(json.dumps(saved),))
@@ -4713,13 +4776,65 @@ process.stdout.write(JSON.stringify(states));
                 worker("worker",state="waiting",pid=345,version=caps["version"])
                 task=worker(**caps)["task"]
                 self.assertTrue(task["smart"])
-                worker("team_result",job=task["job"],lease=task["lease"],text="核對",ready=False,
-                       source="Excel",smartRows={},smartBlocked=[],
+                revision="e"*32
+                extra={revision:dict(no=2,name="甲",day=3,top="○",target="連○")} if recovery else {}
+                worker("team_result",job=task["job"],lease=task["lease"],text="核對",ready=bool(extra),
+                       source="Excel",smartRows=extra,smartBlocked=[],choices={k:"2 番 甲 3 日 ○ → 連○" for k in extra},
                        smartObserved={"甲":[2,"隊員",p["top"],p["lower"],[""]*31]},smartDigest=hashlib.sha256(b"abc").hexdigest())
                 preview=request("read").json
                 self.assertTrue(preview["can_confirm"],preview)
-                self.assertEqual(len(preview["choices"]),2)
+                self.assertEqual(len(preview["choices"]),2+len(extra))
                 key=next(k for k,v in preview["smart"].items() if v["day"]==1)
+                if recovery:
+                    job=task["job"]
+                    self.assertEqual(request("confirm",job=job,selected=[key,revision]).status_code,200)
+                    task=worker(**caps)["task"]
+                    self.assertEqual(task["revisionDays"],[[2,"甲",3]])
+                    if recovery=="timeout":
+                        with mock.patch("time.time",return_value=time.time()+1201):
+                            status=request("read").json
+                    else:
+                        worker("failed",job=job,lease=task["lease"],code="crash")
+                        status=request("read").json
+                    self.assertTrue(status["canReadback"])
+                    def readback(**kw):
+                        payload=dict(action="selectedRest",job="old",month="115-12",confirmed=True,count=2,ref=status["ref"])
+                        return self.client.post("/admin/overtime/month",headers=browser,json=dict(payload,**kw))
+                    for invalid in (dict(ref="stale"),dict(count=1),dict(job="stale"),dict(confirmed=False)):
+                        self.assertEqual(readback(**invalid).status_code,409)
+                    with closing(sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")) as db:
+                        for change in (dict(number="9"),dict(personId=""),dict(top=["休2"]*31)):
+                            altered=dict(saved,people=[dict(p,**change)])
+                            db.execute("UPDATE months SET result=? WHERE job='old'",(json.dumps(altered),))
+                            db.commit()
+                            self.assertFalse(request("read").json["canReadback"])
+                            self.assertEqual(readback().status_code,409)
+                        db.execute("UPDATE months SET result=? WHERE job='old'",(json.dumps(saved),))
+                        db.commit()
+                    self.assertEqual(readback().status_code,200)
+                    self.assertEqual(readback().status_code,409)
+                    self.assertFalse(request("read").json["canReadback"])
+                    refresh=worker(**caps,teamRefresh=True)["task"]
+                    self.assertEqual(refresh["action"],"query")
+                    self.assertEqual(refresh["teamDays"],[[2,"甲",1],[2,"甲",3]])
+                    self.assertTrue(refresh["scheduleRefresh"])
+                    self.assertEqual(refresh["smartBoard"],[["甲",3,"revision"]])
+                    self.assertNotIn("syncStats",refresh)
+                    self.assertNotIn("batches",refresh)
+                    self.assertNotIn("selected",refresh)
+                    response=refresh["previous"]
+                    person=response["people"][0]
+                    person["top"][2]="連○"
+                    person["details"]["1"]=[["休息","12–14","2",""]]
+                    person["details"]["2"]=[["休息","16–18","2",""]]
+                    worker("done",job=refresh["job"],lease=refresh["lease"],result=response)
+                    after=self.client.post("/admin/overtime/month",headers=browser,json=dict(action="read",month="115-12")).json
+                    self.assertEqual(after["state"],"done")
+                    checked=after["result"]["people"][0]
+                    self.assertEqual(checked["top"][2],"連○")
+                    self.assertEqual(checked["details"]["1"][0][1],"12–14")
+                    self.assertEqual(checked["details"]["2"][0][1],"08–10")
+                    return
                 if smart=="expired":
                     with mock.patch("time.time",return_value=time.time()+601):
                         self.assertEqual(request("confirm",job=task["job"],selected=[key]).status_code,409)
@@ -5157,6 +5272,21 @@ process.stdout.write(JSON.stringify(states));
         task = worker("claim", leaders=["甲"], team=True).json["task"]
         self.assertEqual(task["action"],"confirm")
         self.assertEqual(worker("team_result",job=task["job"],lease=task["lease"],text="完成",ready=False).status_code,200)
+        no_receipt=team("read").json
+        self.assertEqual(no_receipt["state"],"failed")
+        self.assertIn("勿重送",no_receipt["info"])
+        self.assertFalse(no_receipt["can_confirm"])
+        self.assertEqual(team("confirm",job=preview["job"]).status_code,409)
+        verified_job=team("preview").json["job"]
+        self.assertNotEqual(verified_job,preview["job"])
+        task=worker("claim",leaders=["甲"],team=True).json["task"]
+        self.assertEqual(worker("team_result",job=verified_job,lease=task["lease"],text="預覽完成",ready=True,
+                                auditCells=[[2,"甲",3,"","","3日 ○"]]).status_code,200)
+        self.assertEqual(team("confirm",job=verified_job).status_code,200)
+        task=worker("claim",leaders=["甲"],team=True).json["task"]
+        first=[[2,"甲",["","","○"]+[""]*27]]
+        self.assertEqual(worker("team_result",job=verified_job,lease=task["lease"],text="完成",ready=False,
+                                firstRows=first,reference=first,confirmedDays=[["甲",3,[]]]).status_code,200)
         self.assertEqual(team("read").json["state"],"done")
         def cleanup(action, **fields):
             return client.post(page+"/team", headers=browser,

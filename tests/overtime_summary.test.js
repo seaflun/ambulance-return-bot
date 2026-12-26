@@ -962,3 +962,66 @@ test("同一訓練通報或手動通報按假別合併日期，保留輪休公�
     2:[["連休(公假)","08-20","8",""]]},notices:{1:[manual],2:[manual]}});
   assert.match(notesText([reg]),/12\/01、02\t連休公假 宣導班訓練/);
 });
+
+test("預排缺少勤務列納入待核對，舊 GSheet 不冒充即時資料",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  function el(tag,text,cls){
+    return {tag,text,cls,children:[],append(...els){this.children.push(...els);},
+      replaceChildren(...els){this.children=els;},setAttribute(){},get childElementCount(){return this.children.length;}};
+  }
+  const root=el("section"),ctx={el,$:()=>root,month:()=>"116-01"};
+  const all=(n)=>[n,...n.children.flatMap(all)];
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function renderDutySummary("),src.indexOf("async function reload(poll")),ctx);
+  ctx.renderDutySummary({updated:300,source:"GSheet",red:[1],referenceAt:100,referenceStale:true,
+    people:[{number:1,name:"甲",matched:true,top:["休2"],differences:{},warnings:{}}],missing:["乙"],missingNumbers:{"乙":2}});
+  const labels=()=>all(root).map(n=>n.text).join(" ");
+  assert.match(labels(),/全隊 2/);
+  assert.match(labels(),/待核對 1/);
+  assert.match(labels(),/上次 GSheet/);
+  all(root).find(n=>n.text==="待核對 1").onclick();
+  assert.match(labels(),/未取得勤務第一列/);
+  assert.doesNotMatch(labels(),/目前無待核對項目/);
+  assert.deepEqual(all(root).filter(n=>n.cls==="dutyName").map(n=>n.children[1].text),["乙"]);
+});
+
+test("幹部名單逾時保留勾選，重新驗證同一批後才可送出",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},$=id=>nodes[id]??={dataset:{},replaceChildren(){this.value="";}};
+  const month=()=>"116-01";
+  Object.assign($("leader"),{value:"甲",dataset:{names:'["甲"]'}});
+  $("teamDialog").open=true;
+  let lost=true,selected=1,valid=true;
+  const ctx={$,month,clearTimeout(){},setTimeout(){},rosterVersion:0,officerTimer:null,working:false,
+    consoleEntry:false,current:{},assigned:"甲",teamBusy:false,reviewed:"b",teamSeq:2,Option:class{},error(){},
+    teamTarget:()=>({month:month(),mode:"revision",leader:"甲"}),queryState(){},showWorker(){},resetTeam(){selected=0;},
+    teamRequest(action){assert.equal(action,"read");},api:async(path,p)=>{
+      if(lost)throw Error("timeout");
+      if(path==="team"){
+        assert.equal(p.action,"read");
+        return {leader:"甲",month:month(),mode:"revision",state:"ready",job:"b",can_confirm:valid};
+      }
+      return {leaders:["甲"],daily:"甲"};
+    }};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("async function officers()"),src.indexOf('$("leader").onchange=')),ctx);
+  await ctx.officers();
+  assert.equal(selected,1);
+  assert.equal($("leader").value,"甲");
+  assert.equal($("teamActions").disabled,true);
+  lost=false;
+  await ctx.officers();
+  assert.equal(selected,1);
+  assert.equal($("teamActions").disabled,false);
+  lost=true;await ctx.officers();
+  valid=false;lost=false;await ctx.officers();
+  assert.equal(selected,0);
+});
+
+test("操作紀錄番號搜尋支援前導零、番和全形，無效番號不放寬",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("// The operation page"),src.indexOf("function operationText")),ctx);
+  const r={name:"測試甲",number:"1"};
+  assert.ok(ctx.operationMatches({...r,number:" ０１番 "},"1"));
+  for(const query of ["","01","1","01番"," ０１ 番 ","試甲"])assert.ok(ctx.operationMatches(r,query),query);
+  for(const query of ["02","10","0","  ","00番","測試乙"])assert.equal(ctx.operationMatches(r,query),false,query);
+});

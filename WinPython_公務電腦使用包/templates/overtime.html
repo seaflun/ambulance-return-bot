@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ops-review-2') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-rounds-1226-1') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-notes-1225b') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ops-review-2') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-rounds-1226-1') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -89,6 +89,7 @@
       </section>
       <button id="noticeOpen" type="button">公假與訓練管理</button>
     </div>
+    <div id="officerIssue" class="opWarn" role="status" hidden></div>
     <div id="teamLive" class="panel" role="status" hidden></div>
     <div id="bookState" role="status"></div>
     <dialog id="bookDialog" aria-labelledby="bookTitle">
@@ -133,8 +134,9 @@
       <div id="cleanupList" role="group" aria-label="勾選要處理的日期"></div>
       <p id="teamError" role="alert"></p>
       <div id="teamSending" role="status"></div>
-      <div class="row teamActions"><button id="teamPreview" disabled>預覽全隊差異</button>
-        <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></div>
+      <div id="teamRosterIssue" role="status" class="opWarn" hidden></div>
+      <fieldset id="teamActions" class="row teamActions"><button id="teamPreview" disabled>預覽全隊差異</button>
+        <button id="teamConfirm" class="primary" disabled>確認逐人登打</button></fieldset>
     </dialog>
     <div class="row" id="state"><span id="status" role="status"></span><button id="cancel" hidden>取消查詢</button></div>
     <section id="queryLive" class="panel" hidden aria-label="本次查詢進度">

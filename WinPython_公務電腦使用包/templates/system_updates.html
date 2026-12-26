@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.26.2248">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.26.2248') }}</p>
+          <h3>超勤跨月預排、校正回查與紀錄查核</h3>
+        </div>
+        <span class="update-card__versions">2026.12.26.2248</span>
+      </header>
+      <ul>
+        <li>預排與預覽依姓名接續相鄰月份，跨月端點待核時略過相關日期。保留缺員與上次成功的 GSheet 比對基準。</li>
+        <li>智慧校正合併重複項目並核對實際時段，支援中斷後依原選取範圍回查。操作紀錄區分失敗及部分確認，保留分欄異動與結束時間。</li>
+        <li>幹部名單逾時保留勾選，重新核對後才能送出。操作紀錄的搜尋及匯出支援前導零與全形番號。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.26.1737">
       <header class="update-card__header">
         <div>

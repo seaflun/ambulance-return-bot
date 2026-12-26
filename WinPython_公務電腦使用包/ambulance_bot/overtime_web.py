@@ -91,7 +91,7 @@ from .overtime_rules import (
     valid_result,
 )
 from .overtime_worker_dispatch import record_worker_state, claim_worker_job
-from .overtime_worker_results import saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
+from .overtime_worker_results import adjacent_rows, saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
 
 
 from .overtime_corrections import ensure_operations, operation, operation_rows, log_value, duty_cell, hour_spans
@@ -633,7 +633,9 @@ def _make_month_reader(storage, logger, response):
         nonlocal previous_report
         def first_row():
             saved = saved_preview(db,month)
-            if not saved or (row and row["result"] and saved["updated"]<=row["updated"]):
+            # Only a replacement report supersedes a readback. Timeouts and
+            # cancellations advance the job clock, not the saved report stamp.
+            if not saved or (row and row["result"] and saved["updated"]<=(row["stamp"] or 0)):
                 return None
             try:
                 red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[month]
@@ -641,7 +643,7 @@ def _make_month_reader(storage, logger, response):
                     red = None
             except (OSError,ValueError,KeyError,TypeError):
                 red = None
-            return preview_report(month,saved,red,hour_limits(db,month))
+            return preview_report(month,saved,red,hour_limits(db,month),adjacent_rows(db,month))
 
         if not row:
             return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month),
@@ -676,7 +678,7 @@ def _make_month_reader(storage, logger, response):
                       limits=limits, annual=annual, result=result,
                       canPreviewSaved=row["state"]=="cancelled" and correction_source(row),
                       publicReasons=public_reasons, restReasons=day_reasons(db, month, result))
-        if not result or row["state"]=="done":
+        if not result or row["state"] in ("done","failed","cancelled"):
             preview = first_row()
             if preview:
                 values["dutyPreview"] = preview
@@ -1309,16 +1311,16 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             operation(db,month,now,actor,actions[action],"超勤管理",before=old,target=new,after=new)
 
     def expire(db, now):
-        db.execute("UPDATE months SET state='failed',info='查詢逾時，請確認公務機是否上線',lease='' "
-                   "WHERE " + _EXPIRED_MONTH, _expired_cutoffs(now))
+        db.execute("UPDATE months SET state='failed',updated=?,info='查詢逾時，請確認公務機是否上線',lease='' "
+                   "WHERE " + _EXPIRED_MONTH, (now,*_expired_cutoffs(now)))
 
     def team_row(db, now):
-        db.execute("UPDATE team SET state='failed',lease='',info=CASE "
+        db.execute("UPDATE team SET state='failed',updated=?,lease='',info=CASE "
                    "WHEN state='confirmed' THEN '等候接單逾時，未執行。請重新預覽。' "
                    "WHEN state='ready' THEN '預覽已過期，請重新預覽。' "
                    "ELSE '逾時，請先回查，勿重送' END "
                    "WHERE (state IN ('queued','confirmed','ready') AND updated<?) "
-                   "OR (state IN ('previewing','writing') AND updated<?)", (now-600, now-1200))
+                   "OR (state IN ('previewing','writing') AND updated<?)", (now,now-600,now-1200))
         return db.execute("SELECT * FROM team WHERE id=1").fetchone()
 
     @app.post("/task-entry/overtime/team", endpoint="console_ot_team")
@@ -1666,7 +1668,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         if name in prior and prior[name][day-1]!=value:
                             operation(db,month,now,actor,"班表來源差異",selected,job=batch,number=no,name=name,day=day,
                                       before=prior[name][day-1] or "上班",target=value or "上班",after=value or "上班")
-                saved.update(reference=reference,source="Excel")
+                saved.update(reference=reference,source="Excel",referenceAt=now,referenceStale=False)
                 save_preview(db,month,saved)
             return response()
         if data.get("action") == "restPlan":
@@ -1864,7 +1866,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action == "cancel":
                 if not row or row["job"] != data.get("job") or row["state"] not in ("queued","running"):
                     abort(409)
-                db.execute("UPDATE months SET state='cancelled',lease='',info='已取消' WHERE month=?", (month,))
+                db.execute("UPDATE months SET state='cancelled',updated=?,lease='',info='已取消' WHERE month=?", (now,month))
                 return response()
             if action in ("query","duty","restSheet","missing"):
                 check_selected_book(db,month)
