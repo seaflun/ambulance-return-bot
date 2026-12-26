@@ -55,7 +55,7 @@ async function books(action="books"){
     sheetOnly=result.mounted&&!result.selected&&!result.files.length;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
       result.selected?(action==="selectBook"?"已儲存當月勤務表，請按「重新讀取 Excel」更新比對，或查詢全隊。":""):
-      result.files.length?"找不到指定檔案，請選擇勤務表":"本月尚無 Excel 勤務表，可開啟「預排與校正」查看 GSheet。";
+      result.files.length?"找不到指定檔案，請選擇勤務表":"本月尚無 Excel 勤務表，可使用「預排與校正」依 GSheet 預排登打。";
   }catch(e){
     if(seq!==bookSeq)return;
     if(e.bookProblem)return blockBook(e.bookProblem);
@@ -304,10 +304,17 @@ function showTeamTarget(){
     $("teamHelp").textContent="只讀取勤務基準表第一列，依姓名對應當月 GSheet 番號。未核對 Excel，不同步停休，也不會登打。";
     return;
   }
+  if(target.mode==="sheetInitial"){
+    $("teamPreview").textContent="預覽 GSheet 預排";
+    $("teamConfirm").classList.toggle("destructive",false);
+    $("teamConfirm").textContent="確認依 GSheet 登打";
+    $("teamHelp").textContent="依 GSheet 當月輪休基準表及勤務系統姓名、職稱，只補空白。上班日 08:00 起暫排 2 小時，116 年起幹部 4 小時。請核對預覽後再確認。";
+    return;
+  }
   if(target.mode==="sheet"){
     $("teamConfirm").hidden=true;
     $("teamPreview").textContent="讀取 GSheet";
-    $("teamHelp").textContent="只查看當月輪休基準表，按姓名核對上月名冊。備妥 Excel 後請重新搜尋並預覽，才能正式預排。";
+    $("teamHelp").textContent="只查看當月輪休基準表，按姓名核對上月名冊。要登打請切換到「GSheet 預排」。";
     return;
   }
   if(["history","pending"].includes(target.mode)){
@@ -452,7 +459,7 @@ $("cleanupList").onchange=()=>{
   $("teamConfirm").textContent=(["rest","schedule"].includes(teamTarget().mode)?"確認校正 ":"確認刪除 ")+count+" 筆";
 };
 function teamLabel(r){
-  const mode={dutyView:"勤務系統唯讀查詢",sheet:"GSheet 唯讀預覽",initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
+  const mode={sheetInitial:"GSheet 預排登打",dutyView:"勤務系統唯讀查詢",sheet:"GSheet 唯讀預覽",initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
   const state={confirmed:"等待超勤 Worker 接單",queued:"等待預覽",previewing:"預覽中",
     ready:"預覽有效 10 分鐘",writing:"已接單，執行中",failed:"作業未完成",done:"作業已結束，請核對結果"}[r.state]||"";
   const time=r.updated?new Date(r.updated*1000).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"";
@@ -622,12 +629,11 @@ function openTeam(dutyView){
   const modes=$("teamMode"),initial=$("initialMode");
   $("dutyViewMode").hidden=!sheetOnly;
   initial.value=sheetOnly?"sheet":"initial";
-  initial.textContent=sheetOnly?"全隊班表預排（唯讀）":"全隊班表預排";
-  $("initialHint").textContent=sheetOnly?"尚無 Excel，先查看 GSheet":"依 Excel 輪休基準表，只補空白";
+  initial.textContent=sheetOnly?"查看 GSheet":"Excel 預排";
+  $("initialHint").hidden=true;
   for(const group of modes.children)group.hidden=sheetOnly&&!group.contains(initial);
-  if(sheetOnly){
-    for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===(dutyView?$("dutyViewMode"):initial)));
-  }
+  const active=dutyView?$("dutyViewMode"):sheetOnly?$("sheetInitial"):initial;
+  for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===active));
   $("teamDialog").showModal();
   teamRequest(dutyView?"preview":"read");
   if(!sheetOnly)loadTeamCounts();
@@ -644,6 +650,10 @@ $("teamDialog").onclose=()=>{countSeq++;resetTeam();teamBusy=false;};
 $("teamPreview").onclick=()=>teamRequest("preview");
 $("teamConfirm").onclick=()=>{
   if(!reviewed)return;
+  if(teamTarget().mode==="sheetInitial"){
+    const {month,leader}=teamTarget();
+    if(!leader||!confirm(month+" 月初預排 · "+leader+"\n來源：GSheet 當月輪休基準表\n\n將逐人補登勤務系統空白欄位，確定執行？"))return;
+  }
   if(teamTarget().mode==="initial"){
     const {month,leader}=teamTarget(), book=$("bookPick").value;
     if(!book||!leader||!confirm(month+" 月初預排 · "+leader+"\nExcel："+book+"\n\n將依預覽逐人補登空白欄位，確定執行？"))return;

@@ -130,7 +130,10 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
-        managed = team["mode"] in ("initial","sheet","dutyView","rest","rotation","schedule")
+        managed = team["mode"] in ("initial","sheetInitial","sheet","dutyView","rest","rotation","schedule")
+        sheet_initial = team["mode"]=="sheetInitial"
+        if sheet_initial and (not independent or data.get("sheetInitial") is not True):
+            return response(task=None)
         view = {"sheet":"sheetPreview","dutyView":"dutyView"}.get(team["mode"])
         if view and (not independent or data.get(view) is not True or team["state"]!="queued"):
             return response(task=None)
@@ -148,13 +151,13 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         cleanup = team["mode"] in ("cleanup","rotation")
         if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
             return response(task=None)
-        if not view and mounted and book_block_reason:
+        if not (view or sheet_initial) and mounted and book_block_reason:
             reason = book_block_reason(db,team["month"])
             if reason:
                 db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?", (now,reason,team["job"]))
                 return response(task=None)
         preview = team["state"] == "queued"
-        extra = dict(nasBook=mounted)
+        extra = dict(nasBook=mounted and not sheet_initial)
         if team["mode"]=="sheet":
             year,month = map(int,team["month"].split("-"))
             previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"

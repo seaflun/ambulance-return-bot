@@ -67,6 +67,14 @@ test("月初預排再次顯示月份、幹部與檔名，取消確認不送出",
   assert.match(prompts[0],/115-12.*甲\nExcel：測試勤務表.xlsm/);
   nodes.teamConfirm.onclick();
   assert.deepEqual(calls,["confirm"]);
+  nodes.bookPick.value="";
+  ctx.teamTarget=()=>({mode:"sheetInitial",month:"116-01",leader:"甲"});
+  nodes.teamConfirm.onclick();
+  assert.match(prompts[2],/116-01.*甲\n來源：GSheet/);
+  assert.deepEqual(calls,["confirm"]);
+  ctx.confirm=()=>true;
+  nodes.teamConfirm.onclick();
+  assert.deepEqual(calls,["confirm","confirm"]);
 });
 
 test("切換分類清除選擇，只讀取狀態，執行中禁止切換",()=>{
