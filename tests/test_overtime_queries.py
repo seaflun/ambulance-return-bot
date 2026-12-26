@@ -23,6 +23,13 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         self.assertEqual(p["warnings"][15],"內勤應登連△")
         self.assertEqual(p["warnings"][16],"內勤應登連○")
         self.assertEqual(len(p["warnings"]),11)
+        updated = list(rows[0][2])
+        for day in p["warnings"]:
+            updated[day-1] = "連○" if day in (16,17,23,24) else "連△"
+        saved["firstRows"]=[[23,"測試甲",updated]]
+        corrected=preview_report("116-01",saved,[16,17,23,24],{})["people"][0]
+        self.assertFalse(corrected["warnings"])
+        self.assertFalse(corrected["differences"])
         saved["reference"]=[[23,"測試乙",rows[0][2]]]
         unmatched=preview_report("116-01",saved,None,{})
         self.assertEqual(unmatched["missing"],["測試乙"])

@@ -4519,6 +4519,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(**caps,sheetPreview=True).json["task"])
         task=agent(**caps,dutyView=True).json["task"]
         self.assertEqual(task["mode"],"dutyView")
+        self.assertNotIn("officeRule",task)
         self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,text="唯讀").status_code,200)
         self.assertFalse(duty_view("read").json["can_confirm"])
         self.assertNotEqual(duty_view("confirm",job=task["job"]).status_code,200)
@@ -4529,6 +4530,8 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(**caps,sheetPreview=True).json["task"])
         task=agent(**caps,sheetInitial=True).json["task"]
         self.assertFalse(task["nasBook"])
+        self.assertEqual(task["officeRule"]["month"],"116-01")
+        self.assertEqual(task["officeRule"]["minimum"],7)
         self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,text="預排").status_code,200)
         self.assertTrue(initial("read").json["can_confirm"])
         self.assertEqual(initial("confirm",job=task["job"]).status_code,200)

@@ -420,8 +420,16 @@ def preview_report(month,saved,red,limits):
                                 limits.get("leaveDays",7),limits.get("publicMin",8))
             warnings = info.get("errors",{})
         differences = {}
+        converted = set()
+        if plan and red is not None and any(v in ("連△","連○") for v in top):
+            source = office_leave(dict(top=plan,lower=[""]*len(plan),details={}),month,set(red),None,None,
+                                  limits.get("leaveDays",7),limits.get("publicMin",8))
+            converted = set(source["days"])
         for i,expected in enumerate(plan or [],1):
             actual = top[i-1].strip()
+            if (i in converted and expected in ("△","○")
+                    and actual==("連○" if i in red else "連△")):
+                continue
             if expected!=actual and not (not expected and re.fullmatch(r"休\d+",actual)):
                 differences[i] = expected or "未排假"
         people.append(dict(number=no,name=name,top=top,warnings=warnings,differences=differences,

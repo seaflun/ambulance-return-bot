@@ -7,7 +7,7 @@ from time import monotonic
 
 from flask import abort
 
-from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback
+from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
 from .overtime_corrections import review_current
 from .overtime_rules import bind_current, safe_result, stop_settings
 
@@ -158,6 +158,13 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 return response(task=None)
         preview = team["state"] == "queued"
         extra = dict(nasBook=mounted and not sheet_initial)
+        if team["mode"] in ("initial","sheetInitial"):
+            period = team["month"]
+            try:
+                red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[period]
+            except (OSError,ValueError,TypeError,KeyError):
+                red = None
+            extra["officeRule"] = dict(month=period,red=red,minimum=hour_limits(db,period).get("leaveDays",7))
         if team["mode"]=="sheet":
             year,month = map(int,team["month"].split("-"))
             previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"
