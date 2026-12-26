@@ -283,6 +283,149 @@ def stop_slots(span, hours):
     return []
 
 
+def stop_paid(stats, total):
+    if (len(stats)==1 and len(stats[0])==2 and type(stats[0][0])==int and stats[0][0]==total
+            and type(stats[0][1])==int and 0<=stats[0][1]<=total):
+        return stats[0][1]
+    return None
+
+
+def stop_balance(p, limits):
+    """Reconcile the whole duty month before attributing any missing stop hours."""
+    basic, duty, overtime = (p.get(k) for k in ("basic_hours","duty_hours","overtime_hours"))
+    if (type(basic)!=int or type(duty) not in (float,int)
+            or type(overtime) not in (float,int) or not 0<=basic<=744 or not 0<=duty<=744
+            or any("停休審核狀態待核" in w for w in p.get("warnings",[]))):
+        return None
+    day_keys = {str(day) for day in range(1,len(p["top"])+1)}
+    if len(p["lower"])!=len(day_keys) or any(
+            not isinstance(p[k],dict) or p[k].keys()-day_keys for k in ("stats","approvals","details")):
+        return None
+    # Match reconcileHours in overtime_sheet.js, including hourly and non-duty leave.
+    credit = worked = rest = extra = deducted = stopped = known = 0
+    missing = {}
+    for day, (upper,lower) in enumerate(zip(p["top"],p["lower"]),1):
+        text = re.sub(r"\s|\ufe0f","",upper).replace("請","△")
+        tokens = re.findall(r"連[○補△❤喪病公]|[休停□●公補△][0-9]+|[○⊙消△補❤喪病公]", text)
+        if not text or "".join(tokens)!=text:
+            return None
+        worked += any(t.startswith("休") for t in tokens)
+        total = 0
+        for t in tokens:
+            if t in ("公","連公"):
+                extra += 8
+            elif t=="補":
+                credit += limits.get("compCredit",12)
+            elif t in ("△","❤","喪","病"):
+                credit += limits.get("dailyCredit",8)
+            elif t.startswith("連") and t!="連○":
+                credit += limits.get("officeCredit",8)
+            elif t[1:].isdigit():
+                if len(t)>3 or (t!="休0" and not 1<=int(t[1:])<=24):
+                    return None
+                h = int(t[1:])
+                if t[0]=="停":
+                    total += h
+                elif t[0]=="休":
+                    rest += h
+                elif t[0]=="□":
+                    extra += h
+                elif t[0] in "●補△":
+                    deducted += h
+        key = str(day)
+        stats, approvals = p["stats"].get(key,[]), p["approvals"].get(key,[])
+        entries = [r for r in p["details"].get(key,[]) if r and r[0]=="停休"]
+        if not (total or "停" in lower or stats or approvals or entries):
+            continue
+        amounts = re.findall(r"停([0-9]{1,2})(?!\d)",lower)
+        if (not 1<=total<=24 or len(amounts)!=lower.count("停") or any(int(h)==0 for h in amounts)
+                or total!=sum(map(int,amounts))):
+            return None
+        stopped += total
+        slots = set()
+        for row in entries:
+            if len(row)<3 or not re.fullmatch(r"[0-9]{1,2}",str(row[2])):
+                return None
+            span = stop_slots(row[1],int(row[2]))
+            if not span or slots.intersection(span):
+                return None
+            slots.update(span)
+        # Older monthly snapshots have no detail rows at all. The two daily totals
+        # must still agree. Never ignore a missing or partial day in a detailed month.
+        if p["details"] and len(slots)!=total:
+            return None
+        choice = p.get("stopChoices",{}).get(key,{})
+        if choice.get("conflict"):
+            return None
+        paid = stop_paid(stats,total)
+        if stats and paid is None:
+            return None
+        if approvals:
+            if (any(len(a)<2 or type(a[0])!=int or a[0]<=0 or a[1] not in ("補休","超勤加班費")
+                    for a in approvals) or sum(a[0] for a in approvals)!=total):
+                return None
+            approved = sum(a[0] for a in approvals if a[1]=="超勤加班費")
+            if paid is not None and paid!=approved:
+                return None
+            paid = approved
+        if paid is not None:
+            known += total-paid
+        elif choice.get("fallback") and choice.get("use"):
+            known += total if choice["use"]=="補休" else 0
+        else:
+            missing[key] = total
+    if (not stopped or worked!=p.get("workdays") or p.get("rest_total") not in (None,rest)
+            or worked*24-rest-deducted+extra+stopped!=duty):
+        return None
+    comp = duty+credit+deducted-basic-overtime
+    remaining = comp-known
+    if not 0<=remaining<=sum(missing.values()) or int(comp)!=comp:
+        return None
+    return int(comp),stopped,int(remaining),missing
+
+
+def estimate_stops(p, limits, *, pending=None):
+    balance = stop_balance(p,limits)
+    if not balance:
+        return None
+    comp,stopped,remaining,missing = balance
+    # Historical queries flagged every missing detail. A reconciled, single-purpose
+    # official statistic settles only the use. Keep missing time and reason warnings.
+    if pending is not None and not p["details"]:
+        for day,rows in p["stats"].items():
+            if (rows and not p["approvals"].get(day)
+                    and stop_paid(rows,rows[0][0]) in (0,rows[0][0])):
+                pending.discard(int(day))
+    if not missing:
+        return None
+    # Even a single filing may be split. Only the two endpoints fix every missing hour.
+    days = {}
+    if remaining in (0,sum(missing.values())):
+        days = dict.fromkeys(missing,"補休" if remaining else "超勤加班費")
+    return dict(comp=comp,paid=stopped-comp,days=days)
+
+
+def project_stops(db, month, people, limits):
+    """Use current rules and manual choices without storing deductions as official evidence."""
+    copies = [dict(p) for p in people]
+    for person,key,choice in stop_settings(db,month,copies):
+        person.setdefault("stopChoices",{})[key] = choice
+    for person in copies:
+        pending = set(person["pending"])
+        for key,choice in person.get("stopChoices",{}).items():
+            if choice["use"]:
+                if choice["conflict"]:
+                    pending.add(int(key))
+                elif choice["fallback"]:
+                    pending.discard(int(key))
+        estimate = estimate_stops(person,limits,pending=pending)
+        if estimate:
+            person["stopEstimate"] = estimate
+            pending.difference_update(map(int,estimate["days"]))
+        person["pending"] = sorted(pending)
+    return copies
+
+
 def stop_entries(p, day, plan):
     """Duty details establish events. Other sources only reconcile hours and purpose."""
     k = str(day)
@@ -316,20 +459,23 @@ def stop_entries(p, day, plan):
     unknown = "用途待核"
     use = unknown
     conflict = bool(choice.get("conflict") or lower!=top or invalid)
-    if stats and (len(stats)!=1 or stats[0][0]!=total or not 0<=stats[0][1]<=total):
+    reported = stop_paid(stats,total)
+    if stats and reported is None:
         flags.append("統計時數不符")
         conflict = True
     if approvals:
         paid = sum(a[0] for a in approvals if a[1]=="超勤加班費")
-        if sum(a[0] for a in approvals)!=total or (stats and stats[0][1]!=paid):
+        if sum(a[0] for a in approvals)!=total or (stats and reported!=paid):
             flags.append("核准單與統計或勤務不符")
             conflict = True
         if len({a[1] for a in approvals})==1:
             use = approvals[0][1]
-    elif stats and len(stats)==1 and stats[0][1] in (0,total):
-        use = "超勤加班費" if stats[0][1] else "補休"
-    elif choice.get("fallback"):
+    elif reported in (0,total):
+        use = "超勤加班費" if reported else "補休"
+    elif choice.get("fallback") and choice.get("use"):
         use = choice.get("use")
+    elif not stats:
+        use = p.get("stopEstimate",{}).get("days",{}).get(k,unknown)
     if day in p.get("pending",[]) and not choice.get("fallback") and (approvals or not details or p["role"]=="分隊長"):
         conflict = True
     for span,h,reason in parsed:
@@ -351,8 +497,11 @@ def stop_entries(p, day, plan):
             warn.append("與原排休息時段不符")
         elif not re.search("[○⊙]",p["top"][day-1]) and not isinstance(plan,list):
             warn.append("原排時段待核")
+        source = "勤務明細" if details else "基準表日計"
+        if purpose!=unknown and k in p.get("stopEstimate",{}).get("days",{}):
+            source += "（用途依工時推算）"
         yield dict(span=span,raw=h,hours=0 if invalid else h,reason=reason,use=purpose,
-                   slots=slots,warning="、".join(dict.fromkeys(warn)),source="勤務明細" if details else "基準表日計")
+                   slots=slots,warning="、".join(dict.fromkeys(warn)),source=source)
 
 
 def stop_report(months, overrides):

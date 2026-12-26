@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-monthly-limit-1226a') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-public-notes-1226') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-monthly-limit-1226a') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-attendance-1227') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-attendance-1227') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -60,7 +60,7 @@
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
         <label class="picker officer"><svg aria-hidden="true"><use href="#ot-user"/></svg>查詢幹部<select id="leader" disabled></select></label>
-        <button disabled id="query" class="primary" title="同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊"><svg aria-hidden="true"><use href="#ot-refresh"/></svg><span id="queryLabel">查詢全隊</span></button>
+        <button disabled id="query" class="primary" title="同步所選月份的差勤後查詢全隊，符合日期時另同步停補休時數"><svg aria-hidden="true"><use href="#ot-refresh"/></svg><span id="queryLabel">查詢全隊</span></button>
         <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
       </div>
     </div>
@@ -80,7 +80,7 @@
           <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span>{% if not console %}<button type="button" id="restartWorker" disabled>重啟超勤</button>{% endif %}</div>
           <small id="workerFault" hidden></small>
           <div id="dailyState" role="status"></div>
-          <small>台灣時間 · 同步本月 1 日至當日的停補休時數，每月 1 至 5 日另同步上月整月。公務機忙碌時當日補跑</small>
+          <small>台灣時間 · 每次先同步差勤再讀取基準表。另同步本月 1 日至當日的停補休時數，每月 1 至 5 日加查上月整月。公務機忙碌時當日補跑</small>
           <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
         </div>
       </details>
@@ -146,7 +146,7 @@
     </section>
     <section id="dutySummary" class="panel" hidden aria-label="勤務第一列預覽"></section>
     <section id="empty" class="panel"><div class="icon"><svg><use href="#calendar"/></svg></div><h2>這個月尚未查詢</h2>
-      <p>選擇幹部與月份後按「查詢全隊」。公務機先同步本月 1 日至當日的停補休時數，每月前五日查上月時同步整月，其餘月份僅查詢。再比對基準表、停休統計與 Excel 排休。不自動登入本人差勤，必要時可補查或手動設定請假時段。</p></section>
+      <p>選擇幹部與月份後按「查詢全隊」。公務機會先同步所選月份的差勤，完成後才讀取基準表。查本月時另同步 1 日至當日的停補休時數，每月前五日查上月時另同步整月。停休統計缺漏時，會依工時推算用途，無法分配到各日的紀錄仍待核。全隊查詢不自動登入本人差勤，待核項目可另行補查或手動設定。</p></section>
     <div id="results" hidden>
           <div id="metrics" role="group" aria-label="人員篩選"></div>
       <section class="completion" aria-label="全隊完成進度">
@@ -174,7 +174,7 @@
           <div id="persons" hidden>
             <article id="detail">
               <div class="row"><div><h2 id="name"></h2><span id="role"></span></div><div class="row">
-                <button id="duty" title="用本人勤務帳號查詢基準表、休息明細與停休統計">查詢個人勤務管理系統</button>
+                <button id="duty" title="由所選幹部同步差勤，再用本人帳號查詢基準表、休息明細與停休統計">查詢個人勤務管理系統</button>
                 <button id="verify" title="用本人入口網帳號查詢公假與停休核准單">本人差勤輔助查詢</button>
               </div></div>
               <p id="summary"></p><div id="warnings"></div>

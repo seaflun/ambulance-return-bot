@@ -736,6 +736,130 @@ class OvertimeConcurrencyTests(unittest.TestCase):
 
 
 class StopReportTests(unittest.TestCase):
+    def test_hours_estimate_unique_and_split(self):
+        from ambulance_bot.overtime_rules import estimate_stops
+        p = dict(self.p,top=["休2停2","○","△"]+["○"]*28,lower=["停2"]+[""]*30,
+                 stats={},pending=[1],workdays=1,rest_total=2,duty_hours=24,basic_hours=24,overtime_hours=8)
+        self.assertEqual(estimate_stops(p,{}),dict(comp=0,paid=2,days={"1":"超勤加班費"}))
+        self.assertEqual(estimate_stops(p,{"dailyCredit":10}),dict(comp=2,paid=0,days={"1":"補休"}))
+        p.update(top=["休2停1","○停1","△"]+["○"]*28,lower=["停1","停1"]+[""]*29,
+                 details={str(d):[["停休","08–09","1","勤務"]] for d in (1,2)},pending=[1,2],overtime_hours=7)
+        self.assertEqual(estimate_stops(p,{}),dict(comp=1,paid=1,days={}))
+        p["stats"]={"1":[[1,0]]}
+        self.assertEqual(estimate_stops(p,{})["days"],{"2":"超勤加班費"})
+        p["approvals"]={"1":[[1,"超勤加班費","08:00–09:00","勤務"]]}
+        self.assertIsNone(estimate_stops(p,{}))
+        p["stats"]={}
+        self.assertEqual(estimate_stops(p,{})["days"],{"2":"補休"})
+
+    def test_estimated_stop_projected_not_saved(self):
+        import sqlite3
+        from ambulance_bot.overtime_rules import project_stops
+        self.p.update(top=["休2停2"]+["○"]*30,lower=["停2"]+[""]*30,
+                      pending=[1],stats={},workdays=1,rest_total=2,duty_hours=24,basic_hours=16,overtime_hours=6)
+        raw = self.p
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE monthly_annotations(month,ref,text,revision)")
+            def read():
+                return project_stops(db,"115-12",[raw],{})[0]
+            self.p = self.data["people"][0] = read()
+            self.assertEqual(self.p["pending"],[])
+            self.assertEqual(self.p["stopEstimate"]["days"],{"1":"補休"})
+            self.assertEqual(self.report()["comp"],2)
+            self.assertIn("工時推算",self.report()["rows"][0]["source"])
+            self.assertEqual((raw["pending"],raw["stats"],raw["approvals"]),([1],{},{}))
+            self.assertNotIn("stopEstimate",raw)
+            self.assertNotIn("stopChoices",raw)
+            ref = self.p["stopChoices"]["1"]["ref"]
+            db.execute("INSERT INTO monthly_annotations VALUES('115-12',?,'超勤加班費',1)",(ref,))
+            self.assertNotIn("stopEstimate",read())
+            self.assertEqual(read()["stopChoices"]["1"]["use"],"超勤加班費")
+            raw["stats"]={"1":[[2,0]]}
+            self.assertEqual(read()["pending"],[1])
+
+    def test_hours_estimate_rejects_unverified_month(self):
+        from ambulance_bot.overtime_rules import estimate_stops
+        p = dict(self.p,top=["休2停2","補","連△","公","休2△2●2"]+["○"]*26,
+                 lower=["停2"]+[""]*30,stats={},pending=[1],workdays=2,rest_total=4,
+                 duty_hours=50,basic_hours=64,overtime_hours=10)
+        self.assertEqual(estimate_stops(p,{})["days"],{"1":"超勤加班費"})
+        for change in (dict(basic_hours=None),dict(workdays=1),dict(rest_total=5),dict(duty_hours=49),
+                       dict(overtime_hours=11),dict(overtime_hours=7),dict(overtime_hours=9.5),
+                       dict(top=p["top"][:-1]+["未明"]),dict(lower=["停1"]+[""]*30),
+                       dict(details={"1":[["停休","08–09","1","勤務"]]}),
+                       dict(details={"1":[["停休","09–10","1","事由"]]*2}),dict(stats={"1":[[2,None]]}),
+                       dict(warnings=["1日停休審核狀態待核"])):
+            with self.subTest(change=change):
+                self.assertIsNone(estimate_stops(dict(p,**change),{}))
+        self.assertEqual(estimate_stops(dict(p,overtime_hours=9),{}),dict(comp=1,paid=1,days={}))
+        self.assertEqual(estimate_stops(p,{"compCredit":13,"officeCredit":9})["days"],{"1":"補休"})
+
+    def test_archived_daily_totals_infer_use_without_inventing_detail(self):
+        from ambulance_bot.overtime_rules import estimate_stops,stop_entries
+        p = dict(self.p,top=["○停2","休2"]+["○"]*28,lower=["停2"]+[""]*29,
+                 stats={},details={},pending=[],workdays=1,rest_total=2,duty_hours=24,
+                 basic_hours=16,overtime_hours=6)
+        for role in ("隊員","分隊長"):
+            estimate = estimate_stops(dict(p,role=role),{})
+            self.assertEqual(estimate,dict(comp=2,paid=0,days={"1":"補休"}))
+            item, = stop_entries(dict(p,stopEstimate=estimate),1,None)
+            self.assertEqual((item["use"],item["slots"],item["reason"]),("補休",[],""))
+            self.assertIn("缺勤務明細",item["warning"])
+            self.assertEqual(item["source"],"基準表日計（用途依工時推算）")
+        self.assertIsNone(estimate_stops(dict(p,lower=["停1"]+[""]*29),{}))
+        self.assertIsNone(estimate_stops(dict(p,details={"2":[["休息","08–10","2",""]]}),{}))
+
+    def test_archived_statistics_need_matching_month_before_clearing_pending_use(self):
+        import sqlite3
+        from ambulance_bot.overtime_rules import project_stops,stop_entries
+        p = dict(self.p,top=["○停2","休2"]+["○"]*28,lower=["停2"]+[""]*29,
+                 details={},pending=[1],workdays=1,rest_total=2,duty_hours=24,basic_hours=16,overtime_hours=6)
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE monthly_annotations(month,ref,text,revision)")
+            def read(**updates):
+                return project_stops(db,"115-11",[dict(p,**updates)],{})[0]
+            checked = read()
+            self.assertEqual(checked["pending"],[])
+            self.assertNotIn("stopEstimate",checked)
+            item, = stop_entries(checked,1,None)
+            self.assertEqual((item["use"],item["source"]),("補休","基準表日計"))
+            self.assertIn("時段待核",item["warning"])
+            self.assertIn("事由待補",item["warning"])
+            self.assertEqual(p["pending"],[1])
+            for change in (dict(overtime_hours=8),dict(stats={"1":[[2,1]]},overtime_hours=7),
+                           dict(details={"2":[["休息","08–10","2",""]]}),dict(lower=["停1"]+[""]*29),
+                           dict(lower=["停2停 1"]+[""]*29),dict(lower=["停2停0"]+[""]*29),
+                           dict(stats={"1":[[2,0]],"31":[[1,1]]}),dict(approvals={"31":[[2,"補休"]]}),
+                           dict(warnings=["停休審核狀態待核"])):
+                with self.subTest(change=change):
+                    self.assertEqual(read(**change)["pending"],[1])
+
+    def test_zero_rest_is_still_a_workday(self):
+        from ambulance_bot.overtime_rules import estimate_stops
+        p = dict(self.p,top=["○停2","休0"]+["○"]*29,lower=["停2"]+[""]*30,
+                 stats={},pending=[1],workdays=1,rest_total=0,duty_hours=26,basic_hours=24,overtime_hours=2)
+        self.assertEqual(estimate_stops(p,{}),dict(comp=0,paid=2,days={"1":"超勤加班費"}))
+        p["top"][1]="休0停0"
+        self.assertIsNone(estimate_stops(p,{}))
+
+    def test_sync_progress_and_failure_keep_previous_result(self):
+        import sqlite3
+        from ambulance_bot.overtime_worker_results import record_month_progress
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE months(job,updated,state,info,result)")
+            db.execute("INSERT INTO months(job,result) VALUES('job','saved')")
+            db.execute("CREATE TABLE query_progress(job,code,count,total,number,changed)")
+            db.execute("INSERT INTO query_progress(job,code) VALUES('job','base')")
+            for code,phase in (("syncBase","progress"),("base_sync","failed")):
+                record_month_progress(db,{},dict(code=code),1,"job",phase)
+            state,info,result = db.execute("SELECT state,info,result FROM months").fetchone()
+            self.assertEqual((state,result),("failed","saved"))
+            self.assertIn("差勤同步未確認",info)
+            record_month_progress(db,{},dict(code="base_permission"),2,"job","failed")
+            state,info,result = db.execute("SELECT state,info,result FROM months").fetchone()
+            self.assertEqual((state,result),("failed","saved"))
+            self.assertIn("幹部",info)
+
     def setUp(self):
         self.p = dict(name="測試甲", number="1", personId="a", role="隊員",
                       top=["○停2","休2","⊙停1"], lower=["停2","","停1"],
@@ -778,6 +902,10 @@ class StopReportTests(unittest.TestCase):
         self.assertEqual(r["unplaced"],2)
 
     def test_missing_and_conflicting(self):
+        self.p["stats"]={"1":[[2,None]]}
+        unresolved=self.report()
+        self.assertEqual(unresolved["pending"],2)
+        self.assertIn("統計時數不符",unresolved["rows"][0]["warning"])
         self.p["lower"][0]="停1"
         self.p["stats"]={}
         self.p["details"]["1"][0][2]="1"
@@ -939,6 +1067,43 @@ class OvertimeQueryTests(unittest.TestCase):
         self.assertEqual(json.loads(saved["result"]),fresh)
         self.assertIn("Excel",saved["info"])
         self.assertIn("部分",saved["info"])
+
+    def test_missing_claim_uses_month_balance_without_changing_raw_data(self):
+        from ambulance_bot.overtime_worker_dispatch import claim_worker_job
+        from ambulance_bot.overtime_worker_results import finish_month_job
+        from ambulance_bot.overtime_queue import enqueue
+        db = self.db
+        person = dict(name="甲",number="28",role="隊員",personId="a"*32,workdays=1,rest_total=2,
+                      top=["休2停2","補"]+["○"]*29,lower=["停2"]+[""]*30,duty_hours=24,
+                      basic_hours=24,overtime_hours=8,stats={},approvals={},warnings=[],pending=[1],
+                      details={"1":[["停休","08–10","2","勤務"]]},reports=[""]*3,summary="",plan={},
+                      moves=[],gaps={},capacity={},notes={})
+        result = dict(month="115-12",people=[person],queried="2026-12-25T08:00:00",rule={})
+        db.execute("INSERT INTO hour_limits VALUES('115',?)",(json.dumps(dict(compCredit=10)),))
+        db.execute("INSERT INTO months VALUES('115-12','old','done','',1,'{}',?,7,'')",(json.dumps(result),))
+        enqueue(db,dict(action="missing",month="115-12"),1,"job")
+        data=dict(channel="independent",books=True,pid=42,version="2026.12.21.2201",leaders=["甲"])
+        db.execute("INSERT INTO query_worker VALUES(1,42,?,'idle',10,'')",(data["version"],))
+        task = claim_worker_job(db,data,10,None,book_root=Path(self.folder),storage=lambda:Path(self.folder),
+                                response=dict,rest_edges=lambda *_:{},book_block_reason=lambda *_:"")["task"]
+        self.assertEqual(task["previous"]["people"][0].pop("stopBalance"),dict(comp=2,hours={"1":2}))
+        self.assertEqual(task["previous"],result)
+        row = db.execute("SELECT * FROM months").fetchone()
+        finish_month_job(db,row,dict(result=result),11,"job",response=dict)
+        row = db.execute("SELECT * FROM months").fetchone()
+        self.assertEqual(json.loads(row["result"]),result)
+        self.assertNotIn("停休待查",row["info"])
+        view = self.read_month(db,"115-12",row,12).json["result"]["people"][0]
+        self.assertEqual(view["pending"],[])
+        self.assertEqual(view["stopEstimate"]["days"],{"1":"補休"})
+        self.assertEqual(self.web.stop_history(db,"115-12",False)[0][0]["people"][0]["stopEstimate"],view["stopEstimate"])
+        db.execute("INSERT INTO monthly_annotations(month,ref,text,revision) VALUES('115-12',?,'補休',1)",
+                   (view["stopChoices"]["1"]["ref"],))
+        person.update(stats={"1":[[2,2]]},pending=[])
+        finish_month_job(db,row,dict(result=result),12,"job",response=dict)
+        saved = db.execute("SELECT * FROM months").fetchone()
+        self.assertIn("仍有停休待查",saved["info"])
+        self.assertEqual(json.loads(saved["result"])["people"][0]["pending"],[])
 
     def test_claim_guard(self):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job
@@ -1233,7 +1398,8 @@ class OvertimeRuleTests(unittest.TestCase):
             with patch.object(web,"fire_month",return_value="115-12"), patch.object(web,"settle_rest") as settle, \
                     patch.object(web,"correction_histories",return_value={("甲","b"):{"16":[1]}}), \
                     patch.object(web,"identity_warnings",return_value=["review"]), patch.object(web,"travel_review"), \
-                    patch.object(web,"stop_settings",return_value=[]), patch.object(web,"attach_manual_notices"), \
+                    patch.object(web,"hour_limits",return_value={}), patch.object(web,"attach_manual_notices"), \
+                    patch.object(web,"project_stops",side_effect=lambda db,m,people,limits:people), \
                     patch.object(web,"attach_office",return_value={"ok":1}):
                 for month in ("115-11","115-12"):
                     self.assertEqual(web._enrich_month_result(None,month,0,result,folder,logger),{"ok":1})
@@ -1324,6 +1490,42 @@ class OvertimeRuleTests(unittest.TestCase):
             attach_manual_notices(db,result)
             self.assertEqual(p["notices"]["2"][0]["state"],"工時不符")
             self.assertNotIn("1",p["notices"])
+
+            # The previous fire day's trip is confirmed even if the next day's
+            # public leave has not been read back alongside a subsequent comp leave.
+            db.execute("UPDATE notice_links SET day=17")
+            top="休1公3休1公3休2補2休12"
+            detail=[["休息","08–09","1",""],["公假","09–12","3",""],["休息","12–13","1",""],
+                    ["公假","13–16","3",""],["休息","16–18","2",""],["補休","18–20","2",""],
+                    ["休息","20–08","12",""]]
+            def mixed(upper=top,lower="公10\n補2",entries=detail,prior=None,hourly=None):
+                p.update(top=[""]*15+["休2",upper],lower=[""]*15+["公1",lower],
+                         details={"16":[["休息","06–08","2",""]],"17":entries},
+                         public_leave={"16":["翌日 07-08"]},hourly_leave=hourly or {},
+                         notices={"16":[prior or {"state":"查無通報"}],"17":[{"state":"查無通報"}]},travel={})
+                attach_manual_notices(db,result)
+                return p["notices"]["17"][0]["state"]
+            self.assertEqual(mixed(),"差勤待核")
+            self.assertEqual(p["travel"],{"16":"auto"})
+            self.assertEqual(p["notices"]["16"][0]["linkedDay"],17)
+            self.assertEqual(p["notices"]["16"][0]["hours"],[])
+            self.assertEqual(p["public_leave"],{"16":["翌日 07-08"]})
+            midnight = dict(upper=top.replace("補2休12","補6休8"),lower="公10\n補6",
+                            entries=detail[:5]+[["補休","18–00","6",""],["休息","00–08","8",""]])
+            self.assertEqual(mixed(**midnight,hourly={"17":["18-翌日 00"]}),"差勤待核")
+            self.assertEqual(p["travel"],{"16":"auto"})
+            self.assertNotEqual(mixed(**midnight,hourly={"17":["18-翌日 01"]}),"差勤待核")
+            self.assertNotIn("16",p["travel"])
+            for change in (dict(lower="公9\n補2"),dict(lower="公10\n補3"),dict(lower="公10\n補2\n公1"),
+                           dict(upper=top.replace("補2","補1")),dict(entries=detail[:5]+detail[6:]),
+                           dict(entries=detail[:5]+[["補休","17–19","2",""]]+detail[6:]),
+                           dict(entries=detail[:5]+[["補休","18–20","1",""]]+detail[6:]),
+                           dict(hourly={"17":["17-19"]})):
+                with self.subTest(change=change):
+                    self.assertNotEqual(mixed(**change),"差勤待核")
+                    self.assertNotIn("16",p["travel"])
+            mixed(prior={"state":"通報衝突","hours":["09-12"]})
+            self.assertNotIn("16",p["travel"])
 
     def test_rest_preview_settled_and_name(self):
         from ambulance_bot.overtime_corrections import correction_items

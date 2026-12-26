@@ -9,7 +9,7 @@ from flask import abort
 
 from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
 from .overtime_corrections import review_current
-from .overtime_rules import bind_current, safe_result, stop_settings
+from .overtime_rules import bind_current, safe_result, stop_settings, stop_balance
 
 
 def record_worker_state(db, data, now, team, hold, *, worker_release, response):
@@ -27,7 +27,7 @@ def record_worker_state(db, data, now, team, hold, *, worker_release, response):
     if detail is not None:
         if (not isinstance(detail,dict)
                 or set(detail)!={"stage","number","reason","version","failures","rollback","event"}
-                or detail["stage"] not in ("claim","fetch","driver","login","base","sheet","members",
+                or detail["stage"] not in ("claim","fetch","driver","login","base","syncBase","sheet","members",
                                            "statistics","portal","notice","finish","startup")
                 or detail["reason"] not in ("startup","timeout","exit")
                 or type(detail["failures"]) is not int or not 1<=detail["failures"]<=3
@@ -283,17 +283,19 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         row = schedule_query(db, now, names)
     if not row:
         return response(task=None)
-    if json.loads(row["command"])["action"]=="duty" and (
-            channel not in ("query","independent") or data.get("personDuty") is not True):
+    command = json.loads(row["command"])
+    if command["action"]=="duty":
+        if channel not in ("query","independent") or data.get("personDuty") is not True:
+            return response(task=None)
+        if "syncLeader" in command and data.get("attendanceSync") is not True:
+            return response(task=None)
+    if command.get("smartBoard") and not data.get("smartSupport"):
         return response(task=None)
-    if json.loads(row["command"]).get("smartBoard") and not data.get("smartSupport"):
-        return response(task=None)
-    if json.loads(row["command"]).get("scheduleRefresh") and (
+    if command.get("scheduleRefresh") and (
             not independent or data.get("scheduleReview") is not True or data.get("staffSupport") is not True):
         return response(task=None)
-    if json.loads(row["command"]).get("teamDays") and not data.get("teamRefresh"):
+    if command.get("teamDays") and not data.get("teamRefresh"):
         return response(task=None)
-    command = json.loads(row["command"])
     command.pop("_reclaimed",None)
     started = monotonic()
     if mounted and book_block_reason and command["action"] in ("query","duty","missing","restSheet"):
@@ -331,8 +333,17 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                (row["month"],row["job"],now,now,"claimed"))
     previous = safe_result(row)
     if previous and command["action"] in ("query","missing","verify"):
-        for p,day,choice in stop_settings(db,row["month"],previous["people"]):
+        people = previous["people"]
+        for p,day,choice in stop_settings(db,row["month"],people):
+            p.setdefault("stopChoices",{})[day] = choice
             if choice["use"] and choice["fallback"]:
                 p.setdefault("manualStops",[]).append(int(day))
+        limits = hour_limits(db,row["month"]) if command["action"]=="missing" else None
+        for p in people:
+            if limits is not None:
+                balance = stop_balance(p,limits)
+                if balance and (balance[3] or not p["details"]):
+                    p["stopBalance"] = dict(comp=balance[2],hours=balance[3])
+            p.pop("stopChoices",None)
     return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                               previous=previous))

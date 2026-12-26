@@ -12,7 +12,42 @@ from flask import abort
 
 from .overtime_attendance import notice_span, travel_duty_matches
 from .overtime_corrections import correction_source
-from .overtime_rules import staff_key, safe_result, valid_notices
+from .overtime_rules import staff_key, safe_result, stop_slots, valid_notices
+
+
+def _public_then_comp(person,day,end,lower):
+    """Only split a mixed cell when duty details prove one separate, adjacent comp leave."""
+    match = re.fullmatch(r"公"+str(end-8)+r"\s*補([1-9]|1\d|2[0-3])",lower)
+    if not match:
+        return False
+    hours = int(match[1])
+    key = str(day)
+    hourly = person.get("hourly_leave",{}).get(key,[])
+    if hourly:
+        finish = end+hours
+        expected = {f"{end:02}-{finish:02}"} if finish<=24 else set()
+        if finish>=24:
+            expected.add(f"{end:02}-翌日 {finish-24:02}")
+        if len(hourly)!=1 or hourly[0].replace(":00","").replace("–","-") not in expected:
+            return False
+    symbols = {"休息":"休","公假":"公","補休":"補"}
+    parts,occupied,comp = [],set(),[]
+    for row in person["details"].get(key,[]):
+        if len(row)<3 or row[0] not in symbols or not re.fullmatch(r"[1-9]|1\d|2[0-4]",str(row[2])):
+            return False
+        slots = stop_slots(row[1],int(row[2]))
+        if not slots or occupied.intersection(slots):
+            return False
+        occupied.update(slots)
+        start = slots[0] if slots[0]>=8 else slots[0]+24
+        finish = start+len(slots)
+        if finish>32 or (row[0]=="公假" and finish>end):
+            return False
+        if row[0]=="補休":
+            comp.append((start,len(slots)))
+        parts.append((start,symbols[row[0]]+str(row[2])))
+    top = "".join(person["top"][day-1].split())
+    return comp==[(end,hours)] and top=="".join(label for _,label in sorted(parts))
 
 
 def manual_notice_state(person, day, evidence):
@@ -41,7 +76,9 @@ def manual_notice_state(person, day, evidence):
     if pending:
         expected = end-(8 if split else start)
         lower = person.get("lower",[])
-        if len(lower)<day or lower[day-1].strip()!="公"+str(expected):
+        cell = lower[day-1].strip() if len(lower)>=day else ""
+        if cell!="公"+str(expected) and not (split and not actual and len(prior)==1
+                                            and _public_then_comp(person,day,end,cell)):
             return "差勤時段待確認"
     if top=="連公":
         return matched

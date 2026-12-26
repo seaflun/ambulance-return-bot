@@ -74,6 +74,7 @@ from .overtime_queue import (
 )
 from .overtime_rules import (
     stop_settings,
+    project_stops,
     current_duty_month,
     fire_month,
     settle_rest,
@@ -518,15 +519,7 @@ def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
         history = histories.get((person["name"],person.get("personId")))
         if history:
             person["corrections"] = history
-    for person,key,choice in stop_settings(db,month,result["people"]):
-        person.setdefault("stopChoices",{})[key] = choice
-        if choice["use"]:
-            pending = set(person["pending"])
-            if choice["conflict"]:
-                pending.add(int(key))
-            elif choice["fallback"]:
-                pending.discard(int(key))
-            person["pending"] = sorted(pending)
+    result["people"] = project_stops(db,month,result["people"],hour_limits(db,month))
     leave_settings(db,month,result)
     travel_review(db,month,result)
     attach_manual_notices(db,result)
@@ -799,8 +792,7 @@ def stop_history(db, month, annual):
         if not data or not data["people"]:
             continue
         key = row["month"]
-        for p,d,choice in stop_settings(db,key,data["people"]):
-            p.setdefault("stopChoices",{})[d] = choice
+        data["people"] = project_stops(db,key,data["people"],hour_limits(db,key))
         book = db.execute("SELECT name FROM books WHERE month=?",(key,)).fetchone()
         saved.append((data,row["state"],book[0] if book else None))
     return saved

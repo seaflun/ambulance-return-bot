@@ -29,12 +29,14 @@ def queue_month_command(db, month, row, data, action, now, *, response):
     if action not in ("query", "rules") and not previous:
         abort(409)
     command = {"action":action, "month":month}
-    if action == "query":
+    if action == "query" or (action=="duty" and "syncLeader" in data):
+        key = "leader" if action=="query" else "syncLeader"
         record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
-        if not record or data.get("leader") not in json.loads(record[0]):
+        if not record or data.get(key) not in json.loads(record[0]):
             abort(409)
-        command["leader"] = data["leader"]
-        command["syncStats"] = True
+        command[key] = data[key]
+        if action=="query":
+            command["syncStats"] = True
     if action in ("verify","duty","review","signed"):
         index = data.get("index")
         if type(index) is not int or not 0 <= index < len(previous["people"]):

@@ -588,6 +588,30 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 reason = reason or next((str(r[3]).strip() for r in public if len(r)>3 and r[3]),"")
                 run.append((date,top,kind,partial,reason,raw))
     finish()
+    # A full-period training permit can cover calendar rest days without
+    # creating another public-duty entry. Only reconcile verified rotations.
+    training_days = {}
+    for key,course in person.get("training",{}).items():
+        if course.get("during"):
+            period = (course.get("start"),course.get("end"),course.get("title"))
+            training_days.setdefault(period,[]).append(int(key))
+    for period,days in training_days.items():
+        if (not all(period) or len(days)<2 or max(days)-min(days)+1!=len(days)
+                or any(person["lower"][d-1].strip()!="公" for d in days)
+                or not any(person["training"][str(d)].get("public") for d in days)):
+            continue
+        for d in sorted(days):
+            key = str(d)
+            details = person["details"].get(key,[])
+            refs = person.get("notices",{}).get(key,[])
+            if (d not in out["days"] or d in out["pending"] or d in out["errors"]
+                    or red is None or (d not in red and not person["training"][key].get("rest"))
+                    or d in person.get("calendarConflicts",()) or person["top"][d-1].strip()!="連○"
+                    or person.get("historyCodes",{}).get(key,"○")!="○" or person.get("travel",{}).get(key)
+                    or len(details)!=1 or len(details[0])<3 or details[0][0]!="連休(輪休)" or str(details[0][2])!="8"
+                    or any(n.get("source") or n.get("state") not in ("尚未查閱","查無通報") for n in refs)):
+                continue
+            out.setdefault("coveredRests",[]).append(d)
     for day,top in enumerate(person["top"],1):
         training = person.get("training",{}).get(str(day),{})
         lower = person["lower"][day-1].strip()

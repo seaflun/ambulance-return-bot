@@ -67,6 +67,13 @@ test("勤務表公式異常暫停查詢與校正，保留舊結果及換檔入�
   result.bookProblem="";
   await ctx.books();
   for(const id of ["query","teamOpen","duty","missing"])assert.equal($(id).disabled,false);
+  $("teamActions").disabled=true;ctx.queryState();
+  assert.equal($("duty").disabled,true);
+  $("teamActions").disabled=false;$("leader").value="";ctx.queryState();
+  assert.equal($("duty").disabled,true);
+  $("leader").value="甲";ctx.queryState();
+  assert.equal($("duty").disabled,false);
+  assert.match($("duty").title,/幹部同步差勤.*本人帳號/);
   assert.equal($("bookState").textContent,"");
   result.files=[];result.selected="";result.mounted=true;
   await ctx.books();
@@ -144,6 +151,10 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
   function DateTimeFormat(...args){formats++;return new Intl.DateTimeFormat(...args);}
   const ctx={$:get,el:()=>({setAttribute(){}}),Intl:{DateTimeFormat}};
   require("node:vm").runInNewContext(src.slice(src.indexOf("const liveSteps="),src.indexOf("function openMonth(")),ctx);
+  for(const [code,stage] of [["syncBase","同步基準表差勤"],["statistics","停休統計"]]){
+    ctx.liveProgress({state:"running",progress:{code,started:12,changed:12,now:14}});
+    assert.equal(nodes.liveTitle.textContent,"本次查詢 · "+stage);
+  }
   for(const offset of [-1,0,1,43200]){
     const changed=Date.UTC(2026,11,31,16)/1000+offset;
     ctx.liveProgress({state:"running",progress:{code:"portal",started:changed,now:changed+62,changed}});
@@ -157,6 +168,23 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
+test("整段訓練請公假涵蓋連休輪休，保留勤務基準與實際時數",()=>{
+  const x={top:["連公","連○","連公"],lower:["公","公","公"],office:{coveredRests:[2]},
+    notices:{2:[{state:"查無通報"}]},training:{},details:{2:[["連休(輪休)","08–20","8",""]]},
+    warnings:["2日勤務登打錯誤：差勤為公假，勤務為輪休","2日臨時請假：另待核"]};
+  for(const d of [1,2,3])x.training[d]={title:"TP訓",during:true,public:d!==2,start:"2026-12-01",end:"2026-12-03"};
+  const copy=structuredClone(x),r=run(x),prior=run({...x,office:{}});
+  assert.deepEqual(x,copy);
+  assert.equal(r.leaveErrors.size,0);
+  assert.equal(r.leaveInfo.get(2).text,"另待核");
+  assert.ok(!r.evidence.some(item=>item.d===2));
+  assert.ok(!r.events.some(([day,text])=>day===2&&text.includes("事由待補")));
+  assert.deepEqual(r.calc,prior.calc);
+  assert.ok(prior.leaveErrors.has(2));
+  assert.match(r.trainingSummary[0],/TP訓.*12\/01.*12\/03.*公假 3 天.*公假 2 天.*輪休 1 天/);
+  assert.ok(run({...x,warnings:["2日勤務登打錯誤：差勤為補休，勤務為輪休"]}).leaveErrors.has(2));
+});
+
 test("訓練登記只取代缺少來源的提醒，保留衝突、未確認差勤與原始資料",()=>{
   const x={top:["⊙","連公","⊙"],lower:["","",""],details:{2:[["連休(公假)","08–20","8",""]]},
     training:{2:{public:true,title:"TP訓",hours:null,reference:"通報一",restricted:true}},
@@ -796,6 +824,45 @@ test("統計吻合時總表與備註直接採認報支和補休，異常仍待�
     assert.equal(run({...day,stats:{1:rows}}).stops[0].use,"用途待核");
   }
   assert.equal(run({...day,stats:{1:[[2,2]]},pending:[1]}).stops[0].use,"用途待核");
+});
+
+test("缺統計時依工時推算唯一用途，標明來源且不寫入複製的備註",()=>{
+  const day={top:["⊙停2","休2","⊙"],lower:["停2","",""],basic_hours:16,duty_hours:24,
+    details:{1:[["停休","08–09","1","火警"],["停休","10–11","1","救護"]]}};
+  for(const [comp,use] of [[2,"補休"],[0,"超勤加班費"]]){
+    const r=run({...day,overtime_hours:8-comp,stopEstimate:{comp,paid:2-comp,days:{1:use}}});
+    assert.deepEqual(r.stops.map(s=>s.use),[use+"1小時",use+"1小時"]);
+    assert.equal(r.pending,false);
+    assert.equal(r.calc.overtime,8-comp);
+    assert.match(r.calc.lines.join(" "),/工時推算/);
+    assert.ok(stopChecks(r.p,1,r.stops,3).every(s=>s.includes(use+" 1 小時（工時推算）")));
+    assert.ok(notesText([r]).includes("("+use+"1小時)"));
+    assert.doesNotMatch(notesText([r]),/工時推算|待核/);
+  }
+  const guess={...day,stopEstimate:{comp:2,paid:0,days:{1:"補休"}}};
+  for(const evidence of [{stats:{1:[[2,2]]}},{approvals:{1:[[2,"超勤加班費","08–10","火警"]]}},
+      {stopChoices:{1:{fallback:true,use:"超勤加班費"}}}]){
+    const r=run({...guess,...evidence});
+    assert.match(r.stops[0].use,/超勤加班費/);
+    assert.equal(r.calc.overtime,8);
+    assert.doesNotMatch(stopChecks(r.p,1,r.stops,3).join(" "),/工時推算/);
+  }
+  for(const conflict of [{pending:[1]},{stats:{1:[[2,1]]}}]){
+    const r=run({...guess,...conflict});
+    assert.equal(r.stops[0].use,"用途待核");
+    assert.equal(r.calc.overtime,null);
+  }
+});
+
+test("推算僅有整月分配時顯示總數，個別日期與用途仍待核",()=>{
+  const r=run({top:["⊙停1","休2","⊙停1"],lower:["停1","","停1"],pending:[1,3],
+    basic_hours:16,duty_hours:24,overtime_hours:7,stopEstimate:{comp:1,paid:1,days:{}}});
+  assert.match(r.calc.lines.join(" "),/工時推算.*補休 1 小時.*超勤加班費 1 小時.*日期待核/);
+  assert.equal(r.calc.overtime,null);
+  assert.equal(r.pending,true);
+  assert.ok(r.stops.every(s=>s.use==="用途待核"));
+  assert.ok(r.issues.includes("停休用途待查"));
+  assert.doesNotMatch(notesText([r]),/工時推算|超勤加班費|補休/);
 });
 
 test("缺通報與未核對工時均須追蹤",()=>{

@@ -148,6 +148,22 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.27.0210">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.27.0210') }}</p>
+          <h3>超勤查詢先同步差勤，依工時反推停休用途</h3>
+        </div>
+        <span class="update-card__versions">2026.12.27.0210</span>
+      </header>
+      <ul>
+        <li>查詢或校正勤務基準表前，先由幹部同步所選月份的差勤。個人明細仍由本人帳號查詢，無法確認同步結果時保留原資料。</li>
+        <li>停休統計或核准單缺漏時，依基準表及全月工時反推補休與加班費。能確定日期的用途會標示「工時推算」，無法分配到各日的部分保留待核。</li>
+        <li>歷史月份缺少逐筆明細時，核對上下列、正式統計與月工時後可確認用途，時段與事由仍保留待核提示。</li>
+        <li>跨消防日的公假後接補休時，分段核對前一日路程與次日公假。次日缺少本人時段時，保留差勤待核。</li>
+        <li>整段訓練請公假時，分列差勤涵蓋天數、勤務公假及輪休天數。已核實的連休輪休日不另計公假工時。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.26.2326">
       <header class="update-card__header">
         <div>

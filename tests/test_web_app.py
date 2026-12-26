@@ -4049,6 +4049,25 @@ process.stdout.write(JSON.stringify(states));
         finally:
             db.close()
 
+    def test_overtime_training_leave_over_rotation_needs_verified_calendar_and_duty(self):
+        from ambulance_bot.overtime_attendance import office_leave
+        top=["連公"]*4+["連○"]*2+["連公"]*2
+        person=dict(top=top,lower=["公"]*8,details={str(d):[["連休(輪休)","08–20","8",""]] for d in (5,6)},
+                    training={str(d):dict(during=True,title="TP訓",public=d not in (5,6),
+                              start="2026-04-13",end="2026-12-18") for d in range(1,9)})
+        def check(red=(5,6),**extra):
+            row=office_leave(dict(person,**extra),"115-12",red,None,None)
+            return row.get("coveredRests",[])
+        self.assertEqual(check(),[5,6])
+        self.assertEqual(check(None),[])
+        self.assertEqual(check(training={}),[])
+        self.assertEqual(check(calendarConflicts={5}),[6])
+        self.assertEqual(check(red=(6,)),[6])
+        self.assertEqual(check(travel={"5":"manual"}),[6])
+        self.assertEqual(check(notices={"5":[dict(state="通報衝突")]}),[6])
+        self.assertEqual(check(details={"6":[["連休(輪休)","08–20","7",""]]}),[])
+        self.assertEqual(check(lower=["公"]*4+["公2"]+["公"]*3),[])
+
     def test_overtime_training_management(self):
         import sqlite3, json
         from contextlib import closing
@@ -5528,11 +5547,14 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(month("restReason", **mark).status_code, 200)
         self.assertEqual(month("read").json["restReasons"], {})
         person.update(details={}, top=[""]*30)
-        one = month("duty",index=0,job="once").json["job"]
+        self.assertEqual(month("duty",index=0,job="once",syncLeader="過期").status_code,409)
+        one = month("duty",index=0,job="once",syncLeader="甲").json["job"]
         self.assertIsNone(worker("claim",**independent,leaders=["甲"]).json["task"])
-        task=worker("claim",**independent,personDuty=True).json["task"]
+        self.assertIsNone(worker("claim",**independent,personDuty=True,leaders=["甲"]).json["task"])
+        task=worker("claim",**independent,personDuty=True,attendanceSync=True,leaders=["甲"]).json["task"]
         self.assertEqual((task["action"],task["index"]),("duty",0))
         self.assertNotIn("leader",task)
+        self.assertEqual(task["syncLeader"],"甲")
         self.assertEqual(worker("done",job=one,lease=task["lease"],result=stored).status_code,200)
         self.assertEqual(month("query",job=one).status_code,200)
         self.assertIsNone(worker("claim",**independent).json["task"])

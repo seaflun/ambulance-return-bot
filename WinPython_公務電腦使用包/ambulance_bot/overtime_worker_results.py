@@ -10,6 +10,7 @@ from flask import abort
 
 from .overtime_queue import (
     stats_sync_info,
+    hour_limits,
     enqueue,
     annual_rule,
     apply_annual_rule,
@@ -18,7 +19,7 @@ from .overtime_queue import (
 )
 from .overtime_attendance import keep_public_notice, office_leave
 from .overtime_corrections import log_corrections, compare_corrections, correction_source
-from .overtime_rules import staff_key, safe_result, valid_result
+from .overtime_rules import staff_key, safe_result, valid_result, project_stops
 from .overtime_corrections import operation, observe_duty, log_value, hour_spans, duty_cell
 
 
@@ -454,7 +455,7 @@ def record_month_progress(db, row, data, now, job, phase):
     messages = {"fetch":"取得 Excel 勤務表","driver":"啟動背景瀏覽器","login":"登入勤務系統",
                 "members":"核對人員明細","finish":"彙整查核結果","stuck":"進度停滯超過 3 分鐘，請查看超勤 Worker 狀態",
                 "notice":"核對公假電子通報與訓練工時","book":"NAS 勤務表無法讀取或月份不符，請重新選檔","base":"查詢勤務基準表及個人明細","statistics":"核對停休統計",
-                "sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
+                "syncBase":"同步基準表差勤","sheet":"讀取勤務表排休","portal":"自動登入並查核本人差勤核准單",
                 "crash":"超勤查詢程序異常退出，請確認服務狀態後重新查詢",
                 "attendance":"本人差勤查詢未完成，已保留上次結果，請確認本人帳號及差勤連線",
                 "identity":"本人姓名、番號或職稱不符，已停止查詢",
@@ -471,6 +472,8 @@ def record_month_progress(db, row, data, now, job, phase):
                         "duty_login":"勤務登入未完成，未確認是帳密錯誤"})
         match = re.fullmatch(r"base_([a-z]+)((?:_[0-9]{1,3}){6})?",code)
         reasons = {"open":"無法開啟勤務基準表","month":"無法確認基準表月份",
+                   "sync":"差勤同步未確認，已停止讀取，請核對基準表月份及同步結果",
+                   "permission":"差勤同步需要可用且具主管權限的幹部帳號，已保留原資料",
                    "table":"讀取表格失敗","pairs":"雙列不完整","columns":"單位或日期欄數不符",
                    "name":"姓名欄格式異常","duplicate":"同名人員重複","target":"查無唯一本人列",
                    "alert":"基準表提示視窗中斷讀取","link":"本人明細連結不唯一或不存在",
@@ -676,9 +679,10 @@ def finish_month_job(db, row, data, now, job, *, response):
             team_info=team_status(db)
             if team_info and team_info["ref"]==command["recoveryRef"] and team_info["state"]=="failed":
                 db.execute("UPDATE team SET info=? WHERE id=1",(info+"。原作業未收到完成回報。",))
+    checked = project_stops(db,row["month"],result["people"],hour_limits(db,row["month"]))
     if command.get("targets"):
         info = "指定人員補查完成"
-        group = [p for p in result["people"] if [p.get("personId",str(p["number"])),p["name"]] in command["targets"]]
+        group = [p for p in checked if [p.get("personId",str(p["number"])),p["name"]] in command["targets"]]
         if len(group) != len(command["targets"]) or any(
                 p["pending"] or any(w.startswith("本人補查") and not w.startswith("本人補查未完成，沿用已查證紀錄：")
                                     for w in p["warnings"]) for p in group):
@@ -691,7 +695,7 @@ def finish_month_job(db, row, data, now, job, *, response):
         info = "全隊年度規則已儲存，其他有效月份依序重算"
     if any(not p["number"] for p in result["people"]):
         info += "，部分或全部人員未比對 Excel"
-    if any(p["pending"] for p in result["people"]):
+    if any(p["pending"] for p in checked):
         info += "，仍有停休待查"
     if command["action"] in ("query","duty","verify","missing"):
         keep_public_notice(safe_result(row),result)
@@ -730,7 +734,6 @@ def finish_month_job(db, row, data, now, job, *, response):
         if action=="review":
             value=result["people"][command["index"]]["moves"]
         elif action=="rules":
-            from .overtime_queue import hour_limits
             value=dict(rule=result["rule"],limits=hour_limits(db,row["month"]))
         db.execute("UPDATE ot_operations SET actual=? WHERE job=? AND status='處理中'",(log_value(value),job))
     else:

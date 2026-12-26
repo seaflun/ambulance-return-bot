@@ -174,6 +174,24 @@ function visibleWarning(warning){
 function travelPassed(p,d){
   return ["auto","confirmed","provisional"].includes(p.travel?.[d]);
 }
+function trainingSummary(p,month){
+  const groups=new Map(),covered=p.office?.coveredRests||[];
+  for(const [day,t] of Object.entries(p.training||{})){
+    if(!t.during)continue;
+    const key=JSON.stringify([t.start,t.end,t.title]);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(+day);
+  }
+  const rows=[],date=d=>String(month).padStart(2,"0")+"/"+String(d).padStart(2,"0");
+  for(const days of groups.values()){
+    const rest=days.filter(d=>covered.includes(d)).length,first=days[0],last=days.at(-1);
+    if(!rest||last-first+1!==days.length||!days.every(d=>p.lower[d-1].trim()==="公"&&
+      (covered.includes(d)||p.training[d].public)))continue;
+    rows.push(p.training[first].title+" "+date(first)+"–"+date(last)+"　差勤公假 "+days.length+
+      " 天，勤務公假 "+(days.length-rest)+" 天、輪休 "+rest+" 天（不另計公假工時）");
+  }
+  return rows;
+}
 function attendanceText(p,d){
   const raw=p.lower[d-1]||"";
   if(hourlyDay(p,d)||p.hourly_leave?.[d]?.length){
@@ -192,11 +210,19 @@ function attendanceText(p,d){
     return time?label+" ("+time+")":label;
   });
 }
+function estimatedStop(p,d){
+  const use=p.stopEstimate?.days?.[d], choice=p.stopChoices?.[d];
+  if(!use||p.pending.includes(d)||p.approvals[d]?.length||p.stats[d]?.length||choice?.use||choice?.conflict)return;
+  if(use==="補休"||use==="超勤加班費")return use;
+}
+function stopUseText(p,stop){
+  return stop.use.replace(/(\d+)小時$/," $1 小時")+(estimatedStop(p,stop.day)?"（工時推算）":"");
+}
 function stopChecks(p,d,stops,through){
   const approved=p.approvals[d]||[], stats=p.stats[d]||[], pending=p.pending.includes(d);
   const checks=stops.filter(s=>s.day===d).map(s=>{
     const time=s.time.slice(s.time.indexOf("(")+1,-1).replace(/(\d)-(?=\d)/g,"$1–");
-    const use=pending&&d>through?"待勤務日確認":s.use.replace(/(\d+)小時$/," $1 小時");
+    const use=pending&&d>through?"待勤務日確認":stopUseText(p,s);
     return "停休 "+time+"｜"+s.reason+"｜"+use;
   });
   if(!checks.length)return pending?[d>through?"停休 · 待勤務日確認":"停休待查"]:[];
@@ -280,7 +306,7 @@ function monthlyEvents(p,month,plan,reasons,through){
       }
       publicEvent(clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leaveNote(why,kind.trim()));
     }
-    if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))
+    if(!found&&!travelPassed(p,d)&&!p.office?.coveredRests?.includes(d)&&/[公□●路]/.test(upper+lower))
       record(d,"公假類 "+clean(lower||upper)+" "+(entered||"事由待補"),leave,leaveNote());
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
@@ -293,7 +319,8 @@ function monthlyEvents(p,month,plan,reasons,through){
       const valid=!pending&&h>0&&stats.length===1&&stats[0][0]===h&&[0,h].includes(paid)&&
         (!entries.length||entries.every(x=>Number(x[2])>0)&&entries.reduce((n,x)=>n+Number(x[2]),0)===h);
       const manual=p.stopChoices?.[d];
-      const use=n=>!pending&&manual?.fallback&&manual.use?manual.use+n+"小時":valid?(paid?"超勤加班費":"補休")+n+"小時":"用途待核";
+      const purpose=valid?(paid?"超勤加班費":"補休"):!pending&&manual?.fallback&&manual.use?manual.use:estimatedStop(p,d);
+      const use=n=>purpose?purpose+n+"小時":"用途待核";
       if(entries.length>1){
         for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),use(n));
       }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
@@ -315,7 +342,7 @@ function noticeEvidence(p){
   const result=[];
   p.top.forEach((upper,i)=>{
     const d=i+1, entries=(p.details[d]||[]).filter(([kind])=>kind.includes("公假"));
-    if(!entries.length&&!/[公□●路]/.test(upper+p.lower[i]))return;
+    if(p.office?.coveredRests?.includes(d)||(!entries.length&&!/[公□●路]/.test(upper+p.lower[i])))return;
     const training=p.training?.[d];
     let refs=p.notices?.[d]||[{state:"尚未查閱"}];
     if(training?.public&&!p.travel?.[d]&&refs.length===1&&["尚未查閱","查無通報"].includes(refs[0].state)){
@@ -493,11 +520,13 @@ function reconcileHours(p,settings,redDays){
       if(approvals.some(([h,use])=>!(h>0)||!["補休","超勤加班費"].includes(use))||
          approvals.reduce((s,[h])=>s+Number(h),0)!==stopped)comp=null;
       else comp+=approvals.reduce((s,[h,use])=>s+(use==="補休"?Number(h):0),0);
-    }else if(p.stopChoices?.[d]?.fallback&&p.stopChoices[d].use){
-      if(p.stopChoices[d].use==="補休")comp+=stopped;
     }else if(stats.length===1&&stats[0][0]===stopped&&[0,stopped].includes(stats[0][1])){
       comp+=stopped-stats[0][1];
-    }else comp=null;
+    }else{
+      const choice=p.stopChoices?.[d], use=(choice?.fallback&&choice.use)||estimatedStop(p,d);
+      if(use==="補休")comp+=stopped;
+      else if(use!=="超勤加班費")comp=null;
+    }
   }
   if(!Number.isInteger(p.workdays)||worked!==p.workdays)reasons.add("上班天數與休息紀錄待核");
   if(p.rest_total!=null&&p.rest_total!==rest)reasons.add("休息時數待核");
@@ -515,11 +544,15 @@ function reconcileHours(p,settings,redDays){
     " − 不計服勤公假"+excluded+" ＋ 公假另計"+added+" ＋ 停休"+stop+" ＝ "+duty,
     "超勤 "+(duty??"待核")+" ＋ 假別折抵"+credit+" − 系統基本工時"+(basic??"待查")+
     " − 停休轉補休"+(comp??"待核")+" ＝ "+(overtime??"待核"),...reasons];
+  const estimate=p.stopEstimate;
+  const estimateText=estimate?"全月停休工時推算 · 補休 "+estimate.comp+" 小時、超勤加班費 "+estimate.paid+
+    " 小時"+(comp===null?"，分配日期待核":""):"";
+  if(estimateText)lines.push(estimateText);
   if(redDays?.length&&Number.isInteger(basic)){
     const estimate=(p.top.length-redDays.length)*8;
     if(estimate!==basic)lines.push("行事曆試算 "+estimate+" 小時，採勤務系統 "+basic+" 小時");
   }
-  return {duty,overtime,differences,lines};
+  return {duty,overtime,differences,lines,estimateText};
 }
 
 function dutyIntervals(spans){
@@ -755,6 +788,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   const leaveErrors=new Map(),sourceDays=new Map(),leaveInfo=new Map();
   const warnings=p.warnings.filter(w=>{
+    const rest=/^(\d+)日勤務登打錯誤：差勤為公假，勤務為輪休$/.exec(w);
+    if(rest&&p.office?.coveredRests?.includes(+rest[1]))return false;
     if(/^公假時段待核(?:：[、\d ]+日)?$|^小時假未見相符核准時段：(?:[、\d ]+日|\d+日（未見當日核准紀錄）)$/.test(w))return false;
     const day=/^(\d+)日差勤待確認：/.exec(w)?.[1];
     if(p.unitMonth&&day&&+day>=1&&+day<=p.lower.length&&!p.lower[day-1].trim()
@@ -803,6 +838,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
   return {p,moves,repayments,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
+    trainingSummary:trainingSummary(p,month),
     pending:[...unresolved].some(d=>d<=through),errors:[...errors],issues:[...errors,...issues],later:[...later]};
 }
 

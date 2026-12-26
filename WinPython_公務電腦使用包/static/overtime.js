@@ -137,8 +137,9 @@ function queryState(){
   const busy=["queued","running"].includes(current.state);
   $("rules").disabled=busy||working||!current.state;
   $("verify").disabled=workerPaused||busy||working||!data();
-  $("duty").disabled=$("verify").disabled||bookBusy||!bookReady;
   const unavailable=$("teamActions").disabled;
+  $("duty").disabled=$("verify").disabled||unavailable||bookBusy||!bookReady||!$("leader").value;
+  $("duty").title=unavailable?"幹部名單待核對":$("leader").value?"由所選幹部同步差勤，再用本人帳號查詢明細":"請先選擇可同步差勤的幹部";
   $("leader").disabled=unavailable||busy||working||!$("leader").options.length;
   if(unavailable)$("enableDaily").disabled=true;
   $("bookPick").disabled=busy||working||bookBusy||!$("bookPick").options.length;
@@ -149,7 +150,7 @@ function queryState(){
   $("missing").disabled=busy||working||!data()||!!bookProblem;
   $("teamOpen").disabled=bookBusy||(!bookReady&&!sheetOnly);
   $("query").disabled=unavailable||workerPaused||busy||working||bookBusy||(!bookReady&&!sheetOnly)||!$("leader").value||!current.state;
-  $("query").title=sheetOnly?"只讀勤務基準表，不同步停休、不登打":"同步本月或每月 1 至 5 日的上月停補休時數，再查詢全隊";
+  $("query").title=sheetOnly?"先同步差勤再查詢勤務基準表，不同步停休、不登打":"同步所選月份的差勤後查詢全隊，符合日期時另同步停補休時數";
   $("queryLabel").textContent=sheetOnly?"查詢勤務系統":"查詢全隊";
 }
 if(!consoleEntry)$("restartWorker").onclick=async()=>{
@@ -195,7 +196,7 @@ function showWorker(w){
     (w.target>w.version?(w.blocked>=w.target?" · 已回退，停用 "+w.target:" · 待更新至 "+w.target):"")+
     (w.pending?(w.state==="busy"?" · 查完後重啟":" · 等待重啟"):""):"等待公務機啟動超勤 Worker";
   const d=w?.diagnostic;
-  const stages={startup:"啟動",claim:"接單",fetch:"取得班表",driver:"瀏覽器",login:"登入",base:"基準表",
+  const stages={startup:"啟動",claim:"接單",fetch:"取得班表",driver:"瀏覽器",login:"登入",base:"基準表",syncBase:"同步基準表差勤",
     sheet:"排休",members:"人員明細",statistics:"停休統計",portal:"本人差勤",notice:"公假通報",finish:"彙整"};
   const reasons={timeout:"進度逾時",exit:"程序退出",startup:"更新或啟動失敗"};
   $("workerFault").hidden=!d;
@@ -329,20 +330,20 @@ function showTeamTarget(){
     $("teamPreview").textContent="比對全部異常";
     $("teamConfirm").textContent="確認校正 0 筆";
     $("teamConfirm").classList.toggle("destructive",true);
-    $("teamHelp").textContent="有預排快照時，先比對快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
+    $("teamHelp").textContent="先同步差勤，再比對預排快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
     return;
   }
   if(target.mode==="dutyView"){
     $("teamConfirm").hidden=true;
     $("teamPreview").textContent="查詢勤務系統";
-    $("teamHelp").textContent="只讀取勤務基準表第一列，依姓名對應當月 GSheet 番號。未核對 Excel，不同步停休，也不會登打。";
+    $("teamHelp").textContent="先同步差勤，再讀取勤務基準表第一列，依姓名對應當月 GSheet 番號。未核對 Excel，不同步停休，也不會登打。";
     return;
   }
   if(target.mode==="sheetInitial"){
     $("teamPreview").textContent="預覽 GSheet 預排";
     $("teamConfirm").classList.toggle("destructive",false);
     $("teamConfirm").textContent="確認依 GSheet 登打";
-    $("teamHelp").textContent="依 GSheet 當月輪休基準表及勤務系統姓名、職稱，只補空白。上班日 08:00 起暫排 2 小時，116 年起幹部 4 小時。請核對預覽後再確認。";
+    $("teamHelp").textContent="同步差勤後，依 GSheet 當月輪休基準表及勤務系統姓名、職稱，只補空白。上班日 08:00 起暫排 2 小時，116 年起幹部 4 小時。請核對預覽後再確認。";
     return;
   }
   if(target.mode==="sheet"){
@@ -355,13 +356,13 @@ function showTeamTarget(){
     $("teamPreview").textContent="預覽班表差異";
     $("teamConfirm").classList.toggle("destructive",true);
     $("teamConfirm").textContent="確認校正 0 筆";
-    $("teamHelp").textContent="以 Excel 輪休基準表校正勤務系統，GSheet 歷史僅供比對。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
+    $("teamHelp").textContent="同步差勤後，以 Excel 輪休基準表校正勤務系統，GSheet 歷史僅供比對。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
     return;
   }
   $("teamPreview").textContent="預覽全隊差異";
   $("teamConfirm").classList.toggle("destructive",false);
   $("teamConfirm").textContent="確認逐人登打";
-  $("teamHelp").textContent="依 Excel 輪休基準表預排全隊，只補空白，保留已登打紀錄。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
+  $("teamHelp").textContent="同步差勤後，依 Excel 輪休基準表預排全隊，只補空白，保留已登打紀錄。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
 }
 
 function clearChoices(){
@@ -958,8 +959,9 @@ function liveProgress(row){
   if(failed&&p.code==="legacy")return;
   $("queryLive").hidden=false;
   if(row.result)$("resultCaption").textContent="上次結果 · 檢核完成度";
-  const index=liveSteps.findIndex(([code])=>code===p.code);
-  const at=index<0?(queued?"等待接單":"等待首筆進度"):liveSteps[index][1];
+  const stage=p.code==="syncBase"?"base":p.code;
+  const index=liveSteps.findIndex(([code])=>code===stage);
+  const at=p.code==="syncBase"?"同步基準表差勤":index<0?(queued?"等待接單":"等待首筆進度"):liveSteps[index][1];
   const unit=p.code==="notice"?" 個月份":" 人";
   const count=p.total?"　已處理 "+p.count+" / "+p.total+unit:"";
   $("liveTitle").textContent=(failed?"停止於 ":"本次查詢 · ")+at+count+
@@ -1149,16 +1151,17 @@ for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
   const period=$("year").value+" 年 "+Number($("month").value)+" 月";
   let target="全隊 · 會使用本人帳號補查缺漏資料";
   if(id==="query"&&sheetOnly){
-    if(confirm(period+" · "+$("leader").value+"\n只查詢全隊勤務基準表，不同步停休，不登打。確定查詢？"))openTeam(true);
+    if(confirm(period+" · "+$("leader").value+"\n先同步差勤，再查詢全隊勤務基準表。不同步停休，不登打。確定查詢？"))openTeam(true);
     return;
   }
   if(id==="query"){
-    target="查詢幹部："+$("leader").value+"\n符合同步日期時，會先同步全隊停補休時數。";
+    target="查詢幹部："+$("leader").value+"\n先同步差勤再讀取基準表。符合日期時另同步全隊停補休時數。";
   }else if(id==="duty"||id==="verify"){
     const person=data().people[selected];
     target=(person.number?person.number+" 番 · ":"")+person.name+"（使用本人帳號）";
+    if(id==="duty")target+="\n由幹部「"+$("leader").value+"」同步差勤，再用本人帳號讀取明細。";
   }
-  if(confirm("確定要"+$(id).textContent+"？\n"+period+" · "+target))submit(id);
+  if(confirm("確定要"+$(id).textContent+"？\n"+period+" · "+target))submit(id,id==="duty"?{syncLeader:$("leader").value}:{});
 };
 $("cancel").onclick=()=>submit("cancel");
 let audits=[],through=0;
@@ -1271,7 +1274,7 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
       $("annotationHint").textContent="只修改本月備註，不變更訓練登記或差勤。原起訖為 "+item.original.join(" 至 ")+"。";
     }
     $("officeText").hidden=stop||!!edits;$("stopUse").hidden=!stop;
-    input.value=stop?(item.use||"超勤加班費"):item.text;
+    input.value=stop?(item.use||estimatedStop(p,item.day)||"超勤加班費"):item.text;
     $("annotationError").textContent="";
     const reset=$("annotationReset"),save=$("annotationSave"),cancel=$("annotationCancel");
     let saving=false;
@@ -2070,11 +2073,12 @@ function teamReport(group){
     if(notes){
       const rows=noteRows(r);
       const labels=rows.map(row=>row[3]).filter(label=>label?.ref);
-      rows.forEach(([,bodyText,date,,edits],i)=>{
+      rows.forEach(([day,bodyText,date,,edits],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         const actions=el("div",undefined,"noteActions");
+        if(!edits&&bodyText.startsWith("停休")&&estimatedStop(r.p,day))actions.append(el("small","工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
         if(i===rows.length-1&&document.body.dataset.otRole!=="viewer"){
           for(const label of labels){
@@ -2117,13 +2121,14 @@ function teamReport(group){
     const stops=el("div");
     for(const stop of r.stops){
       const time=stop.time.replace("("," ").replace(/\)$/,"").replace(/(\d)-(?=\d)/g,"$1–");
-      const use=stop.use.replace(/(\d+)小時$/," $1 小時");
+      const use=stopUseText(r.p,stop);
       const line=el("div",[time,stop.reason,use].join("｜"));
       line.className="stopItem";
       const choice=r.p.stopChoices?.[stop.day];
       if(choice&&r.stops.find(s=>s.day===stop.day)===stop)editAnnotation(line,r.p,{...choice,day:stop.day},true);
       stops.append(line);
     }
+    if(r.calc.estimateText&&r.pending)stops.append(el("small",r.calc.estimateText));
     append(row,r.stops.length?stops:"—");
     const waiting=r.state==="review"&&business.repayment[1](r);
     const status=el("div"),tag=el("strong",waiting?"待幹部補登":states[r.state]);
@@ -2318,6 +2323,8 @@ function render(){
   const outstanding=Object.values(audit.repayments).filter(v=>v.owed);
   if(audit.moves.length&&!audit.gap&&!outstanding.length)$("summary").append("　遞補已完成");
   if(p.office)$("summary").append("　內勤連休 · 紅字來源 "+p.office.source);
+  for(const text of audit.trainingSummary)$("summary").append(el("div",text));
+  if(audit.calc.estimateText)$("summary").append("　"+audit.calc.estimateText);
   $("warnings").replaceChildren(...audit.warnings.filter(visibleWarning).map(v=>el("p",v)));
   for(const range of p.office?.ranges||[])
     $("warnings").append(el("p",`${range.span} 連續 ${range.days} 天，應使用內勤請法，請核對下方標示日期。`));
@@ -2333,7 +2340,8 @@ function render(){
     if(!upper.trim())msg.push("基準表空白");
     else if(!/[○⊙]/.test(upper)&&!/休\s*\d/.test(upper)&&/[公△補●]\s*\d/.test(upper))msg.push("缺休息紀錄");
     const training=p.training?.[d];
-    if(training?.rest)msg.push(training.title+" · 訓練指定輪休");
+    if(p.office?.coveredRests?.includes(d))msg.push(training.title+" · 差勤公假涵蓋，勤務輪休，不另計公假工時");
+    else if(training?.rest)msg.push(training.title+" · 訓練指定輪休");
     if(training?.confirmed)msg.push("跨單位人工確認 · "+training.reason);
     else if(!p.unitMonth&&training?.restricted&&training.public&&!p.lower[i])msg.push("跨單位差勤未見紀錄");
     const office=p.office;
@@ -2681,7 +2689,8 @@ function renderStopReport(root,r,options,valid){
     }
     if(!rows.length)details.append(el("p","沒有符合的停休紀錄。"));
     else table(details,["勤務日","人員","班別","時段","計入","用途","基準表事由","分類","核對"],rows.map(e=>[
-      e.date,personText(e),e.team,e.span||"待核",e.hours?e.hours+"h":"未計入（原 "+e.raw+"h）",e.use,e.reason||"待補",classify(e),e.warning||"符合"
+      e.date,personText(e),e.team,e.span||"待核",e.hours?e.hours+"h":"未計入（原 "+e.raw+"h）",
+      e.use+(e.source?.includes("工時推算")?"（工時推算）":""),e.reason||"待補",classify(e),e.warning||"符合"
     ])).classList.add("stopDetails");
     details.scrollIntoView({block:"nearest"});
   }
