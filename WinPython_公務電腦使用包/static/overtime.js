@@ -285,6 +285,10 @@ async function api(path, payload) {
     if(path==="access"&&r.status===409)throw new Error("帳號已存在或不可變更，請確認帳號。");
     if(path==="access"&&r.status===403)throw new Error("帳號、密碼或登入權限不正確。");
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
+    if(payload.action==="publicNote"){
+      if(r.status===409)throw new Error("原始公假或備註已更新，請重新讀取月份後再編輯。");
+      if(r.status===400)throw new Error("請選擇日期並填寫 160 字以內的單行備註。");
+    }
     if(payload.action?.startsWith("training")){
       if(r.status===409)throw new Error("同一人訓練日期重疊，或資料已變更。請重新核對訓練與名冊。");
       if(r.status===400)throw new Error("請核對日期、參訓人員及確認依據。人工確認限本月有請假且差勤空白的日期，不含指定輪休。");
@@ -1219,20 +1223,35 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
     if(item.text)cell.append(el("small",item.official.length?"　手動 "+item.text+"（採本人資料）":"　手動設定"));
     if(item.official.length&&!item.text){cell.append(el("small","　本人差勤"));return;}
   }
-  const office=!stop&&!leave;
-  if(!item?.ref)return;
+  const edits=item?.edits,office=!stop&&!leave&&!edits;
+  if(!edits?.length&&!item?.ref)return;
   if(stop&&item.use)cell.append(el("small","　手動："+item.use+(item.conflict?"（與來源衝突，請核對）":"")));
   if(document.body.dataset.otRole==="viewer")return;
-  const button=el("button",leave?(item.text?"管理請假時段":"設定請假時段"):stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
+  const button=el("button",edits?"修改文字":leave?(item.text?"管理請假時段":"設定請假時段"):stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
+  if(edits){
+    button.className="publicNoteEdit";
+    button.setAttribute("aria-label",p.name+" "+item.span+" 公假備註，修改文字");
+  }
   button.type="button";
   button.disabled=["queued","running"].includes(current.state);
   cell.append(" ",button);
   button.onclick=()=>{
-    const dialog=$("annotation"),key=month(),input=stop?$("stopUse"):$("officeText");
-    const payload={action:leave?"leaveTimes":stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp,
-      ref:item.ref,revision:item.revision};
+    const dialog=$("annotation"),key=month(),input=edits?$("publicNoteText"):stop?$("stopUse"):$("officeText");
+    const scope=$("publicNoteScope");
+    const selected=()=>scope.value==="all"?edits:[edits[Number(scope.value)]];
+    const payload={action:edits?"publicNote":leave?"leaveTimes":stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp};
+    if(!edits)Object.assign(payload,{ref:item.ref,revision:item.revision});
     $("annotationTitle").textContent=p.name+" · "+(stop?key+" 月 "+item.day+" 日停休 "+item.hours+" 小時":item.span+" 連休備註");
     $("annotationHint").textContent=stop?"只設定本日全部停休用途，不修改差勤。統計或本人單有差異時保留待核。":"僅修改本月備註，原文為「"+item.default+"」";
+    $("publicNoteFields").hidden=!edits;
+    if(edits){
+      $("annotationTitle").textContent=p.name+" · "+(edits.length===1?item.span+" ":"")+"公假備註";
+      $("annotationHint").textContent="只更新備註與複製內容，保留原始公假、工時及通報。";
+      $("publicNoteRange").hidden=edits.length===1;
+      scope.replaceChildren(...edits.map((v,i)=>new Option(v.date,String(i))),new Option("全部 "+edits.length+" 日（"+item.span+"）","all"));
+      scope.value="0";
+      $("publicNoteOriginal").textContent="原文　"+edits[0].original;
+    }
     if(leave){
       $("annotationTitle").textContent=p.name+" · "+key+" 月 "+item.day+" 日請假時段";
       $("annotationHint").textContent=item.official.length?"已有本人時段，僅可還原手動設定。":
@@ -1247,26 +1266,42 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
       end.value=item.end;
       $("annotationHint").textContent="只修改本月備註，不變更訓練登記或差勤。原起訖為 "+item.original.join(" 至 ")+"。";
     }
-    $("officeText").hidden=stop;$("stopUse").hidden=!stop;
+    $("officeText").hidden=stop||!!edits;$("stopUse").hidden=!stop;
     input.value=stop?(item.use||"超勤加班費"):item.text;
     $("annotationError").textContent="";
-    $("annotationCancel").onclick=()=>dialog.close();
-    const reset=$("annotationReset"),save=$("annotationSave");
+    const reset=$("annotationReset"),save=$("annotationSave"),cancel=$("annotationCancel");
+    let saving=false;
+    const closeEditor=()=>{if(!saving)dialog.close();};
+    cancel.onclick=closeEditor;
+    dialog.oncancel=e=>{if(saving)e.preventDefault();};
     const enable=busy=>{
+      saving=busy;
+      cancel.disabled=scope.disabled=busy;
+      reset.textContent=edits?"還原原文":"還原自動判定";
+      save.textContent=busy?"儲存中…":edits&&scope.value==="all"?"儲存 "+edits.length+" 日":"儲存";
       start.disabled=end.disabled=busy||!office;
-      reset.disabled=busy||!(leave?item.text:stop?item.use:item.custom);
+      reset.disabled=busy||!(edits?selected().some(v=>v.custom):leave?item.text:stop?item.use:item.custom);
       input.disabled=save.disabled=busy||(stop&&!item.fallback)||(leave&&!!item.official.length);
     };
+    scope.onchange=edits?()=>enable(false):null;
     enable(false);
     const submit=async text=>{
+      if(saving||!dialog.open)return;
+      if(month()!==key||current.job!==payload.job||current.stamp!==payload.stamp||
+         ["queued","running"].includes(current.state)){
+        $("annotationError").textContent="月份或查核資料已變動，請重新開啟備註。";
+        return;
+      }
+      if(edits)payload.items=selected().map(({ref,revision,original})=>({ref,revision,original}));
       enable(true);
       try{
         const dates=office&&text?{start:start.value,end:end.value}:{};
         await api("month",{...payload,...dates,text});
+        if(!dialog.open||cancel.onclick!==closeEditor)return;
         dialog.close();
         if(month()===key)await reload();
-      }catch(e){$("annotationError").textContent=e.message;}
-      finally{enable(false);}
+      }catch(e){if(cancel.onclick===closeEditor)$("annotationError").textContent=e.message;}
+      finally{if(cancel.onclick===closeEditor)enable(false);}
     };
     reset.onclick=()=>submit("");
     save.onclick=()=>{
@@ -1275,6 +1310,10 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
         return;
       }
       if(!input.value.trim()){$("annotationError").textContent=leave?"請填寫時段或選擇還原。":"請填寫備註文字。";return;}
+      if(edits&&(/[\r\n\t]/.test(input.value)||input.value.trim().length>160)){
+        $("annotationError").textContent="請填寫 160 字以內的單行備註。";
+        return;
+      }
       if(leave){
         const times=input.value.trim().replace(/[~～]/g,"-").split(/[、,，]/).map(t=>t.replace(/\s/g,""));
         const spans=dutyIntervals(times);
@@ -2026,27 +2065,27 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([,bodyText,date],i)=>{
+      const labels=rows.map(row=>row[3]).filter(label=>label?.ref);
+      rows.forEach(([,bodyText,date,,edits],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
-        append(row,bodyText);
+        const actions=el("div",undefined,"noteActions");
+        if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
+        if(i===rows.length-1&&document.body.dataset.otRole!=="viewer"){
+          for(const label of labels){
+            editAnnotation(actions,r.p,label);
+            if(labels.length>1)actions.lastElementChild.prepend(label.span+" ");
+          }
+        }
+        if(actions.childElementCount){
+          const line=el("div",undefined,"noteWithActions");
+          line.append(el("span",bodyText),actions);
+          append(row,line);
+        }else append(row,bodyText);
         if(!date)row.lastElementChild.colSpan=2;
         body.append(row);
       });
-      const labels=rows.map(row=>row[3]).filter(label=>label?.ref);
-      if(labels.length&&document.body.dataset.otRole!=="viewer"){
-        const actions=el("div");
-        actions.className="noteActions";
-        for(const label of labels){
-          editAnnotation(actions,r.p,label);
-          if(labels.length>1)actions.lastElementChild.prepend(label.span+" ");
-        }
-        const cell=body.lastElementChild.lastElementChild;
-        const line=el("div",undefined,"noteWithActions");
-        line.append(el("span",cell.textContent),actions);
-        cell.replaceChildren(line);
-      }
       continue;
     }
     const row=el("tr");

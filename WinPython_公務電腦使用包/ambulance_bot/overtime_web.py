@@ -1707,9 +1707,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","stopUse","leaveTimes",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","publicNote","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action=="publicNote":
+                saved=safe_result(row)
+                if (not saved or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
+                        or row["state"] in ("queued","running")):
+                    abort(409)
+                _enrich_month_result(db,month,now,saved,storage()/"overtime",app.logger)
+                save_public_notes(db,month,now,actor_name(db),saved,data)
+                return response()
             if action in ("officeNote","stopUse","leaveTimes"):
                 text = data.get("text")
                 if (not isinstance(text,str) or len(text)>160 or not text.isprintable() or
@@ -1962,6 +1970,87 @@ def normalize_leave_times(text,hours):
     return "、".join(f"{a%24:02}-{b%24:02}" for a,b in sorted(spans))
 
 
+def public_note_choices(person,month,member,wording,reasons):
+    """Use the same unedited groups as monthlyEvents, including split duty intervals."""
+    if not member:
+        return {}
+    def clean(value):
+        return re.sub(r"[\t\r\n]+"," ",str(value or "")).strip()
+    notes={}
+    for day,(upper,lower) in enumerate(zip(person["top"],person["lower"]),1):
+        d=str(day)
+        if person.get("travel",{}).get(d) in ("auto","confirmed","provisional"):
+            continue
+        groups={}
+        for row in person["details"].get(d,[]):
+            if len(row)>=4 and "公假" in row[0]:
+                groups.setdefault((row[0],row[3] or ""),[]).append(row[1:3])
+        if not groups:
+            if not re.search("[公□●路]",upper+lower):
+                continue
+            groups[("","")]=[]
+        training=person.get("training",{}).get(d,{})
+        entered=(reasons.get(d) if upper.strip()=="連公" else "") or (
+            training.get("title") if training.get("public") else "")
+        sources=[n for n in person.get("notices",{}).get(d,[]) if n.get("source") and not n.get("linkedDay") and not n.get("travel")]
+        titles="、".join(dict.fromkeys(clean(n.get("title")) for n in sources if clean(n.get("title"))))
+        for (kind,why),intervals in groups.items():
+            label=kind.strip()
+            reason=entered or clean(why) or titles or "事由待補"
+            if kind and "●" in upper and re.search("健康檢查|健檢",why):
+                original="不算服勤時數公假 健康檢查"
+            elif label in ("連休(公假)","連休（公假）","連休公假"):
+                original="連休公假 "+reason
+            elif sources or (label in ("公假","輪休公假") and training.get("public") and clean(training.get("reference"))):
+                original=(label or "公假")+" "+reason
+            elif not kind:
+                original="公假類 "+clean(lower or upper)+" "+(entered or "事由待補")
+            else:
+                try:
+                    hours=f"{sum(float(h) for _,h in intervals):g}"
+                except (TypeError,ValueError):
+                    hours="0"
+                times="、".join(re.sub("[~～–—]","-",re.sub(r":00\b","",str(t or ""))) for t,_ in intervals)
+                original=f"{clean(kind)}{hours if hours!='0' else '待核'}小時({times})   "+(entered or clean(why) or "事由待補")
+            identity=["publicNote",month,member,day,kind,why,intervals,original]
+            ref=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+            text,revision=wording.get(ref,("",0))
+            notes.setdefault(d,[]).append(dict(kind=kind,why=why,day=day,ref=ref,revision=revision,
+                                                original=original,text=text,custom=bool(text)))
+    return notes
+
+
+def save_public_notes(db,month,now,actor,saved,data):
+    """Validate the whole selection before changing any display text or writing the audit."""
+    items,text=data.get("items"),data.get("text")
+    if (not isinstance(items,list) or not 1<=len(items)<=96 or not isinstance(text,str)
+            or len(text)>160 or not text.isprintable() or (text and not text.strip())):
+        abort(400)
+    available={v["ref"]:(p,v) for p in saved["people"] for group in p.get("publicNotes",{}).values() for v in group}
+    chosen={}
+    for item in items:
+        if (not isinstance(item,dict) or not isinstance(item.get("ref"),str) or item["ref"] in chosen
+                or type(item.get("revision"))!=int or not isinstance(item.get("original"),str)):
+            abort(400)
+        pair=available.get(item["ref"])
+        if not pair or any(item[k]!=pair[1][k] for k in ("original","revision")):
+            abort(409)
+        chosen[item["ref"]]=pair
+    person,first=next(iter(chosen.values()))
+    if any(p is not person or v["original"]!=first["original"] or v["text"]!=first["text"]
+           for p,v in chosen.values()):
+        abort(409)
+    batch=secrets.token_hex(16)
+    custom=text.strip() if text.strip()!=first["original"] else ""
+    for ref,(_,v) in chosen.items():
+        db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                   (month,ref,custom,v["revision"]+1))
+        after=custom or v["original"]
+        operation(db,month,now,actor,"公假備註","手動設定" if custom else "還原原文",
+                  job=batch,number=person["number"],name=person["name"],day=v["day"],
+                  before=v["text"] or v["original"],target=after,after=after)
+
+
 def leave_settings(db,month,result):
     """Overlay the web view only. Official periods always win."""
     if db is None:
@@ -2102,6 +2191,9 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
     for index,p in enumerate(result["people"]):
         key = report_key(p)
         person = dict(p,publicReasons=reasons.get(str(index),{}),calendarConflicts=conflicts)
+        public_notes=public_note_choices(p,month,key,wording,person["publicReasons"])
+        if public_notes:
+            p["publicNotes"]=public_notes
         info = office_leave(person,month,red,before.get(key),after.get(key),
                             limits.get("leaveDays",7),limits.get("publicMin",8))
         if any(info.values()):

@@ -114,6 +114,18 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #annotation{width:min(520px,90vw)}
 #officeText{width:100%;box-sizing:border-box}
 #annotationError{color:#ffac91}
+#preview.notesTable .publicNoteEdit{
+  background:transparent;color:var(--accent);border:none;min-height:32px;padding:3px 9px;
+  font-size:14px;font-weight:600;white-space:nowrap;touch-action:manipulation;
+}
+#preview.notesTable .publicNoteEdit:is(:hover,:focus-visible,:active){background:var(--tint)}
+#publicNoteFields label{display:grid;gap:6px;margin:14px 0 8px;font-weight:600}
+#publicNoteScope,#publicNoteText{
+  width:100%;min-width:0;color:var(--ink);background:var(--bg);font:inherit;font-weight:400;
+  border:1px solid var(--line);border-radius:12px;padding:10px 12px;
+}
+#publicNoteText{line-height:1.55;resize:vertical;min-height:76px}
+#publicNoteOriginal{display:block;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap}
 #preview .personLink{display:inline-flex;flex-direction:column;gap:3px;align-items:center;padding:0;min-height:24px;white-space:nowrap}
 #preview tr:hover{background:var(--bg)}
 

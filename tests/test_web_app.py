@@ -3931,6 +3931,72 @@ process.stdout.write(JSON.stringify(states));
             member["top"][0]="補8休10"
             self.assertFalse(web.leave_settings(db,"115-12",{})[0]["text"])
 
+    def test_overtime_public_note_edit(self):
+        import sqlite3, json
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        headers={"X-Sinpo-Overtime":"1"}
+        self.client.post("/admin/overtime/access",headers=headers,
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
+        def post(action="publicNote",**kw):
+            return self.client.post("/admin/overtime/month",headers=headers,
+                                    json=dict(action=action,month="115-12",**kw))
+        p=dict(name="甲",role="隊員",number="3",personId="a"*32,plan={},notes={},capacity={},gaps={},
+               workdays=0,rest_total=0,reports=[""]*3,top=["休2"]*31,lower=[""]*31,stats={},approvals={},
+               moves=[],warnings=[],pending=[],summary=[],details={})
+        p["top"][16:20]=["公3休1公3補2","連公","連公","●"]
+        p["lower"][16:21]=["公10","公8","公8","公2","公3"]
+        p["details"]={"17":[["公假","09–12","3","共識營"],["公假","13–16","3","共識營"],["補休","18–20","2",""]],
+                      "18":[["連休(公假)","08–16","8","課程"]],
+                      "19":[["連休(公假)","08–16","8","課程"]],
+                      "20":[["公假","08–10","2","健康檢查"]],
+                      "23":[["輪休公假","08–10","2","甲班"],["公假","10–11","1","乙班"]]}
+        other=dict(p,name="乙",number="8",personId="b"*32)
+        raw=json.dumps(dict(month="115-12",people=[p,other],queried="test",rule={},redDays=[]),ensure_ascii=False)
+        db=sqlite3.connect(app_module.artifacts_dir/"overtime/audit.sqlite")
+        try:
+            db.execute("INSERT INTO months VALUES(?, 'job','done','',1,'{}',?,7,'')",("115-12",raw))
+            db.commit()
+            def notes():
+                return [p["publicNotes"] for p in post("read").json["result"]["people"]]
+            a,b=notes()
+            self.assertEqual(set(a),{"17","18","19","20","21","23"})
+            self.assertEqual([len(a["17"]),len(a["23"])],[1,2])
+            self.assertEqual(a["21"][0]["kind"],"")
+            self.assertNotEqual(a["23"][0]["ref"],a["23"][1]["ref"])
+            def pick(x,original):
+                return dict(ref=x["ref"],revision=x["revision"],original=original)
+            original="公假6小時(09-12、13-16)   共識營"
+            item=pick(a["17"][0],original)
+            data=dict(job="job",stamp=7,text="公假訓練後補休",items=[item])
+            for bad in (dict(text=" "),dict(text="甲\n乙"),dict(text="訓"*161),dict(items=[]),dict(items=[item,item])):
+                self.assertEqual(post(**dict(data,**bad)).status_code,400)
+            for stale in (dict(stamp=8),dict(items=[dict(item,original="其他")]),dict(items=[dict(item,ref="1"*64)]),
+                          dict(items=[item,pick(b["17"][0],original)])):
+                self.assertEqual(post(**dict(data,**stale)).status_code,409)
+            self.assertEqual(post(**data).status_code,200)
+            self.assertEqual(post(**data).status_code,409)
+            a,b=notes()
+            self.assertEqual(a["17"][0]["text"],data["text"])
+            self.assertFalse(b["17"][0]["custom"])
+            self.assertEqual(post(**dict(data,text="",items=[pick(a["17"][0],original)])).status_code,200)
+            self.assertFalse(notes()[0]["17"][0]["custom"])
+            batch=[pick(a[d][0],"連休公假 課程") for d in ("18","19")]
+            self.assertEqual(post(**dict(data,items=[batch[0],dict(batch[1],revision=1)])).status_code,409)
+            self.assertFalse(notes()[0]["18"][0]["custom"])
+            self.assertEqual(post(**dict(data,items=batch)).status_code,200)
+            self.assertTrue(all(notes()[0][d][0]["custom"] for d in ("18","19")))
+            self.assertEqual(db.execute("SELECT result FROM months").fetchone()[0],raw)
+            log=db.execute("SELECT day,prior,actual,job FROM ot_operations WHERE kind='公假備註' ORDER BY rowid").fetchall()
+            self.assertEqual([x[:3] for x in log[:2]],[(17,original,data["text"]),(17,data["text"],original)])
+            self.assertEqual([x[0] for x in log],[17,17,18,19])
+            self.assertEqual(log[2][3],log[3][3])
+            db.execute("UPDATE months SET result=?",(raw.replace("課程","改課"),))
+            db.commit()
+            self.assertFalse(notes()[0]["18"][0]["custom"])
+            self.assertEqual(post(**dict(data,items=[dict(batch[0],revision=1)])).status_code,409)
+        finally:
+            db.close()
+
     def test_overtime_training_management(self):
         import sqlite3, json
         from contextlib import closing
@@ -4407,7 +4473,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertTrue(post(deputy,"login",username="view01",password=create["password"]).json["temporary"])
         self.assertEqual(post(deputy,"changePassword",current=create["password"],password="viewer-test-new").status_code,200)
         self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
-        for action in ("operations","query","cancel","unitMonth","officeNote","stopUse","leaveTimes","trainingSave","verify","schedule","rules","restartWorker"):
+        for action in ("operations","query","cancel","unitMonth","officeNote","publicNote","stopUse","leaveTimes","trainingSave","verify","schedule","rules","restartWorker"):
             self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
         self.assertEqual(post(deputy,"preview","team").status_code,403)
         self.assertEqual(post(deputy,"confirm","team").status_code,403)

@@ -227,8 +227,14 @@ function monthlyEvents(p,month,plan,reasons,through){
     return rescue?"救護出勤":fire?"火警出勤":text||"事由待補";
   }
   const events=[],leave=[],stops=[];
-  function record(d,body,out,note=body){
-    events.push([d,note,date(d)]);
+  function record(d,body,out,note=body,source){
+    const event=[d,note,date(d)];
+    if(out===leave){
+      const matches=(p.publicNotes?.[d]||[]).filter(n=>n.day===d&&n.kind===(source?.kind??"")&&
+        (n.why??"")===(source?.why??""));
+      if(matches.length===1&&matches[0].ref)event[4]={...matches[0],original:note,date:date(d)};
+    }
+    events.push(event);
     if(out)out.push(date(d)+" "+body);
   }
   function stop(d,h,t,why,use){
@@ -248,29 +254,31 @@ function monthlyEvents(p,month,plan,reasons,through){
     if(extra&&+extra[1]>0&&+extra[1]<=24)record(d,"休息時間因達超勤時數上限，多排"+extra[1]+"小時");
     for(const [kind,t,h,why] of details){
       if(!kind.includes("公假")||travelPassed(p,d))continue;
-      const key=JSON.stringify([kind,why]);
+      const key=JSON.stringify([kind,why??""]);
       if(!grouped.has(key))grouped.set(key,{kind,why,h:0,t:[]});
       const entry=grouped.get(key);
       entry.h+=Number(h);entry.t.push(period(t));
     }
     let found=false;
-    for(const {kind,why,h,t} of grouped.values()){
+    for(const source of grouped.values()){
+      const {kind,why,h,t}=source;
+      const publicEvent=(body,note)=>record(d,body,leave,note,source);
       const pub=kind.includes("公假");
       found ||= pub;
       if(upper.includes("●")&&/健康檢查|健檢/.test(why)){
-        record(d,"不算服勤時數公假 健康檢查",leave);
+        publicEvent("不算服勤時數公假 健康檢查");
         continue;
       }
       const training=p.training?.[d];
       if(["公假","輪休公假"].includes(kind.trim())&&training?.public&&training.reference?.trim()){
-        record(d,kind.trim()+" "+publicReason(why),leave);
+        publicEvent(kind.trim()+" "+publicReason(why));
         continue;
       }
       if(["連休(公假)","連休（公假）","連休公假"].includes(kind.trim())){
-        record(d,"連休公假 "+publicReason(why),leave);
+        publicEvent("連休公假 "+publicReason(why));
         continue;
       }
-      record(d,clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leave,leaveNote(why,kind.trim()));
+      publicEvent(clean(kind)+(h||"待核")+"小時("+t.join("、")+")   "+(entered||clean(why)||(pub?"事由待補":"")),leaveNote(why,kind.trim()));
     }
     if(!found&&!travelPassed(p,d)&&/[公□●路]/.test(upper+lower))
       record(d,"公假類 "+clean(lower||upper)+" "+(entered||"事由待補"),leave,leaveNote());
@@ -834,7 +842,9 @@ function noteRows(r){
   if(!r.events.length)return [[null,"無",""]];
   const rows=[],groups=new Map();
   for(const event of r.events){
-    const [day,body,date,label]=event;
+    // Approval and audit checks always use the original event. Only the note and its copy use the override.
+    const [day,body,date,label,edit]=event;
+    const display=edit?[day,edit.text||body,date,label,[edit]]:event;
     const training=r.p?.training?.[day];
     const notices=(r.p?.notices?.[day]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
     const ref=notices.length===1?notices[0]:null;
@@ -847,18 +857,24 @@ function noteRows(r){
       key=JSON.stringify(["notice",ref.source,ref.month,ref.tab,ref.row,ref.title,body]);
     }
     if(!key){
-      rows.push(event);
+      rows.push(display);
       continue;
     }
+    if(edit)key=JSON.stringify([key,display[1]]);
     if(!groups.has(key)){
-      const row=[...event];
+      const row=[...display];
       groups.set(key,{row,dates:new Set([date])});
       rows.push(row);
     }else{
       const {row,dates}=groups.get(key);
-      if(dates.has(date))continue;
+      if(dates.has(date)){
+        // Distinct reasons on the same date must remain individually editable.
+        if(edit&&!row[4].some(item=>item.ref===edit.ref))rows.push(display);
+        continue;
+      }
       dates.add(date);
       row[2]+="、"+date.slice(3);
+      if(edit)row[4].push(edit);
     }
   }
   return rows;
@@ -897,4 +913,4 @@ function restGroups(choices, by, person="", day="", source="", changeIds=new Set
   return [...groups.values()];
 }
 
-if(typeof module!=="undefined")module.exports={monthlyAudit,sameBusyReport,restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};
+if(typeof module!=="undefined")module.exports={monthlyAudit,sameBusyReport,restComparison,restText,trainingBreaks,visibleWarning,stopChecks,attendanceText,auditRow,noteRows,notesText,restGroups,delayText,repaymentDays,suggestedMoves,verifiedDeparture,moveError};

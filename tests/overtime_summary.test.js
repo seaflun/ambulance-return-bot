@@ -1,6 +1,6 @@
 "use strict";
 const test=require("node:test"), assert=require("node:assert/strict");
-const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+const {auditRow,noteRows,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
 test("智慧校正同人同日合併，公假、實際請假、停休及待補登僅供核對",()=>{
@@ -288,6 +288,71 @@ test("輪休公假附通報保留輪休假別，同一訓練不與一般公假�
   const course={title,public:true,reference:"通報甲",start:"2026-12-01",end:"2026-12-03"};
   const r=run({...x,training:{1:course,2:course,3:course}});
   assert.equal(notesText([r]),"甲\t12/01、03\t輪休公假 "+title+"\n\t12/02\t公假 "+title);
+});
+test("公假備註可逐段改字，原始待核、假別與工時不變",()=>{
+  const note=(day,kind,why,text)=>({day,kind,why,text,ref:"ref"+day+kind+why,revision:1,custom:true});
+  const x={top:["公8","連公","●"],details:{1:[["公假","08–12","4",""],["公假","13–17","4","事由"]],
+    2:[["連休(公假)","08–20","8",null]],3:[["公假","08–20","8","健檢"]]}};
+  const original=run(x),r=run({...x,publicNotes:{1:[note(1,"公假","事由","公假 訓練後補休"),note(1,"公假","","上午公假")],
+    2:[note(2,"連休(公假)","","連休公假 訓練")],3:[note(3,"公假","健檢","健康檢查")]}});
+  assert.equal(notesText([r]),"甲\t12/01\t上午公假\n\t12/01\t公假 訓練後補休\n\t12/02\t連休公假 訓練\n\t12/03\t健康檢查");
+  assert.deepEqual(r.leave,original.leave);
+  assert.deepEqual(r.issues,original.issues);
+  assert.ok(r.issues.includes("公假待補"));
+  assert.deepEqual(noteRows(r).map(row=>row[4][0].original),original.events.map(row=>row[1]));
+  const fallback=run({top:["公","⊙","⊙"],publicNotes:{1:[note(1,"","","=1+2")]}});
+  assert.equal(notesText([fallback]),"甲\t12/01\t'=1+2");
+});
+test("同一訓練只改一日會拆分，整組改字或還原後合併，原始證明分開",()=>{
+  const ref={title:"受訓通知",source:"sheet",month:"115-12",tab:1,row:4,state:"符合"};
+  const title="宣導班訓練",item=["輪休公假","08–20","8",title];
+  for(const registered of [true,false]){
+    const train={title,public:true,reference:"核准",start:"2026-12-01",end:"2026-12-03"};
+    const check=(a,b)=>run({top:["○□8","⊙","○□8"],details:{1:[item],3:[item]},
+      ...(registered?{training:{1:train,3:train}}:{notices:{1:[ref],3:[ref]}}),
+      publicNotes:Object.fromEntries([1,3].map(day=>[day,[{day,kind:item[0],why:title,ref:"key"+day,
+        revision:2,text:day===1?a:b,custom:!!(day===1?a:b)}]]))});
+    const r=check("新文字","新文字");
+    assert.equal(notesText([r]),"甲\t12/01、03\t新文字");
+    assert.deepEqual(noteRows(r)[0][4].map(n=>[n.ref,n.original]),[["key1","輪休公假 "+title],["key3","輪休公假 "+title]]);
+    assert.equal(notesText([check("","新文字")]),"甲\t12/01\t輪休公假 "+title+"\n\t12/03\t新文字");
+    assert.equal(notesText([check("","")]),"甲\t12/01、03\t輪休公假 "+title);
+  }
+});
+test("公假編輯預設只改首日，可選整組還原，切月與重複送出受阻",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[],buttons=[];
+  const ctx={$:id=>nodes[id]??={setAttribute(){},focus(){},showModal(){this.open=true;},close(){this.open=false;},
+    replaceChildren(...options){this.options=options;}},el:()=>({setAttribute(){}}),Option:function(text,value){this.value=value;},
+    document:{body:{dataset:{otRole:"viewer"}}},current:{job:"job",stamp:7,state:"done"},
+    month:()=>"115-12",reload:()=>{},api:async(path,payload)=>{calls.push({path,payload});}};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function editAnnotation("),src.indexOf("function personLink(")),ctx);
+  const edits=[1,3].map(day=>({ref:"r"+day,revision:2,day,date:"12/0"+day,custom:true,text:"自訂",original:"公假 訓練"}));
+  const open=()=>ctx.editAnnotation({append(...items){buttons.push(items.at(-1));}},p,{span:"12/01、03",text:"自訂",edits});
+  open();
+  assert.equal(buttons.length,0);
+  ctx.document.body.dataset.otRole="operator";
+  open();
+  buttons[0].onclick();
+  assert.equal(nodes.publicNoteScope.value,"0");
+  nodes.publicNoteText.value="公假 訓練後補休";
+  nodes.annotationSave.onclick();
+  nodes.annotationSave.onclick();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),{path:"month",payload:{
+    action:"publicNote",month:"115-12",job:"job",stamp:7,text:"公假 訓練後補休",items:[{ref:"r1",revision:2,original:"公假 訓練"}]}});
+  buttons[0].onclick();
+  nodes.publicNoteScope.value="all";
+  nodes.publicNoteScope.onchange();
+  await nodes.annotationReset.onclick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].payload.text,"");
+  assert.deepEqual([...calls[1].payload.items].map(v=>v.ref),["r1","r3"]);
+  buttons[0].onclick();
+  ctx.month=()=>"116-01";
+  await nodes.annotationSave.onclick();
+  assert.equal(calls.length,2);
 });
 test("公假附通報只在備註省略時間，未附通報保留原明細",()=>{
   const x={top:["連公","公","公"],publicReasons:{1:"防火宣導進階班"},
