@@ -48,6 +48,11 @@ test("勤務表公式異常暫停查詢與校正，保留舊結果及換檔入�
   await ctx.books();
   for(const id of ["query","teamOpen","duty","missing"])assert.equal($(id).disabled,false);
   assert.equal($("bookState").textContent,"");
+  result.files=[];result.selected="";result.mounted=true;
+  await ctx.books();
+  assert.equal($("teamOpen").disabled,false);
+  assert.equal($("query").disabled,true);
+  assert.match($("bookState").textContent,/GSheet/);
 });
 
 test("月初預排再次顯示月份、幹部與檔名，取消確認不送出",()=>{

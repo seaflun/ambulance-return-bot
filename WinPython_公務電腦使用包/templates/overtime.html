@@ -7,7 +7,7 @@
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-notes-1225b') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-notes-1225b') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-notes-1225b') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='sheet-preview-1226') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -98,7 +98,7 @@
       <div class="row"><h2 id="teamTitle">預排與校正</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
       <fieldset id="teamMode" aria-label="作業方式">
-        <div><strong>月初預排</strong><button type="button" value="initial" aria-pressed="true">全隊班表預排</button><small>依 Excel 輪休基準表，只補空白</small></div>
+        <div><strong>月初預排</strong><button type="button" id="initialMode" value="initial" aria-pressed="true">全隊班表預排</button><small id="initialHint">依 Excel 輪休基準表，只補空白</small></div>
         <div><strong title="數字為預覽候選筆數，執行前仍須勾選確認">日常校正</strong>
           <button type="button" value="rest">休息時間<span></span></button>
           <button type="button" value="schedule">班表差異<span></span></button>

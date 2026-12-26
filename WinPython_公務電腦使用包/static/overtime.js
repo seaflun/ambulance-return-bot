@@ -10,7 +10,7 @@ const el = (tag, value, className) => {
 let current = {}, selected = 0, lastReport = "1", tab = "1", filter = "all", editing, setup, configured;
 let timer, expiry, version = 0, working = false, officerTimer, rosterVersion=0, exportText="";
 let restCache=null;
-let bookSeq=0, bookBusy=false, bookReady=false, bookProblem="";
+let bookSeq=0, bookBusy=false, bookReady=false, bookProblem="", sheetOnly=false;
 function blockBook(problem){
   bookReady=false;
   restCache=null;
@@ -20,14 +20,14 @@ function blockBook(problem){
 }
 function clearBooks(){
   ++bookSeq;restCache=null;
-  bookBusy=bookReady=false;bookProblem="";
+  bookBusy=bookReady=sheetOnly=false;bookProblem="";
   $("bookDialog").close();
   for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
   $("bookRefresh").disabled=false;
 }
 async function books(action="books"){
   const seq=++bookSeq, requested=month(), name=$("bookPick").value;
-  bookBusy=true;
+  bookBusy=true;sheetOnly=false;
   if(action!=="roster")restCache=null;
   queryState();
   $("bookState").textContent=action==="books"?"正在搜尋勤務表…":"正在核對工作表月份與名冊…";
@@ -52,9 +52,10 @@ async function books(action="books"){
     if(result.bookProblem)return blockBook(result.bookProblem);
     bookProblem="";
     bookReady=!!result.selected||!result.mounted;
+    sheetOnly=result.mounted&&!result.selected&&!result.files.length;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
       result.selected?(action==="selectBook"?"已儲存當月勤務表，請按「重新讀取 Excel」更新比對，或查詢全隊。":""):
-      result.files.length?"找不到指定檔案，請選擇勤務表":"本月資料夾查無勤務表";
+      result.files.length?"找不到指定檔案，請選擇勤務表":"本月尚無 Excel 勤務表，可開啟「預排與校正」查看 GSheet。";
   }catch(e){
     if(seq!==bookSeq)return;
     if(e.bookProblem)return blockBook(e.bookProblem);
@@ -133,7 +134,7 @@ function queryState(){
     !$("bookPick").value||!["done","failed","cancelled"].includes(current.state);
   $("bookPreview").disabled=bookBusy||!!bookProblem||!$("bookPick").value;
   $("missing").disabled=busy||working||!data()||!!bookProblem;
-  $("teamOpen").disabled=bookBusy||!bookReady;
+  $("teamOpen").disabled=bookBusy||(!bookReady&&!sheetOnly);
   $("query").disabled=workerPaused||busy||working||bookBusy||!bookReady||!$("leader").value||!current.state;
 }
 if(!consoleEntry)$("restartWorker").onclick=async()=>{
@@ -295,6 +296,12 @@ function showTeamTarget(){
   const target=teamTarget();
   $("teamTarget").textContent=target.month.replace("-"," 年 ")+" 月　"+(target.leader||"請先選擇幹部");
   $("teamConfirm").hidden=["public","history","pending"].includes(target.mode);
+  if(target.mode==="sheet"){
+    $("teamConfirm").hidden=true;
+    $("teamPreview").textContent="讀取 GSheet";
+    $("teamHelp").textContent="只查看當月輪休基準表，按姓名核對上月名冊。備妥 Excel 後請重新搜尋並預覽，才能正式預排。";
+    return;
+  }
   if(["history","pending"].includes(target.mode)){
     const history=target.mode==="history";
     $("teamPreview").textContent=history?"查看歷史差異":"查看待確認";
@@ -437,7 +444,7 @@ $("cleanupList").onchange=()=>{
   $("teamConfirm").textContent=(["rest","schedule"].includes(teamTarget().mode)?"確認校正 ":"確認刪除 ")+count+" 筆";
 };
 function teamLabel(r){
-  const mode={initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
+  const mode={sheet:"GSheet 唯讀預覽",initial:"月初預排",rotation:"輪休錯誤修正",rest:"休息時間校正",schedule:"班表差異校正"}[r.mode]||"全隊校正";
   const state={confirmed:"等待超勤 Worker 接單",queued:"等待預覽",previewing:"預覽中",
     ready:"預覽有效 10 分鐘",writing:"已接單，執行中",failed:"作業未完成",done:"作業已結束，請核對結果"}[r.state]||"";
   const time=r.updated?new Date(r.updated*1000).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"";
@@ -602,7 +609,19 @@ async function teamRequest(action){
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
 }
-$("teamOpen").onclick=()=>{$("teamDialog").showModal();teamRequest("read");loadTeamCounts();};
+$("teamOpen").onclick=()=>{
+  const modes=$("teamMode"),initial=$("initialMode");
+  initial.value=sheetOnly?"sheet":"initial";
+  initial.textContent=sheetOnly?"全隊班表預排（唯讀）":"全隊班表預排";
+  $("initialHint").textContent=sheetOnly?"尚無 Excel，先查看 GSheet":"依 Excel 輪休基準表，只補空白";
+  for(const group of modes.children)group.hidden=sheetOnly&&!group.contains(initial);
+  if(sheetOnly){
+    for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===initial));
+  }
+  $("teamDialog").showModal();
+  teamRequest("read");
+  if(!sheetOnly)loadTeamCounts();
+};
 $("teamMode").onclick=event=>{
   const button=event.target.closest("button");
   if(!button||teamBusy||$("teamMode").disabled||button.getAttribute("aria-pressed")==="true")return;

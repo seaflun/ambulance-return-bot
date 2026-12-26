@@ -33,7 +33,7 @@ def record_team_result(db, team, data, now, job, lease, *, response):
         if text!="公務機核對中，請稍候":
             db.execute("UPDATE team SET updated=?,info=?", (now,text))
     elif data["action"] == "team_result":
-        ready = team["state"] == "previewing" and data.get("ready") is True
+        ready = team["mode"]!="sheet" and team["state"] == "previewing" and data.get("ready") is True
         if ready and team["mode"] in ("cleanup","manual"):
             choices = data.get("choices")
             if (not isinstance(choices,dict) or not choices or len(choices)>1240 or any(

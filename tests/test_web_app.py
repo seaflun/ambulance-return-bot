@@ -4502,6 +4502,17 @@ process.stdout.write(JSON.stringify(states));
         self.assertIsNone(agent(**caps).json["task"])
         self.assertEqual(web("leaders").json["teamStatus"]["state"],"failed")
 
+        def sheet(action,**kw):
+            return self.client.post("/admin/overtime/team",headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,month="116-01",leader="甲",mode="sheet",**kw))
+        self.assertEqual(sheet("preview").status_code,200)
+        self.assertIsNone(agent(**caps).json["task"])
+        task=agent(**caps,sheetPreview=True).json["task"]
+        self.assertEqual(task["mode"],"sheet")
+        self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,text="唯讀").status_code,200)
+        self.assertFalse(sheet("read").json["can_confirm"])
+        self.assertNotEqual(sheet("confirm",job=task["job"]).status_code,200)
+
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
         self._check_direct_refresh(False)
 

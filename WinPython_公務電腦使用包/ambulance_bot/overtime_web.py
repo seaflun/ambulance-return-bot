@@ -1143,7 +1143,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                                 choices=choices, changeIds=change_ids, can_confirm=can_confirm)
             month, leader, mode = (payload.get(k) for k in ("month","leader","mode"))
             if (not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
-                    or mode not in ("initial","correct","cleanup","manual","rest","rotation","schedule")):
+                    or mode not in ("initial","sheet","correct","cleanup","manual","rest","rotation","schedule")
+                    or (mode=="sheet" and action!="preview")):
                 abort(400)
             record = db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?", (now-60,)).fetchone()
             if not record or leader not in json.loads(record[0]):
@@ -1153,7 +1154,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action in ("preview","counts"):
                 if row and row["state"] in ("queued","confirmed","previewing","writing"):
                     abort(409)
-                if mode not in ("rest","rotation","schedule"):
+                if mode not in ("sheet","rest","rotation","schedule"):
                     check_selected_book(db,month)
                 job = secrets.token_hex(16)
                 if mode in ("rest","rotation","schedule"):

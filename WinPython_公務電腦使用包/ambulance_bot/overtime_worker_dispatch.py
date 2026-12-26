@@ -130,7 +130,10 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
-        managed = team["mode"] in ("initial","rest","rotation","schedule")
+        managed = team["mode"] in ("initial","sheet","rest","rotation","schedule")
+        if team["mode"]=="sheet" and (not independent or data.get("sheetPreview") is not True
+                                      or team["state"]!="queued"):
+            return response(task=None)
         if team["mode"]=="schedule" and (not independent or data.get("scheduleReview") is not True
                                          or data.get("staffSupport") is not True):
             return response(task=None)
@@ -145,13 +148,18 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         cleanup = team["mode"] in ("cleanup","rotation")
         if team["leader"] not in names or (cleanup and data.get("cleanup") is not True):
             return response(task=None)
-        if mounted and book_block_reason:
+        if team["mode"]!="sheet" and mounted and book_block_reason:
             reason = book_block_reason(db,team["month"])
             if reason:
                 db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?", (now,reason,team["job"]))
                 return response(task=None)
         preview = team["state"] == "queued"
         extra = dict(nasBook=mounted)
+        if team["mode"]=="sheet":
+            year,month = map(int,team["month"].split("-"))
+            previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"
+            saved = safe_result(db.execute("SELECT * FROM months WHERE month=?",(previous,)).fetchone())
+            extra = dict(sheetRoster=[[p["name"],p["number"]] for p in (saved or {}).get("people",[])])
         manual = team["mode"]=="manual"
         if manual and (channel!="desk" or data.get("manualExcel") is not True or not mounted):
             return response(task=None)
