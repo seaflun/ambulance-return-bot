@@ -188,3 +188,16 @@ test('大量任務再次掃描不重讀內容，暫時離線後能補回舊任�
   assert.equal(events[0].issue, 'timeout');
   assert.equal(reads.length, 513);
 });
+
+test('本機來源保留明確的帳密拒絕分類，不誤判一般登入失敗', async t => {
+  const { put, scan } = fixture(t);
+  const stamp = '2026-12-17T10:00:00';
+  put('sinposmart/2026-12-17.json', {events: [
+    {event_id:'a',record_type:'login_failed',occurred_at:stamp,snapshot:{error_code:'invalid_credentials'}},
+    {event_id:'b',record_type:'login_failed',occurred_at:stamp,error:'未確認是帳密錯誤'},
+  ]});
+  put('tasks/sample.json', {task:{task_id:'fixture'},site_statuses:{
+    vehicle_mileage:{status:'vehicle_mileage_failed',updated_at:stamp,failure_reason:'帳密錯誤'},
+  }});
+  assert.deepEqual((await scan(since)).map(e=>e.issue).sort(), ['credentials','credentials','login']);
+});

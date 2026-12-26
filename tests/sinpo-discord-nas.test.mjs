@@ -159,3 +159,32 @@ client.publish(sample)
 assert len(writes)==3 and '新坡95' in writes[-1]['embeds'][0]['description']
 `);
 });
+
+test('明確帳密拒絕只通知，不建立 Codex 按鈕，模糊登入與核對仍分流', () => {
+  const result = JSON.parse(python(`
+stamp='2026-12-17T12:51:18'
+def desktop(**changes):
+    row=dict(event_id='private',record_type='login_failed',occurred_at=stamp)
+    return next(day_errors({'events':[dict(row,**changes)]}))
+def worker(**changes):
+    row=dict(status='vehicle_mileage_failed',updated_at=stamp)
+    return next(task_errors({'task':{'task_id':'hidden'},'site_statuses':{'vehicle_mileage':dict(row,**changes)}}))
+blocked=[desktop(snapshot={'error_code':'invalid_credentials'}),
+         desktop(snapshot={'login_diagnostic':{'reason_code':'invalid_credentials'}}),
+         desktop(error='帳號或密碼錯誤，已停止登入。'),
+         worker(error_code='oa_credentials_rejected'),
+         worker(failure_reason='帳號密碼有誤'),worker(detail='Invalid credentials'),
+         worker(detail='消防勤務自動登入失敗：帳密錯誤'),desktop(error='登入失敗：帳號或密碼錯誤')]
+normal=[desktop(error='未確認是帳密錯誤'),desktop(error='登入失敗'),
+        worker(failure_reason='帳號密碼欄位找不到元素'),
+        worker(failure_reason='帳密錯誤',exception_type='mileage_sequence'),
+        worker(failure_reason='驗證碼錯誤')]
+print(json.dumps([[e['issue'] for e in blocked],[render(e) for e in blocked],[e['issue'] for e in normal]]))
+`));
+  assert.deepEqual(result[0], Array(8).fill('credentials'));
+  for (const alert of result[1]) {
+    assert.deepEqual(alert.components, []);
+    assert.doesNotMatch(JSON.stringify(alert), /private|hidden|custom_id/);
+  }
+  assert.deepEqual(result[2], ['login','login','selector','verify','unknown']);
+});

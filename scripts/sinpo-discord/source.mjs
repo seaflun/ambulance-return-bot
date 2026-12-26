@@ -30,6 +30,17 @@ function identifier(...parts) {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
 }
 
+// Only explicit rejections are notification-only. Never export diagnostic text.
+function credentialsRejected(...records) {
+  const codes = new Set(['invalid_credentials', 'comparison_invalid_credentials', 'oa_credentials_rejected',
+    'account_sso_rejected', 'DutyCredentialsRejectedError', 'VehicleAccountRejectedError']);
+  const rejected = /^(?:(?:消防勤務)?(?:自動)?登入失敗[：:] *)?(?:(?:帳密|帳號(?:或|與|及|\/|、)?密碼|密碼)(?:有誤|錯誤|不正確)|invalid credentials|(?:invalid|incorrect) password)(?:[，,。 ]*(?:已停止登入|已自動登出|請重新登入|請確認後再重新登入))*[。.!！]?$/i;
+  return records.some(row => row && (
+    ['error_code', 'reason_code', 'exception_type', 'failure_code'].some(key => codes.has(row[key])) ||
+    ['error', 'failure_reason', 'detail'].some(key => typeof row[key] === 'string' &&
+      row[key].length <= 256 && rejected.test(row[key].trim()))));
+}
+
 function classify(...fields) {
   const text = fields.filter(field => typeof field === 'string').map(field => field.slice(0, 2048)).join(' ');
   if (/ERR_(?:NAME_NOT_RESOLVED|CONNECTION|INTERNET)|network|connection refused|網路|連線失敗/i.test(text)) return 'network';
@@ -62,7 +73,9 @@ function desktop(data, warn) {
     else if (type === 'tool_action_finished') kind = 'tool';
     else if (type === 'action_result') kind = 'action';
     const count = Number.isSafeInteger(event.repeat_count) && event.repeat_count > 0 ? event.repeat_count : 1;
-    const issue = kind === 'login' ? 'login' : classify(event.status, event.error, event.snapshot?.failure_stage);
+    let issue = kind === 'login' ? 'login' : classify(event.status, event.error, event.snapshot?.failure_stage);
+    if (issue !== 'verify' && credentialsRejected(event, event.snapshot, event.snapshot?.login_diagnostic,
+        event.snapshot?.daily_vehicle_report)) issue = 'credentials';
     events.push({ id: identifier('desktop', event.event_id), at, area: 'desktop', kind, issue, count });
   }
   return events;
@@ -88,6 +101,7 @@ function worker(data, warn) {
         /PPE (里程倒退|單趟行駛|後一筆預計行駛|里程未銜接|行駛距離不符，相差) [0-9]{1,12} 公里（紀錄 [0-9]{1,12}）。/.test(detail) ||
         String(site.failure_reason).includes('前後正式里程不連續') ||
         (site.failure_stage === '核對前後里程' && issue === 'unknown'))) issue = 'verify';
+    if (issue !== 'verify' && credentialsRejected({ ...site, detail })) issue = 'credentials';
     events.push({ id: identifier('worker', taskId, kind, status, at), at, area: 'worker', kind, issue, count: 1 });
   }
   if (!events.length && ['failed', 'worker_failed'].includes(data.overall_status)) {

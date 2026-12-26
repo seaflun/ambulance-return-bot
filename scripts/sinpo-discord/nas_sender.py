@@ -24,7 +24,7 @@ LABELS = {
     **SITES, "worker_error": "救護工作程序", "login": "值班登入", "tool": "值班工具",
     "notice": "通報收取", "action": "值班登打", "desktop_error": "值班台",
 }
-ISSUES = {"login": "登入異常", "timeout": "等待逾時", "verify": "回查異常",
+ISSUES = {"credentials": "帳密遭拒，請確認帳號密碼。未送交 Codex。", "login": "登入異常", "timeout": "等待逾時", "verify": "回查異常",
           "network": "連線異常", "selector": "找不到頁面欄位", "unknown": "原因待查"}
 RULES = [
     ("network", r"ERR_(NAME_NOT_RESOLVED|CONNECTION|INTERNET)|network|connection refused|網路|連線失敗"),
@@ -44,6 +44,26 @@ def epoch(value):
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=TAIPEI)
     return int(moment.timestamp() * 1000)
+
+
+# Keep this policy aligned with the standalone sender and the local scanner.
+def credentials_rejected(*records):
+    codes = ("invalid_credentials", "comparison_invalid_credentials", "oa_credentials_rejected",
+             "account_sso_rejected", "DutyCredentialsRejectedError", "VehicleAccountRejectedError")
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        if any(row.get(k) in codes for k in ("error_code", "reason_code", "exception_type", "failure_code")):
+            return True
+        for field in ("error", "failure_reason", "detail"):
+            value = row.get(field)
+            if isinstance(value, str) and len(value) <= 256 and re.fullmatch(
+                r"(?:(?:消防勤務)?(?:自動)?登入失敗[：:] *)?"
+                r"(?:(?:帳密|帳號(?:或|與|及|/|、)?密碼|密碼)(?:有誤|錯誤|不正確)|invalid credentials|(?:invalid|incorrect) password)"
+                r"(?:[，,。 ]*(?:已停止登入|已自動登出|請重新登入|請確認後再重新登入))*[。.!！]?", value.strip(), re.I
+            ):
+                return True
+    return False
 
 
 def classify(*values):
@@ -75,6 +95,11 @@ def day_errors(data):
         snapshot = row.get("snapshot")
         stage = snapshot.get("failure_stage") if isinstance(snapshot, dict) else ""
         issue = "login" if kind == "login" else classify(row.get("status"), row.get("error"), stage)
+        if issue != "verify" and credentials_rejected(
+            row, snapshot, snapshot.get("login_diagnostic") if isinstance(snapshot, dict) else None,
+            snapshot.get("daily_vehicle_report") if isinstance(snapshot, dict) else None,
+        ):
+            issue = "credentials"
         yield incident(["desktop", row["event_id"]], at, kind, issue, row.get("repeat_count"))
 
 
@@ -127,6 +152,8 @@ def task_errors(data):
                                           or "前後正式里程不連續" in str(reason)
                                           or (stage == "核對前後里程" and issue == "unknown")):
             issue = "verify"
+        if issue != "verify" and credentials_rejected(dict(site, detail=detail)):
+            issue = "credentials"
         event = incident(["worker", key, kind, status, at], at, kind, issue)
         if warnings:
             event["mileage_warnings"] = warnings
@@ -147,6 +174,8 @@ def render(row, test=False, *, allow_embed=True):
     body = {"content": content, "allowed_mentions": {"parse": []}, "nonce": row["id"], "enforce_nonce": True,
             "components": [{"type": 1, "components": [{"type": 2, "style": 1, "custom_id": button,
                                                        "label": "交給 Codex 唯讀分析（需 MSI 在線）"}]}]}
+    if row["issue"] == "credentials":
+        body["components"] = []
     warnings = row.get("mileage_warnings")
     if row["kind"] == "vehicle_mileage" and isinstance(warnings, list) and warnings:
         description = "\n".join(warnings) + "\n請核對 PPE 車號、時間與儀表里程，確認後只重試該車里程。"

@@ -18,6 +18,7 @@ _current = ContextVar("site_observation", default=None)
 
 # A uses control identities, B uses only non-control structure. Never read values,
 # text, URLs, cookies, account names or dynamic row counts.
+_ACTION_STATES = ("busy", "blocked", "covered", "target")
 _SCRIPT = """
 const root = document.body;
 if (!root || document.readyState === 'loading') return null;
@@ -39,24 +40,74 @@ const knownSelectors = arguments[0];
 const deadline = performance.now() + 12;
 const structural = new Set(['form','fieldset','legend','nav','header','main','section',
     'article','table','thead','th','iframe','dialog','ul','ol']);
+// Ignore unrelated navigation only when there is an operation outside it.
+// Keep standalone menus, navigation forms and explicitly anchored controls.
+const navigation = 'nav,[role="navigation"]';
+const mainControl = root.querySelector('input:not([type="hidden"]),select,textarea,main button,[role="main"] button');
+const skipMenu = !knownSelectors.length && mainControl && !mainControl.closest(navigation);
+const menus = new Map();
 const items = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+function unavailable(node) {
+    if (node.matches(':disabled') || node.closest('[hidden],[inert],[aria-disabled="true" i]'))
+        return true;
+    if (node.checkVisibility && !node.checkVisibility({checkVisibilityCSS:true, checkOpacity:true}))
+        return true;
+    const style = getComputedStyle(node);
+    return style.pointerEvents === 'none' || style.visibility !== 'visible' ||
+           style.display === 'none' || !node.getClientRects().length;
+}
+// Observe the in-view click point without scrolling, clicking or reading text.
+function actionState(el) {
+    if (el.closest('[aria-busy="true" i],[data-loading="true" i]')) return 'busy';
+    if (unavailable(el)) return 'blocked';
+    const rect = el.getClientRects()[0];
+    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+    if (left < right && top < bottom) {
+        const hit = document.elementFromPoint(Math.floor((left + right)/2), Math.floor((top + bottom)/2));
+        if (hit && !el.contains(hit))
+            return hit.closest('[aria-busy="true" i],[role="progressbar"]') ? 'busy' : 'covered';
+    }
+    // Check explicit references only. A missing listener cannot be inferred from markup.
+    const ref = el.getAttribute('aria-controls');
+    if ((ref && ref.length <= 256 && ref.trim().split(/\\s+/).some(id => !document.getElementById(id))) ||
+        (el.hasAttribute('form') && 'form' in el && !el.form)) return 'target';
+    return '';
+}
+const ranks = {'':0, blocked:1, covered:2, target:3, busy:4};
+let reason = '';
 let node, count = 0;
 while ((node = items.nextNode())) {
     if (++count > 12000 || (!(count % 128) && performance.now() > deadline)) return null;
     const tag = node.localName;
+    if (skipMenu) {
+        const menu = node.closest(navigation);
+        if (menu && !menus.has(menu))
+            menus.set(menu, !menu.closest('main,form,[role="main"]') &&
+                      !menu.querySelector('form,input,select,textarea'));
+        if (menus.get(menu)) continue;
+    }
     const role = node.getAttribute('role');
     if ((tag === 'input' && node.type !== 'hidden') || tag === 'button' || tag === 'select' ||
         tag === 'textarea' || (tag === 'a' && node.hasAttribute('href')) || role === 'button' ||
         role === 'combobox' || node.getAttribute('contenteditable') === 'true') {
+        const action = tag === 'button' || role === 'button' ||
+            (tag === 'input' && ['button','submit','reset','image'].includes(node.type));
+        const signal = action ? actionState(node) : '';
+        if (ranks[signal] > ranks[reason]) reason = signal;
+        const state = signal ? ':' + signal : '';
+        if (action && performance.now() > deadline) return null;
         controls.add([tag, node.getAttribute('type') || '', node.hasAttribute('onclick'),
-                      identity(node.id), identity(node.getAttribute('name'))].join(':'));
+                      identity(node.id), identity(node.getAttribute('name'))].join(':') + state);
     } else if (structural.has(tag) || role === 'grid' || role === 'dialog' || role === 'tablist') {
         layout.add([node.parentElement.localName,tag,node.getAttribute('role') === 'grid',
                     tag === 'table' && !!node.tHead].join(':'));
     }
 }
 if (!controls.size || !layout.size) return null;
-return [Array.from(controls).sort().join('|'), Array.from(layout).sort().join('|')];
+const result = [Array.from(controls).sort().join('|'), Array.from(layout).sort().join('|')];
+if (reason) result.push(reason);
+return result;
 """
 
 
@@ -231,7 +282,7 @@ class _Batch:
             self.busy = True
             return now
 
-    def finish(self, key, started, pair):
+    def finish(self, key, started, pair, signal=None):
         finished = self.clock()
         duration = max(0, int((finished - started) * 1000000))
         with self.sampler._lock:
@@ -241,7 +292,8 @@ class _Batch:
             self.elapsed += duration
             if duration >= 50000:
                 self.sampler._pause[self.flow] = finished + 60
-            self.rows[key] = [*pair, min(duration, 60000000)]
+            extra = [signal] if pair and signal else []
+            self.rows[key] = [*pair, *extra, min(duration, 60000000)]
 
 
 def attach(payload):
@@ -295,9 +347,13 @@ def probe(driver, key, anchors=()):
         signals = driver.execute_script(_SCRIPT, list(anchors))
     except Exception:  # noqa: BLE001 - Optional telemetry must never interrupt a duty operation.
         signals = None
+    signal = None
+    if isinstance(signals, list) and len(signals) == 3 and signals[2] in _ACTION_STATES:
+        signal = signals[2]
+        signals = signals[:2]
     record(key, signals)
     if batch is not None:
-        batch.finish(key, started, book.results[-1][1])
+        batch.finish(key, started, book.results[-1][1], signal)
         return True
 
 
@@ -413,9 +469,9 @@ def _safe_item(sampler, item):
                 and packet["generation"] == sampler.generation
                 and packet["flow"] in sampler.flows
                 and 0 < len(packet["rows"]) <= 8
-                and all(k in sampler.points and isinstance(v, list) and len(v) in (1, 3)
+                and all(k in sampler.points and isinstance(v, list) and (len(v) in (1, 3) or (len(v) == 4 and v[2] in _ACTION_STATES))
                         and type(v[-1]) is int and 0 <= v[-1] <= 60000000
-                        and all(re.fullmatch("[a-f0-9]{64}", h) for h in v[:-1])
+                        and all(re.fullmatch("[a-f0-9]{64}", h) for h in v[:2] if len(v) > 1)
                         for k, v in packet["rows"].items()))
     except (KeyError, TypeError, AttributeError):
         return False

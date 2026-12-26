@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.26.1400">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.26.1400') }}</p>
+          <h3>分辨按鈕遮擋與暫時停用</h3>
+        </div>
+        <span class="update-card__versions">2026.12.26.1400</span>
+      </header>
+      <ul>
+        <li>分台比對按鈕狀態，載入中的暫時異常不建立基準，連續獨立樣本才確認重複異常。</li>
+        <li>明確帳密拒絕不進入自動查修佇列，保留登入原因不明及回查異常的分析流程。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.26.1124">
       <header class="update-card__header">
         <div>

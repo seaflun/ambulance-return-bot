@@ -260,18 +260,19 @@ class AutoRepairApiTests(unittest.TestCase):
         store = auto_repair.QueryDrillStore(root / "drill.sqlite3")
         packages = Path(os.environ["SINPO_DRILL_PACKAGES"])
         sources = {}
-        for area, filename, commit, path, checksum in (
-            ("desktop", "sinposmart-public-package.zip", "5fa6c7b7d7be748e5aca33758766878f15c9a911",
+        # 1400 isolated candidate trees and independently verified ZIP checksums.
+        for area, filename, revision, path, checksum in (
+            ("desktop", "sinposmart-public-package.zip", "6893178c92bd64ed16d0a9fba3ec0f48c0b6b2c5",
              "daily_vehicle_legacy/automation/ppe_selenium_daily.py",
-             "cf1af9f3e71c2112b0b71c701b8ff16c3163611d3508f1cb275353871061c6ca"),
-            ("worker", "ambulance-return-public-package.zip", "aa1dfc35844c5fb06dc9afa0f58005e15c74f2a9",
+             "f3d925b46ced745f265cb7f03797463d523a63f01d300cb48d73aec8545ed3ff"),
+            ("worker", "ambulance-return-public-package.zip", "1f46401dfc3296dfd8b588a84fc616686f8a0c03",
              "ambulance_bot/selenium_local.py",
-             "d483b9dbc033d7e1516cfcde1f13bfb74957241e52ddcdcb51bd704469c75d83"),
+             "68d67399eee159e6e623f3875ad3136fa63585df72bb988bf4f99e73c9eeb3d8"),
         ):
             package = packages / area / filename
             self.assertEqual(sha256(package.read_bytes()).hexdigest(), checksum)
             with zipfile.ZipFile(package) as z:
-                sources[area] = commit, z.read("WinPython_公務電腦使用包/" + path)
+                sources[area] = revision, z.read("WinPython_公務電腦使用包/" + path)
         options = webdriver.ChromeOptions()
         for arg in ("--headless=new", "--disable-background-networking", "--disable-extensions",
                     "--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=http://127.0.0.1:1",
@@ -411,6 +412,10 @@ class AutoRepairApiTests(unittest.TestCase):
         os.environ.update(AUTO_REPAIR_MODE="intake", CREDENTIAL_SYNC_TOKEN="sync-token")
         registry = auto_repair.intake_store(root)
         proof = {"ppe_source_sha": digest, "ppe_signals": {"mileage_query": "unconfirmed"}}
+        for code in ("invalid_credentials", "oa_credentials_rejected"):
+            response, *_ = self.report("vehicle_mileage", lab=False, package_version=ver,
+                                       evidence=proof | {"error_code": code}, code=None)
+            response.close()
         for lab, saved, version in [(True, False, ver), (False, True, ver), (False, False, "old")]:
             response, *_ = self.report("vehicle_mileage", lab=lab, saved=saved,
                                        package_version=version, evidence=proof, code=None)
@@ -426,7 +431,9 @@ class AutoRepairApiTests(unittest.TestCase):
                       "daily_vehicle_report": {"ppe_source_sha": pins["DESKTOP"].split(":")[1], "verified": False}}
         data = {"record_type": "tool_action_finished", "status": "failed", "event_id": uuid4().hex,
                     "occurred_at": "2026-12-25T10:00:00", "snapshot": record}
-        blocked = [{"status": "pending"}, {"status": "completed"}, {"test": True},
+        blocked = [{"snapshot": record | {"error_code": "invalid_credentials"}},
+                   {"error": "帳號或密碼錯誤，已停止登入。"},
+                   {"status": "pending"}, {"status": "completed"}, {"test": True},
                    {"synthetic": True}, {"snapshot": record | {"tool_name": "other"}},
                    {"snapshot": record | {"ppe_signals": {"maintenance_save": "unconfirmed"}}},
                    {"snapshot": record | {"daily_vehicle_report": record["daily_vehicle_report"] |
@@ -867,6 +874,40 @@ def fixture_execute(workspace, program, arguments, heartbeat):
 
 
 class SiteObservationTests(__import__("unittest").TestCase):
+    def test_button_observation_needs_independent_confirmation(self):
+        import tempfile
+        from ambulance_bot import auto_repair as repair
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "auto_repair"
+            folder.mkdir()
+            pin = dict(version="2026.12.26.1031", revision="a" * 64,
+                       flows=["login"], points=["login.1"])
+            (folder / "shadow-sites.json").write_text(json.dumps({"desktop": pin}))
+            def observe(i, signal, day=None, status="ok", digest="b"):
+                values = [digest * 64, "c" * 64] + ([signal] if signal else []) + [30]
+                packet = dict(flow="login", revision=pin["revision"], rows={"login.1": values})
+                body = dict(snapshot={"app_version": pin["version"]}, status=status,
+                            event_id=str(i), occurred_at=f"2026-12-{day or i:02}",
+                            record_type="login", site_shadow=packet)
+                repair._site_batch(root, body, None)
+                return repair.site_shadow_summary(root)
+            self.assertFalse(observe(1, "not_allowed"))
+            for i in range(2, 5):
+                observe(i, None)
+            for i, signal, expected in ((5, "busy", "temporary"), (6, "busy", "temporary"),
+                    (7, "blocked", "pending_blocked"), (8, None, "stable"),
+                    (9, "covered", "pending_covered"), (10, "covered", "confirmed_covered"),
+                    (11, "target", "pending_target"), (12, "target", "confirmed_target")):
+                row, = observe(i, signal)
+                self.assertEqual(row["last"], expected)
+                if i == 9:
+                    self.assertEqual(observe(99, signal, day=i)[0]["last"], expected)
+            self.assertEqual(observe(13, "target", digest="e")[0]["last"], "pending_target")
+            self.assertEqual(observe(14, "blocked", status="failed")[0]["last"], "verify")
+            self.assertEqual(observe(15, "blocked")[0]["last"], "pending_blocked")
+
     def test_site_shadow_requires_independent_units_and_trusted_pins(self):
         import json
         import tempfile

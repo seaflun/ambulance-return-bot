@@ -414,6 +414,26 @@ def query_baseline_ready(root, record):
         return False
 
 
+# Keep this policy aligned with the standalone sender and the local scanner.
+def credentials_rejected(*records):
+    codes = ("invalid_credentials", "comparison_invalid_credentials", "oa_credentials_rejected",
+             "account_sso_rejected", "DutyCredentialsRejectedError", "VehicleAccountRejectedError")
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        if any(row.get(k) in codes for k in ("error_code", "reason_code", "exception_type", "failure_code")):
+            return True
+        for field in ("error", "failure_reason", "detail"):
+            value = row.get(field)
+            if isinstance(value, str) and len(value) <= 256 and re.fullmatch(
+                r"(?:(?:消防勤務)?(?:自動)?登入失敗[：:] *)?"
+                r"(?:(?:帳密|帳號(?:或|與|及|/|、)?密碼|密碼)(?:有誤|錯誤|不正確)|invalid credentials|(?:invalid|incorrect) password)"
+                r"(?:[，,。 ]*(?:已停止登入|已自動登出|請重新登入|請確認後再重新登入))*[。.!！]?", value.strip(), re.I
+            ):
+                return True
+    return False
+
+
 class IntakeStore(RepairStore):
     """Accepted reports are observations. An external client cannot claim them."""
 
@@ -432,9 +452,13 @@ class IntakeStore(RepairStore):
     def record(self, data, task):
         if data.get("test") or data.get("synthetic") or data.get("auto_repair_fixture"):
             return
+        snapshot = data.get("snapshot") or {}
+        if not isinstance(snapshot, dict) or credentials_rejected(
+            data, snapshot, snapshot.get("login_diagnostic"), snapshot.get("daily_vehicle_report")
+        ):
+            return
         if task is None:
             area, component = "desktop", "maintenance_query"
-            snapshot = data.get("snapshot") or {}
             info = snapshot.get("daily_vehicle_report") or {}
             if (data.get("record_type") != "tool_action_finished" or data.get("status") != "failed"
                     or snapshot.get("tool_name") != "daily_vehicle" or info.get("verified")
@@ -859,9 +883,10 @@ def _site_batch(root, data, worker_task, *, standalone=None):
     if not isinstance(rows, dict) or not 1 <= len(rows) <= 8:
         return
     for key, values in rows.items():
-        if (key not in points or not isinstance(values, list) or len(values) not in (1, 3)
+        if (key not in points or not isinstance(values, list) or len(values) not in (1, 3, 4)
+                or (len(values) == 4 and values[2] not in ("busy", "blocked", "covered", "target"))
                 or type(values[-1]) is not int or not 0 <= values[-1] <= 60000000
-                or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in values[:-1])):
+                or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in values[:2] if len(values) > 1)):
             return
 
     directory.mkdir(exist_ok=True, parents=True)
@@ -881,11 +906,21 @@ def _site_batch(root, data, worker_task, *, standalone=None):
             if source == "worker" and instance_key(data.get("worker_id")):
                 identity.append(instance_key(data["worker_id"]))
             scope = sha256(json.dumps(identity).encode()).hexdigest()
-            a, b = values[:2] if len(values) == 3 else (None, None)
+            a, b = values[:2] if len(values) >= 3 else (None, None)
+            signal = values[2] if len(values) == 4 else None
             anchor = db.execute("SELECT state,control,layout FROM site_baseline WHERE scope=?",
                                 (scope,)).fetchone()
             if not verified:
                 status = "verify"
+            elif signal == "busy":
+                status = "temporary"
+            elif signal:
+                # Only consecutive, matching observations from independent units count.
+                prior = db.execute("""SELECT decision,control,layout FROM site_history
+                    WHERE scope=? ORDER BY rowid DESC LIMIT 1""", (scope,)).fetchone()
+                repeated = (prior and prior[0] in ("pending_" + signal, "confirmed_" + signal)
+                            and prior[1:] == (a, b))
+                status = ("confirmed_" if repeated else "pending_") + signal
             elif not a:
                 status = "unknown"
             elif not anchor or anchor[0] == "learning":
