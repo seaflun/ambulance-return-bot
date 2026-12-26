@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ambulance_bot import worker_health
-from ambulance_bot.worker_routes import RequestRouteSnapshot
 
 if TYPE_CHECKING:
     from ambulance_bot.worker_routes import WorkerControlClient
@@ -512,6 +511,9 @@ def _route_is_verified(value: object, expected_instance_id: str) -> bool:
 
 
 def _request_route_is_verified(value: object) -> bool:
+    # NAS imports only the local-entry guard. The Windows client owns the transport.
+    from ambulance_bot.worker_routes import RequestRouteSnapshot
+
     if not isinstance(value, RequestRouteSnapshot):
         return False
     return bool(

@@ -10,6 +10,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -10917,6 +10918,17 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         app_module._lifecycle_path().write_text("{", encoding="utf-8")
         self.assertNotIn("lifecycle", self.post_worker_control(old).get_json())
         self.assertEqual(self._lifecycle_post().status_code, 409)
+
+    def test_lifecycle_nas_import_does_not_load_windows_worker_transport(self):
+        package = Path(__file__).resolve().parents[1] / "WinPython_公務電腦使用包"
+        with tempfile.TemporaryDirectory() as scratch:
+            result = subprocess.run([
+                sys.executable, "-B", "-c",
+                "import sys; sys.modules['ambulance_bot.worker_routes'] = None; "
+                "import app; assert '/worker/control' in {str(r) for r in app.app.url_map.iter_rules()}",
+            ], cwd=package, env={**os.environ, "ARTIFACTS_DIR": scratch, "LOCALAPPDATA": scratch,
+                                 "PUBLIC_PC_REPORT_ENABLED": "false"}, capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace")[-700:])
 
     def test_lifecycle_control_round_trip_survives_restart_without_live_network(self):
         from ambulance_bot import worker_control, worker_routes
