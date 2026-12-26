@@ -42,6 +42,18 @@ class OvertimePreviewTests(unittest.TestCase):
         team.update(mode="dutyView")
         self.assertEqual(capture(dict(firstRows=first,reference=reference),400)["source"],"Excel")
 
+    def test_unplanned_following_suppresses_only_missing_next_month(self):
+        from ambulance_bot.overtime_worker_results import preview_report
+        def warnings(last,following=None):
+            top=["△"]+["休2"]*(30-len(last))+last
+            neighbors={} if following is None else {"甲":dict(following=following)}
+            saved=dict(firstRows=[[1,"甲",top]],reference=[[1,"甲",top]],source="GSheet",updated=1)
+            return preview_report("116-01",saved,[],{},neighbors)["people"][0]["warnings"]
+        for following in (None,[],[""]*28,[" "]*28):
+            self.assertEqual(set(warnings(["△"],following)),{1})
+            self.assertEqual(warnings(["△"]*7,following)[31],"內勤應登連△")
+        self.assertIn("下月",warnings(["△"],[""]+["休2"]*27)[31])
+
     def test_adjacent_preview(self):
         import sqlite3
         from ambulance_bot import overtime_web as web, overtime_worker_results as results
@@ -71,6 +83,115 @@ class OvertimePreviewTests(unittest.TestCase):
         self.assertIn("跨月",preview()["warnings"][1])
         first[0][2][:4]=["休2"]*4
         self.assertFalse(preview()["warnings"])
+
+
+class FutureSwapTests(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        web._ensure_schema(self.db)
+        self.now=int(datetime(2027,1,1,23,59,59,tzinfo=timezone(timedelta(hours=8))).timestamp())
+        self.db.execute("INSERT INTO team VALUES(1,'job','queued','116-01','幹部','revision',NULL,'',?,'')",(self.now,))
+        self.db.execute("INSERT INTO team_review VALUES(1,'job','','',?)",(json.dumps(dict(book="",direct={},blocked=[])),))
+        self.folder=Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def claim(self,now):
+        from ambulance_bot.overtime_worker_dispatch import claim_worker_job
+        data=dict(channel="independent",books=True,pid=42,version="2026.12.26.1737",leaders=["幹部"],team=True,
+                  teamWriter=True,directReview=True,cleanup=True,revisionSupport=True,smartSupport=True,
+                  sheetInitial=True,staffSupport=True,scheduleReview=True)
+        self.db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,?,?,'')",(data["version"],"idle",now))
+        team=self.db.execute("SELECT * FROM team").fetchone()
+        return claim_worker_job(self.db,data,now,team,book_root=self.folder,storage=lambda:self.folder,
+                                rest_edges=lambda *_:{},response=dict,revision_book=lambda *_:"")["task"]
+
+    def report(self,task,**data):
+        from ambulance_bot.overtime_worker_results import record_team_result
+        team=self.db.execute("SELECT * FROM team").fetchone()
+        record_team_result(self.db,team,dict(action="team_result",text="核對",source="GSheet",**data),
+                           self.now,"job",task["lease"],response=lambda:None)
+
+    def preview(self):
+        task=self.claim(self.now)
+        top=["○","○","休2","○","○","○","○","○"]+[""]*23
+        target=["","","○"]+[""]*28
+        lower=[""]*3+["停1"]+[""]*27
+        rows={str(day)*32:dict(no=1,name="甲",day=day,top=top[day-1],target=target[day-1],
+                              before=[8,9] if day==3 else [],hours=[] if day==3 else [8,9],futureSwap=True)
+              for day in range(1,9)}
+        rows["5"*32]["hours"]=[9,10]
+        rows["6"*32]["no"]=2
+        rows["7"*32]["target"]="△"
+        rows["8"*32].pop("futureSwap")
+        self.report(task,ready=True,outcome="ready",smartRows=rows,smartDigest="",smartBlocked=[],
+                    choices={k:f"{r['day']} 日" for k,r in rows.items()},smartObserved={"甲":[1,"隊員",top,lower,target]})
+        return json.loads(self.db.execute("SELECT items FROM team_review").fetchone()[0])
+
+    def select(self,*days):
+        self.db.execute("UPDATE team_selection SET selected=?",(json.dumps([str(d)*32 for d in days]),))
+        self.db.execute("UPDATE team SET state='confirmed'")
+
+    def test_future_swap_only_for_smart_dispatch(self):
+        self.assertTrue(self.claim(self.now)["officeRule"]["allowFutureSwap"])
+        self.db.execute("DELETE FROM team_review")
+        for mode in ("revision","initial","sheetInitial"):
+            self.db.execute("UPDATE team SET state='queued',mode=?",(mode,))
+            self.assertNotIn("allowFutureSwap",self.claim(self.now)["officeRule"])
+
+    def test_future_swap_requires_exact_preview_and_unowned_day(self):
+        self.db.execute("INSERT INTO preplan_history VALUES('base','116-01',1,'GSheet',?)",
+                        (json.dumps(dict(baseline={"甲":{"3":["","休2",[8,9]]}})),))
+        result=self.preview()
+        self.assertEqual(set(result["items"]),{"2"*32,"8"*32})
+        self.assertTrue(result["items"]["2"*32]["futureSwap"])
+        self.assertEqual({v["day"] for v in result["blocked"]},{1,3,4,5,6,7})
+
+    def test_future_swap_checks_role_and_unique_observed_number(self):
+        from ambulance_bot.overtime_worker_results import future_swap_matches
+        observed={"甲":[1,"小隊長",["休4"]*31,[""]*31,["○"]*31]}
+        item=dict(kind="revision",name="甲",no=1,day=2,top="休4",before=[8,9,10,11],target="○",hours=[])
+        self.assertTrue(future_swap_matches(item,observed,"116-01"))
+        self.assertFalse(future_swap_matches(item,observed,"115-01"))
+        observed["甲"][1]="隊員"
+        self.assertFalse(future_swap_matches(item,observed,"116-01"))
+        observed["甲"][1]="分隊長"
+        observed["乙"]=observed["甲"]
+        self.assertFalse(future_swap_matches(item,observed,"116-01"))
+
+    def test_future_swap_rejects_mismatched_or_unselected_receipts(self):
+        from ambulance_bot.overtime_worker_results import preplan_baseline
+        from ambulance_bot.overtime_corrections import operation
+        self.preview()
+        for day,hours in ((2,[9,10]),(3,[])):
+            self.select(2)
+            operation(self.db,"116-01",self.now,"測試","預排異動","GSheet",job="job",name="甲",number=1,day=2,
+                      target="休2",status="處理中")
+            self.report(self.claim(self.now),ready=False,outcome="verified",firstRows=[[1,"甲",["","休2","○"]+[""]*28]],
+                        reference=[[1,"甲",["","","○"]+[""]*28]],verified=[[1,day]],confirmedDays=[["甲",day,hours]])
+            self.assertFalse(preplan_baseline(self.db,"116-01"))
+            self.assertEqual(self.db.execute("SELECT status FROM ot_operations ORDER BY id DESC LIMIT 1").fetchone()[0],
+                             "未確認")
+
+    def test_future_swap_expires_at_taiwan_midnight(self):
+        self.preview()
+        self.select(2)
+        self.assertIsNone(self.claim(self.now+1))
+        self.assertEqual(self.db.execute("SELECT state FROM team").fetchone()[0],"failed")
+
+    def test_future_swap_only_selected_verified_days_seed_history(self):
+        from ambulance_bot.overtime_worker_results import preplan_baseline
+        self.preview()
+        self.select(2,3,8)
+        task=self.claim(self.now)
+        self.report(task,ready=False,outcome="partial",firstRows=[[1,"甲",["","休2","○"]+[""]*4+["休2"]+[""]*23]],
+                    reference=[[1,"甲",["","","○"]+[""]*28]],verified=[[1,2],[1,8]],
+                    confirmedDays=[["甲",2,[8,9]],["甲",8,[8,9]]])
+        self.assertEqual(preplan_baseline(self.db,"116-01"),{"甲":{"2":["","休2",[8,9]]}})
+        saved=json.loads(self.db.execute("SELECT payload FROM preplan_history").fetchone()[0])
+        self.assertEqual(saved["previous"],{"甲":{"2":"○"}})
 
 
 class OvertimeConcurrencyTests(unittest.TestCase):

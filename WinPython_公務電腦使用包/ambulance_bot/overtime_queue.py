@@ -89,7 +89,14 @@ def claim_person_checks(db, now):
 
 def hour_limits(db, month):
     row = db.execute("SELECT limits FROM hour_limits WHERE year=?", (month[:3],)).fetchone()
-    return json.loads(row[0]) if row else {}
+    limits=json.loads(row[0]) if row else {}
+    # The stored overtime value is always the annual default. Consumers use the selected month.
+    overrides=limits.pop("monthlyOvertime",{})
+    if overrides:
+        default=limits.get("overtime")
+        limits.update(annualOvertime=default,monthlyOvertime=overrides,
+                      overtime=overrides.get(month[-2:],default))
+    return limits
 
 
 def annual_rule(db, month):

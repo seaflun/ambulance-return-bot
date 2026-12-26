@@ -34,6 +34,7 @@ for(const mode of ["schedule","revision"])test(mode+" 校正須勾選並確認�
     part('$("cleanupList").onchange=',"function teamLabel")+
     part('$("teamConfirm").onclick=',"function gate("),ctx);
   ctx.showTeamTarget();
+  if(mode==="revision")assert.match(nodes.teamHelp.textContent,/無預排快照.*明日.*核對.*上班.*輪休.*逐日勾選.*回查/);
   nodes.cleanupList.onchange();
   assert.equal(nodes.teamConfirm.disabled,true);
   boxes.push({value:"selected",parentElement:{textContent:"28 番 甲　26 日　輪休 → 上班（恢復休息 12–14）"}});
@@ -877,6 +878,56 @@ test("optional personal times still flag conflicting durations and coverage",()=
   assert.ok(run({...x,public_leave:{2:["10-19"]}}).issues.some(s=>s.includes("公假時段不符")));
   assert.ok(run({...x,public_leave:{2:["08-16"]}}).issues.some(s=>s.includes("公假時數不符")));
   assert.ok(run({...x,notices:{}}).issues.includes("公假通報待確認"));
+});
+test("全隊規則分開編輯年度與單月超勤上限，保留其他月份與原始快照",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[];
+  const el=(tag,textContent)=>({tag,textContent,children:[],setAttribute(){},showModal(){this.open=true;},
+    append(...items){this.children.push(...items);this.lastChild=items.at(-1);},
+    replaceChildren(){this.children=[];},
+    querySelectorAll(){return this.tag==="input"?[this]:this.children.flatMap(v=>v.querySelectorAll());}});
+  const ctx={el,$:id=>nodes[id]??=el("div"),current:{},error(){},month:()=>nodes.year.value+"-"+nodes.month.value,
+    submit:(action,data)=>calls.push(JSON.parse(JSON.stringify({action,...data})))};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("const labels={monthly:"),src.indexOf('window.addEventListener("pagehide"')),ctx);
+  const open=(year,key,limits)=>{
+    ctx.$("year").value=year;ctx.$("month").value=key;ctx.current.limits=limits;
+    nodes.rules.onclick();
+    return Object.fromEntries(nodes.limits.querySelectorAll().map(x=>[x.name,x]));
+  };
+  const save=()=>{nodes.changes.onsubmit({preventDefault(){}});return calls.at(-1);};
+  const original={"02":172,"08":132};
+  const limits={overtime:172,annualOvertime:112,duty:300,monthlyOvertime:{...original}};
+  let inputs=open("116","02",limits);
+  assert.equal(inputs.overtime.value,112);
+  assert.equal(inputs.monthlyOvertime.value,172);
+  inputs.monthlyOvertime.value="";
+  ctx.current.limits.monthlyOvertime["08"]=140;
+  let sent=save();
+  assert.equal(sent.action,"rules");
+  assert.equal(sent.limits.overtime,112);
+  assert.equal(sent.limits.duty,300);
+  assert.ok(!("annualOvertime" in sent.limits));
+  assert.deepEqual(sent.limits.monthlyOvertime,{"08":132});
+  assert.deepEqual(sent.previousMonthlyOvertime,original);
+  inputs=open("116","03",{overtime:112,annualOvertime:112,monthlyOvertime:{...original}});
+  assert.equal(inputs.monthlyOvertime.value,"");
+  inputs.overtime.value="120";
+  inputs.monthlyOvertime.value="0";
+  sent=save();
+  assert.equal(sent.limits.overtime,120);
+  assert.deepEqual(sent.limits.monthlyOvertime,{...original,"03":0});
+  inputs=open("115","02",{overtime:172,annualOvertime:null,monthlyOvertime:{"02":172}});
+  assert.equal(inputs.overtime.value,"");
+  assert.equal(save().limits.overtime,null);
+  inputs=open("117","02",{overtime:112});
+  assert.equal(inputs.monthlyOvertime.value,"");
+  inputs.monthlyOvertime.value="172";
+  sent=save();
+  assert.deepEqual(sent.previousMonthlyOvertime,{});
+  assert.deepEqual(sent.limits.monthlyOvertime,{"02":172});
+  nodes.month.value="03";
+  save();
+  assert.equal(calls.length,4);
 });
 test("website and report share cutoff, limits and plan matching",()=>{
   const {monthlyAudit}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");

@@ -3931,6 +3931,58 @@ process.stdout.write(JSON.stringify(states));
             member["top"][0]="補8休10"
             self.assertFalse(web.leave_settings(db,"115-12",{})[0]["text"])
 
+    def test_overtime_monthly_limit_override(self):
+        import sqlite3, json
+        from contextlib import closing
+        from ambulance_bot import overtime_web as web
+        os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"
+        headers={"X-Sinpo-Overtime":"1"}
+        self.client.post("/admin/overtime/access",headers=headers,
+                         json=dict(action="setup",username="lead01",password="synthetic-test",admin="admin-test"))
+        def post(month,action="read",**kw):
+            return self.client.post("/admin/overtime/month",headers=headers,json=dict(month=month,action=action,**kw))
+        path=app_module.artifacts_dir/"overtime/audit.sqlite"
+        rule=dict(member=2,officer=4,monthly=3,extra=0)
+        base=dict(duty=288,overtime=112,leaveDays=7,compCredit=12)
+        # The installed version predates monthly overrides. Reproduce its exact stored format.
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("INSERT INTO annual_rules VALUES('116',?)",(json.dumps(rule),))
+            db.execute("INSERT INTO hour_limits VALUES('116',?)",(json.dumps(base),))
+        self.assertEqual(post("116-02").json["limits"],base)
+        web.apply_festival_limit(path)
+        web.apply_festival_limit(path)
+        for m in range(1,13):
+            limits=post(f"116-{m:02}").json["limits"]
+            self.assertEqual(limits,dict(base,overtime=172 if m==2 else 112,
+                                         annualOvertime=112,monthlyOvertime={"02":172}))
+        self.assertEqual(post("117-02").json["limits"],{})
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT prior,actual FROM ot_operations WHERE month='116-02'").fetchall(),
+                             [("112","172")])
+        def change(changes,previous=None,period="116-02",**overrides):
+            return post(period,"rules",rule=rule,limits=dict(base,monthlyOvertime=changes,**overrides),
+                        previousMonthlyOvertime={"02":172} if previous is None else previous)
+        for bad in ([],{"2":172},{"00":172},{"13":172},{"02":True},{"02":-1},{"02":745},{"02":None}):
+            self.assertEqual(change(bad).status_code,400)
+        self.assertEqual(change({"02":168},{}).status_code,409)
+        self.assertEqual(change({"02":172,"03":140}).status_code,409)
+        self.assertEqual(post("116-02","rules",rule=rule,limits=dict(base,overtime=172)).status_code,409)
+        with mock.patch("ambulance_bot.overtime_month_commands.apply_annual_rule") as update:
+            self.assertTrue(change({"02":172,"03":140},period="116-03").json["saved"])
+            update.assert_not_called()
+        self.assertEqual(post("116-03").json["limits"]["overtime"],140)
+        self.assertEqual(change({}).status_code,409)
+        self.assertTrue(change({"03":140},{"02":172,"03":140}).json["saved"])
+        self.assertTrue(change({},{"03":140},period="116-03").json["saved"])
+        web.apply_festival_limit(path)
+        self.assertEqual(post("116-02").json["limits"],base)
+        self.assertEqual(post("116-01").json["limits"],base)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM months").fetchone()[0],0)
+            stored=json.loads(db.execute("SELECT limits FROM hour_limits WHERE year='116'").fetchone()[0])
+            self.assertNotIn("annualOvertime",stored)
+            self.assertEqual(stored["monthlyOvertime"],{})
+
     def test_overtime_public_note_edit(self):
         import sqlite3, json
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"]="admin-test"

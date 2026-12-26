@@ -178,7 +178,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         preview = team["state"] == "queued"
         extra = dict(nasBook=mounted and not sheet_initial)
         if revision:
-            from .overtime_worker_results import preplan_baseline
+            from .overtime_worker_results import future_swap_current, preplan_baseline
             extra["baseline"] = preplan_baseline(db,team["month"])
             extra["revisionBook"] = selected
             if smart:
@@ -192,6 +192,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             from .overtime_worker_results import adjacent_rows
             extra["officeRule"] = dict(month=period,red=red,minimum=hour_limits(db,period).get("leaveDays",7),
                                        adjacent=adjacent_rows(db,period))
+            if revision and smart:
+                extra["officeRule"]["allowFutureSwap"]=True
         if team["mode"]=="sheet":
             year,month = map(int,team["month"].split("-"))
             previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"
@@ -227,6 +229,11 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 for token in selected_ids:
                     v=bundle["items"][token]
                     if v["kind"]=="revision":
+                        if v.get("futureSwap") and (v["day"] in extra["protected"].get(v["name"],[])
+                                or not future_swap_current(db,team["month"],v,now,baseline=extra["baseline"])):
+                            db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
+                                       (now,"未來調假條件已變動，請重新比對",team["job"]))
+                            return response(task=None)
                         extra["selected"].append(token)
                         extra["revisionDays"].append([v["no"],v["name"],v["day"]])
                         if v.get("schedule"):

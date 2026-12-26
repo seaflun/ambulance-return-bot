@@ -285,6 +285,10 @@ async function api(path, payload) {
     if(path==="access"&&r.status===409)throw new Error("帳號已存在或不可變更，請確認帳號。");
     if(path==="access"&&r.status===403)throw new Error("帳號、密碼或登入權限不正確。");
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
+    if(payload.action==="rules"){
+      if(r.status===409)throw new Error("查核規則或查詢狀態已變動，請重新讀取月份後再編輯。");
+      if(r.status===400)throw new Error("請檢查全隊查核規則與每月上限。");
+    }
     if(payload.action==="publicNote"){
       if(r.status===409)throw new Error("原始公假或備註已更新，請重新讀取月份後再編輯。");
       if(r.status===400)throw new Error("請選擇日期並填寫 160 字以內的單行備註。");
@@ -325,7 +329,7 @@ function showTeamTarget(){
     $("teamPreview").textContent="比對全部異常";
     $("teamConfirm").textContent="確認校正 0 筆";
     $("teamConfirm").classList.toggle("destructive",true);
-    $("teamHelp").textContent="比對預排快照、勤務與班表。正式班表和休息校正需有 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
+    $("teamHelp").textContent="有預排快照時，先比對快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
     return;
   }
   if(target.mode==="dutyView"){
@@ -1137,7 +1141,7 @@ async function submit(action,fields={}){
       {index,personId:data().people[index].personId}:{};
     const response=await api("month",{action,month:month(),...identity,job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
     if(seq===version){$("editor").close();await reload();
-      if(response.saved)$("status").textContent="已儲存全隊年度規則。";}
+      if(response.saved)$("status").textContent="已儲存全隊查核規則。";}
   }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
   finally{working=false;queryState();$("year").disabled=$("month").disabled=false;}
 }
@@ -2096,7 +2100,11 @@ function teamReport(group){
     for(const [key,label] of [["duty","服勤"],["overtime","超勤"]]){
       const actual=r.p[key+"_hours"], limit=current.limits?.[key];
       const exceeded=actual!=null&&limit!=null&&actual>limit;
-      hours.append(metric(label,actual??"待查",limit??"未設定",exceeded?"exceeded":""));
+      const line=metric(label,actual??"待查",limit??"未設定",exceeded?"exceeded":"");
+      if(key==="overtime"&&current.limits?.monthlyOvertime?.[$("month").value]!=null){
+        line.firstChild.append(el("span",Number($("month").value)+" 月例外","limitException"));
+      }
+      hours.append(line);
     }
     const calculation=el("details");
     const toggle=el("summary","工時驗算");
@@ -2456,6 +2464,7 @@ async function copyNotes(text,button){
   },1800);
 }
 const labels={monthly:"⊙ 月輪休（天／月）",extra:"每月加休（小時）",member:"隊員每日休息（小時）",officer:"幹部每日休息（小時）"};
+let ruleSnapshot;
 function field(label,value,min,max){
   const box=el("label",label), input=el("input");
   input.type="number";input.required=true;input.min=min;input.max=max;input.value=value;
@@ -2469,10 +2478,23 @@ function edit(mode){
   $("fields").replaceChildren();
   if(mode==="rules"){
     $("limits").replaceChildren();
-    for(const [key,label] of [["duty","每月服勤上限（小時）"],["overtime","每月超勤上限（小時）"]]){
-      const box=field(label,current.limits?.[key]??"",0,744);
+    const {duty,overtime,annualOvertime=overtime,monthlyOvertime}=current.limits||{};
+    const period=month(),keyMonth=$("month").value;
+    ruleSnapshot={period,keyMonth,previousMonthlyOvertime:{...monthlyOvertime}};
+    for(const [key,label,value] of [["duty","每月服勤上限（小時）",duty],
+        ["overtime","每月超勤上限（小時）",annualOvertime],
+        ["monthlyOvertime","所選月份超勤上限（小時）",monthlyOvertime?.[keyMonth]]]){
+      const box=field(label,value??"",0,744);
       Object.assign(box.lastChild,{name:key,required:false,step:"0.01",placeholder:"未設定"});
-      $("limits").append(box);
+      if(key==="monthlyOvertime"){
+        box.lastChild.placeholder="沿用年度上限";
+        box.lastChild.setAttribute("aria-describedby","monthlyLimitHint");
+        const hint=el("small","僅套用於 "+$("year").value+" 年 "+Number(keyMonth)+" 月。清空後儲存，即沿用年度上限。");
+        hint.id="monthlyLimitHint";
+        const row=el("div",undefined,"monthlyLimit");
+        row.append(hint,box);
+        $("limits").append(row);
+      }else $("limits").append(box);
     }
     for(const [key,label,value,max] of [["leaveDays","內勤連假門檻（天）",7,31],["publicMin","公假完整日門檻（小時）",8,24],
         ["dailyCredit","日假折抵（小時）",8,24],["compCredit","補休折抵（小時）",12,24],["officeCredit","內勤假折抵（小時）",8,24]]){
@@ -2524,8 +2546,14 @@ $("changes").onsubmit=e=>{
   e.preventDefault();
   const rule=Object.fromEntries([...$("fields").querySelectorAll("input")].map(x=>[x.name,+x.value]));
   if(editing==="rules"){
+    const {period,keyMonth,previousMonthlyOvertime}=ruleSnapshot;
+    if(period!==month()){$("editError").textContent="月份已切換，請重新開啟查核規則。";return;}
     const limits=Object.fromEntries([...$("limits").querySelectorAll("input")].map(x=>[x.name,x.value===""?null:+x.value]));
-    return submit("rules",{rule,limits});
+    const override=limits.monthlyOvertime;
+    limits.monthlyOvertime={...previousMonthlyOvertime};
+    if(override==null)delete limits.monthlyOvertime[keyMonth];
+    else limits.monthlyOvertime[keyMonth]=override;
+    return submit("rules",{rule,limits,previousMonthlyOvertime});
   }
   const moves=[...$("pairs").children].map(box=>[...box.querySelectorAll("input")].map(x=>x.type==="number"?+x.value:x.value.trim()));
   const issue=moveError(person(),moves,data().rule.extra,personPlan(person()));

@@ -4,6 +4,7 @@ import calendar
 import json
 import re
 import secrets
+from datetime import date, datetime, timedelta, timezone
 
 from flask import abort
 
@@ -74,7 +75,33 @@ def smart_direct_issue(item,observed):
     return ""
 
 
-def smart_preview(db,review,data):
+def future_swap_current(db,month,item,now,*,baseline=None):
+    """A new baseline may only start on a still-unowned day after today in Taiwan."""
+    year,m=map(int,month.split("-"))
+    d=item["day"]
+    today=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date()
+    if not 1<=d<=month_length(month) or date(1911+year,m,d)<=today:
+        return False
+    if baseline is None:
+        baseline=preplan_baseline(db,month)
+    return str(d) not in baseline.get(item["name"],{})
+
+
+def future_swap_matches(item,observed,month):
+    row=observed.get(item["name"])
+    if (not isinstance(row,list) or len(row)!=5 or type(row[0])!=int or not 1<=row[0]<=999
+            or not re.fullmatch(r"[\w·・]{1,24}",item["name"])
+            or sum(1 for v in observed.values() if isinstance(v,list) and v and v[0]==row[0])!=1
+            or row[1] not in ("隊員","小隊長","副小隊長","分隊長","副分隊長")
+            or not all(isinstance(cells,list) and len(cells)==month_length(month) for cells in row[2:])
+            or smart_direct_issue(dict(item,role=row[1],lower=""),observed)):
+        return False
+    hours=[8,9] if int(month.split("-")[0])<116 or row[1]=="隊員" else [8,9,10,11]
+    return (item["top"],item["target"],item["before"],item["hours"]) in (
+        ("○","",[],hours),(f"休{len(hours)}","○",hours,[]))
+
+
+def smart_preview(db,review,data,month,now):
     bundle=json.loads(review["items"])
     items=bundle.pop("direct")
     rows=data.get("smartRows")
@@ -83,6 +110,9 @@ def smart_preview(db,review,data):
     if set(rows)!=set(data.get("choices",{})) or items.keys() & rows.keys():
         abort(400)
     observed=data.get("smartObserved",{})
+    if not isinstance(observed,dict):
+        abort(400)
+    baseline=None
     for item in items.values():
         reason=smart_direct_issue(item,observed)
         if reason:
@@ -96,8 +126,19 @@ def smart_preview(db,review,data):
             slots=v.get(field,[])
             if not isinstance(slots,list) or any(type(h)!=int or not 8<=h<32 for h in slots):
                 abort(400)
-        items[token]=dict(kind="revision",label=data["choices"][token],before=v.get("before",[]),hours=v.get("hours",[]),
-                          **{k:v[k] for k in ("no","name","day","top","target")})
+        item=dict(kind="revision",label=data["choices"][token],before=v.get("before",[]),hours=v.get("hours",[]),
+                  **{k:v[k] for k in ("no","name","day","top","target")})
+        if type(v.get("futureSwap",False))!=bool:
+            abort(400)
+        if v.get("futureSwap"):
+            if baseline is None:
+                baseline=preplan_baseline(db,month)
+            if (not future_swap_current(db,month,item,now,baseline=baseline)
+                    or not future_swap_matches(item,observed,month)):
+                bundle["blocked"].append(dict(name=item["name"],day=item["day"],reason="未來調假條件不符，請重新比對"))
+                continue
+            item["futureSwap"]=True
+        items[token]=item
     if data.get("ready") is not bool(rows):
         abort(400)
     for r in data.get("smartBlocked",[]):
@@ -276,7 +317,8 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 data={"verified":[]}
                 text="回查與勾選人員、日期或登打結果不符，未更新快照。請先回查，勿重送。"
             elif data.get("confirmedDays"):
-                capture_preview(db,team,data,now)
+                swaps={(v["name"],v["day"]):v for v in chosen if v.get("futureSwap") is True}
+                capture_preview(db,team,data,now,future_swaps=swaps)
             incomplete=len(data.get("verified",[]))!=len(chosen)
             if incomplete:
                 text+=f"\n已確認 {len(data.get('verified',[]))}／{len(chosen)} 筆，其餘請先回查，勿重送。"
@@ -284,7 +326,7 @@ def record_team_result(db, team, data, now, job, lease, *, response):
             incomplete=True
             text += "\n第一列資料未能唯一核對，未更新預覽，請唯讀查詢，勿重送。"
         if smart and team["state"]=="previewing":
-            choices=smart_preview(db,smart,data)
+            choices=smart_preview(db,smart,data,team["month"],now)
             ready=bool(choices)
             if choices is None:
                 incomplete=True
@@ -772,7 +814,7 @@ def preplan_baseline(db,month):
     return json.loads(row[0])["baseline"] if row else {}
 
 
-def archive_preplan(db,team,saved,confirmed):
+def archive_preplan(db,team,saved,confirmed,*,future_swaps=None):
     # Advance only verified cells. A later query, skipped day or unselected edit is not proof of ownership.
     month = team["month"]
     baseline = preplan_baseline(db,month)
@@ -795,9 +837,15 @@ def archive_preplan(db,team,saved,confirmed):
             continue
         if team["mode"]=="revision":
             prior = baseline.get(name,{}).get(str(day))
-            if not prior:
+            swap = (future_swaps or {}).get((name,day))
+            if swap:
+                if prior or (swap["no"],swap["target"],swap["hours"])!=(live[name][0],code,hours):
+                    continue
+                previous.setdefault(name,{})[str(day)] = swap["top"]
+            elif prior:
+                previous.setdefault(name,{})[str(day)] = prior[1]
+            else:
                 continue
-            previous.setdefault(name,{})[str(day)] = prior[1]
         baseline.setdefault(name,{})[str(day)] = [code,actual,hours]
         changed.append([name,day])
     if changed:
@@ -806,7 +854,7 @@ def archive_preplan(db,team,saved,confirmed):
                    (team["job"],month,saved["updated"],saved["source"],json.dumps(payload,ensure_ascii=False)))
 
 
-def capture_preview(db,team,data,now):
+def capture_preview(db,team,data,now,*,future_swaps=None):
     mode,month = team["mode"],team["month"]
     if mode=="sheet":
         saved = saved_preview(db,month)
@@ -834,7 +882,7 @@ def capture_preview(db,team,data,now):
             return False
         saved.update(reference=ref,source=source,referenceAt=now,referenceStale=False)
         if team["state"]=="writing" and mode in ("initial","sheetInitial","revision"):
-            archive_preplan(db,team,saved,data.get("confirmedDays",[]))
+            archive_preplan(db,team,saved,data.get("confirmedDays",[]),future_swaps=future_swaps)
     elif mode in ("sheet","dutyView") and saved.get("source")!="Excel":
         # Preserve comparison context only. Dispatch still requires a new source read.
         if saved.get("source")=="GSheet":
@@ -870,6 +918,8 @@ def edge_warnings(top,neighbors,converted):
     result={}
     for side,step in (("previous",1),("following",-1)):
         edge=neighbors.get(side,[])
+        if side=="following" and not any(cell.strip() for cell in edge):
+            continue
         # Trailing leave alone does not prove the adjoining month is complete.
         uncertain=not edge
         for raw in (reversed(edge) if step==1 else edge):

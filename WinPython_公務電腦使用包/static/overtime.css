@@ -98,7 +98,19 @@ dialog{width:min(580px,94%);padding:26px;color:inherit}dialog::backdrop{backgrou
 #teamLive button{float:right;padding:2px 12px;min-height:26px}
 #preview details summary{margin:4px 0 0;cursor:pointer;font-size:13px}
 #preview details div{white-space:normal;line-height:1.55;font-size:13px}
-#limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:12px 0;border-top:1px solid var(--line)}
+#settings p{margin:6px 0 0;font-size:14px}
+#settings label{margin-top:9px}
+#settings input{margin-top:3px;padding-block:6px}
+#settings:not([hidden])~#editError:empty{margin:0}
+#settings:not([hidden])~#save{margin-top:12px}
+#limits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px;margin:10px 0;border-top:1px solid var(--line)}
+#limits .monthlyLimit{
+  grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  align-items:center;gap:14px;margin-top:10px;padding:8px 0;border-block:1px solid var(--line)
+}
+#limits .monthlyLimit label{margin:0}
+#monthlyLimitHint{line-height:1.55;color:var(--muted)}
+.metricLine .limitException{margin-left:6px;color:var(--accent);font-size:12px;font-weight:600}
 #preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
 #preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}
 #preview.notesTable{min-width:0;table-layout:fixed}

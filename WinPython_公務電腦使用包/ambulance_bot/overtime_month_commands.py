@@ -57,20 +57,36 @@ def queue_month_command(db, month, row, data, action, now, *, response):
                       (month[:3]+"-%",)).fetchone():
             abort(409)
         if "limits" in data:
-            limits = data["limits"]
+            limits = data["limits"].copy() if isinstance(data["limits"],dict) else None
             thresholds = {"leaveDays":31,"publicMin":24,"dailyCredit":24,"compCredit":24,"officeCredit":24}
             if (not isinstance(limits,dict) or not {"duty","overtime"}<=set(limits)
-                    or set(limits)-{"duty","overtime"}-set(thresholds)
+                    or set(limits)-{"duty","overtime","monthlyOvertime"}-set(thresholds)
                     or any(x is not None and (type(x) not in (int,float) or not 0<=x<=744)
                            for x in (limits["duty"],limits["overtime"]))
                     or any(type(limits[k]) is not int or not 1<=limits[k]<=cap
                            for k,cap in thresholds.items() if k in limits)):
                 abort(400)
-            for k,x in hour_limits(db,month).items():
+            current=hour_limits(db,month)
+            old=current.get("monthlyOvertime",{})
+            if "monthlyOvertime" in limits:
+                changes=limits["monthlyOvertime"]
+                months={f"{m:02}" for m in range(1,13)}
+                if (not isinstance(changes,dict) or set(changes)-months
+                        or any(type(x) not in (int,float) or not 0<=x<=744 for x in changes.values())):
+                    abort(400)
+                if (old!=data.get("previousMonthlyOvertime")
+                        or any(old.get(m)!=changes.get(m) for m in months if m!=month[-2:])):
+                    abort(409)
+            elif old:
+                # An older client may be displaying the exception instead of the annual default.
+                abort(409)
+            else:
+                limits["monthlyOvertime"]={}
+            for k,x in current.items():
                 if k in thresholds:
                     limits.setdefault(k,x)
             db.execute("INSERT OR REPLACE INTO hour_limits VALUES(?,?)",(month[:3],json.dumps(limits)))
-            if previous and previous["rule"]==rule and annual_rule(db,month)==rule:
+            if (not previous or previous["rule"]==rule) and annual_rule(db,month)==rule:
                 return response(saved=True)
         if not previous:
             apply_annual_rule(db, month, rule, now)

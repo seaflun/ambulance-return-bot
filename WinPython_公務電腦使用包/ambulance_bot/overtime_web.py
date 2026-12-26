@@ -938,6 +938,27 @@ def stop_workbook(report, title):
     return stream.getvalue()
 
 
+def apply_festival_limit(path):
+    """Migrate the approved February 116 exception once, keeping an explicit reset intact."""
+    if not path.is_file() or path.is_symlink():
+        return
+    with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True)) as db, db:
+        if db.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+                      "('hour_limits','ot_operations')").fetchone()[0]!=2:
+            return
+        row=db.execute("SELECT limits FROM hour_limits WHERE year='116'").fetchone()
+        if not row:
+            return
+        limits=json.loads(row[0])
+        if limits.get("overtime")!=112 or "monthlyOvertime" in limits:
+            return
+        limits["monthlyOvertime"]={"02":172}
+        if db.execute("UPDATE hour_limits SET limits=? WHERE year='116' AND limits=?",
+                      (json.dumps(limits),row[0])).rowcount==1:
+            operation(db,"116-02",int(time.time()),"系統","指定月份超勤上限","春節",
+                      before=112,target=172,after=172)
+
+
 def install_overtime(app, storage, admin_secret, gui_authorized):
     @app.errorhandler(WorkbookProblem)
     def invalid_book(exc):
@@ -945,11 +966,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     read_plan = make_plan_reader()
     try:
-        maintain_audit((storage()/"overtime").resolve())
+        root=(storage()/"overtime").resolve()
+        maintain_audit(root)
         ready = True
     except (sqlite3.Error, OSError, ValueError):
         app.logger.error("Overtime database verification failed")
         ready = False
+    if ready:
+        try:
+            apply_festival_limit(root/"audit.sqlite")
+        except (sqlite3.Error,OSError,ValueError):
+            app.logger.error("Overtime February limit migration failed, check month settings")
 
     @contextmanager
     def transaction(*, read_at=None, snapshot_only=False):
@@ -1519,6 +1546,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if (revision_book(db,month)!=bundle["book"] or (smart["source"] and not review_current(db,month,smart))
                             or any(k not in items for k in ids)):
                         abort(409)
+                    swaps=[items[k] for k in ids if items[k].get("futureSwap")]
+                    if swaps:
+                        from .overtime_worker_results import future_swap_current, preplan_baseline
+                        baseline=preplan_baseline(db,month)
+                        if not all(future_swap_current(db,month,v,now,baseline=baseline) for v in swaps):
+                            abort(409)
                 if mode=="rest" or smart:
                     if not smart:
                         items = json.loads(review["items"])
