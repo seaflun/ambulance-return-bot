@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='first-row-1226') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ops-review-2') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-notes-1225b') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='first-row-1226') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ops-review-2') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -39,6 +39,7 @@
 </g><path transform="translate(5.8 12.15) scale(.71)" fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
 <div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
   <button id="workerBadge" hidden></button><time id="taipei"></time>
+  <button id="operationOpen" type="button" hidden><svg aria-hidden="true"><use href="#ot-clock"/></svg>操作紀錄</button>
   <button id="accountButton" hidden>帳號設定</button>
   <button id="logout" hidden><svg><use href="#lock"/></svg>登出</button></nav></header>
 <main>
@@ -97,45 +98,39 @@
     <dialog id="teamDialog" aria-labelledby="teamTitle">
       <div class="row"><h2 id="teamTitle">預排與校正</h2><button class="plain" id="teamClose">關閉</button></div>
       <p id="teamTarget"></p>
+      <nav id="teamSections" aria-label="預排與校正分類">
+        <button type="button" value="plan">月初預排</button>
+        <button type="button" value="adjust">智慧校正</button>
+      </nav>
       <fieldset id="teamMode" aria-label="作業方式">
-        <div><strong>月初預排</strong><button type="button" id="initialMode" value="initial" aria-pressed="true">全隊班表預排</button><button type="button" id="sheetInitial" value="sheetInitial">GSheet 預排</button><button type="button" id="dutyViewMode" value="dutyView" hidden>勤務已登打</button><small id="initialHint">依 Excel 輪休基準表，只補空白</small></div>
-        <div><strong title="數字為預覽候選筆數，執行前仍須勾選確認">日常校正</strong>
-          <button type="button" value="rest">休息時間<span></span></button>
-          <button type="button" value="schedule">班表差異<span></span></button>
-          <button type="button" value="rotation">輪休誤登<span></span></button>
-        </div>
-        <div><strong>唯讀預覽</strong>
-          <button type="button" value="public">公假轉換</button>
-          <button type="button" value="history">歷史差異</button>
-          <button type="button" value="pending">差勤待確認</button>
+        <div data-section="plan"><strong>預排來源</strong><button type="button" id="initialMode" value="initial" aria-pressed="true">全隊班表預排</button><button type="button" id="sheetInitial" value="sheetInitial">GSheet 預排</button><button type="button" id="dutyViewMode" value="dutyView" hidden>勤務已登打</button><small id="initialHint">依 Excel 輪休基準表，只補空白</small></div>
+        <div data-section="adjust" hidden>
+          <button type="button" value="revision" hidden>智慧校正<span></span></button>
         </div>
       </fieldset>
+      <details id="planHistory">
+        <summary id="historyTitle">預排歷史快照</summary>
+        <div id="planHistoryList"></div>
+      </details>
       <p id="teamHelp"></p>
       <div id="teamState" role="status"></div>
-      <pre id="teamOutput" tabindex="0" hidden></pre>
-      <details id="restBlocked" hidden>
-        <summary>無法校正 <span id="restBlockedCount"></span></summary>
-        <p>以下紀錄僅供核對，不會列入送出清單。</p>
-        <ul id="restBlockedList"></ul>
-      </details>
-      <div id="restTools" hidden>
+      <div id="teamOutput" tabindex="0" hidden></div>
+      <div id="revisionTools" hidden>
+        <div id="smartCounts" role="status"></div>
         <div class="row">
-          <div class="segments" role="group" aria-label="分組方式">
-            <button id="restByPerson" aria-pressed="true">依人員</button>
-            <button id="restByDay" aria-pressed="false">依日期</button>
-          </div>
-          <select id="restSourceFilter" aria-label="篩選校正來源" title="只看異動表校正時，會取消其他來源的勾選"></select>
-          <select id="restPerson" aria-label="篩選番號及姓名"></select>
-          <select id="restDay" aria-label="篩選日期"></select>
-          <button id="restReset" class="plain">重設篩選</button>
+          <select id="revisionPerson" aria-label="篩選人員"></select>
+          <select id="revisionDay" aria-label="篩選日期"></select>
+          <select id="revisionType" aria-label="篩選異常類型"></select>
+          <select id="revisionState" aria-label="篩選狀態"></select>
+          <button type="button" id="revisionReset" class="plain">重設篩選</button>
         </div>
         <div class="row">
-          <button id="restAll">全選</button>
-          <button id="restNone">取消全選</button>
-          <strong id="restCount" role="status"></strong>
+          <button type="button" id="revisionAll">全選可校正</button>
+          <button type="button" id="revisionNone">取消全選</button>
+          <strong id="revisionCount" role="status"></strong>
         </div>
       </div>
-      <div id="cleanupList" role="group" aria-label="勾選要處理的休息紀錄"></div>
+      <div id="cleanupList" role="group" aria-label="勾選要處理的日期"></div>
       <p id="teamError" role="alert"></p>
       <div id="teamSending" role="status"></div>
       <div class="row teamActions"><button id="teamPreview" disabled>預覽全隊差異</button>
@@ -199,6 +194,25 @@
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
   <p id="editError" role="alert"></p><button id="save" class="primary">儲存並重新核對</button>
 </form></dialog>
+<dialog id="operationPage" aria-labelledby="operationTitle">
+  <div class="opHeader">
+    <div><h2 id="operationTitle">操作紀錄</h2><small>台灣時間 · 依操作批次排列</small></div>
+    <button type="button" id="opRefresh">重新整理</button>
+    <button type="button" id="opExport" class="primary">匯出 Excel</button>
+    <button type="button" id="opClose" aria-label="關閉操作紀錄">完成</button>
+  </div>
+  <div class="opFilters">
+    <input type="month" id="opMonth" min="2011-01" max="2110-12" aria-label="勤務月份">
+    <input type="search" id="opPerson" placeholder="番號或姓名" aria-label="番號或姓名" maxlength="50">
+    <select id="opDay" aria-label="勤務日期"></select>
+    <select id="opActor" aria-label="操作帳號"></select>
+    <select id="opKind" aria-label="操作類型"></select>
+    <select id="opStatus" aria-label="狀態"></select>
+    <button id="opReset" type="button">重設</button>
+  </div>
+  <div id="opSummary" role="status"></div>
+  <div id="opList"></div>
+</dialog>
 <dialog id="accountDialog" aria-labelledby="accountTitle">
   <div class="row"><h2 id="accountTitle">帳號設定</h2><button type="button" id="accountClose">關閉</button></div>
   <p id="accountIdentity"></p>

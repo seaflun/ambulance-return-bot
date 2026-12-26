@@ -10,6 +10,126 @@ from unittest import mock
 
 
 class OvertimeConcurrencyTests(unittest.TestCase):
+    def test_operation_external_diff(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        from ambulance_bot.overtime_corrections import observe_duty, operation_rows
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        web._ensure_schema(db)
+        def observe(no,top,slot,when,owned=()):
+            p=dict(number=no,name="甲",top=[top],lower=[""],details={"1":[["休息",slot,"2",""]]})
+            observe_duty(db,"116-01",[p],when,str(when),owned=owned)
+        observe(23,"休2","08–10",1)
+        observe(24,"休2","08–10",2)
+        observe(24,"休2","12–14",3)
+        observe(24,"休2","14–16",4,{("甲",1)})
+        observe(24,"休2","14–16",5)
+        rows=operation_rows(db,"116-01",{})
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["actor"],"未知")
+        self.assertIn("08–10",rows[0]["before"])
+        self.assertIn("12–14",rows[0]["after"])
+        self.assertEqual(operation_rows(db,"116-02",{}),[])
+
+    def test_smart_result_scope(self):
+        from ambulance_bot.overtime_worker_results import smart_readback
+        chosen=[dict(no=2,day=1,name="甲",kind="revision",target="連△"),
+                dict(no=3,day=2,name="乙",kind="rest")]
+        result=dict(verified=[[3,2],[2,1]],confirmedDays=[["甲",1,[]]],source="GSheet",
+                    firstRows=[[2,"甲",["連△"]+[""]*30]],reference=[[2,"甲",["△"]+[""]*30]])
+        self.assertTrue(smart_readback(chosen,result,"116-01"))
+        self.assertTrue(smart_readback(chosen,dict(verified=[[3,2]]),"116-01"))
+        for bad in (dict(verified=[[2,1],[2,1]]),dict(verified=[[2,1],[3,1]]),dict(verified=[[2,True]]),
+                    dict(confirmedDays=[]),dict(confirmedDays=[["甲",2,[]]]),dict(confirmedDays=[["乙",1,[]]]),
+                    dict(firstRows=[[2,"甲",["○"]+[""]*30]]),dict(firstRows=[[2,"乙",["連△"]+[""]*30]])):
+            with self.subTest(fields=list(bad)):
+                self.assertFalse(smart_readback(chosen,dict(result,**bad),"116-01"))
+
+    def test_smart_routing_matrix(self):
+        from ambulance_bot.overtime_worker_results import smart_direct_issue
+        from ambulance_bot.overtime_corrections import correction_items
+        def route(top,target,slots,details,*,lower="",notice="",actual=None,manual="",moves=None,changes=None):
+            p=dict(name="甲",number="2",personId="a"*32,role="隊員",moves=moves or [],
+                   top=[top],lower=[lower],details={"1":details},warnings=[],workdays=1,
+                   rest_total=sum(int(row[2]) for row in details if row[0]=="休息"),rest_changes=changes or [])
+            if notice:
+                p["warnings"]=["Excel輪休基準表與勤務系統整日假別不同：1 日（班表："+notice+"）"]
+            view={"甲":[2,"隊員",[actual if actual is not None else top],[lower],[target]]}
+            result=[]
+            for kind in ("rotation","schedule","rest"):
+                items=correction_items([p],[(2,"甲",{1:slots})],kind,116,open_month=True)
+                for v in items.values():
+                    if not smart_direct_issue(dict(v,kind=kind,lockReason=manual),view):
+                        result.append(kind)
+            return result
+        rest=["休息","08–10","2",""]
+        off=["輪休","08–20","8",""]
+        stop=["停休","12–13","1",""]
+        cases=[
+            ("一致",("休2","",[8,9],[rest]),{},[]),
+            ("時段",("休2","",[12,13],[rest]),{},["rest"]),
+            ("時數",("休2","",[8,9,10,11],[rest]),{},["rest"]),
+            ("漏登",("","",[8,9],[]),{},[]),
+            ("無原排",("休2","",[],[rest]),{},[]),
+            ("輪休多休",("○休2","○",[],[off,rest]),{},["rotation"]),
+            ("保留停休",("○休2停1","○",[],[off,rest,stop]),{"lower":"停1"},["rotation"]),
+            ("班表已改上班",("○休2","",[8,9],[off,rest]),{},[]),
+            ("輪休種類不符",("○休2","⊙",[],[off,rest]),{},[]),
+            ("輪休改上班",("○","",[8,9],[off]),{"notice":"上班"},["schedule"]),
+            ("上班改輪休",("休2","○",[],[rest]),{"notice":"輪休"},["schedule"]),
+            ("上次查核過期",("休2","○",[],[rest]),{"notice":"輪休","actual":"△"},[]),
+            ("實際請假",("休2","",[12,13],[rest]),{"lower":"△"},[]),
+            ("原排改公假",("休2","公",[12,13],[rest]),{},[]),
+            ("人工註記",("休2","",[12,13],[rest]),{"manual":"人工註記"},[]),
+            ("已有調動",("休2","",[12,13],[rest]),{"moves":[[1,2,1]]},[]),
+            ("未休異動",("休2","",[8,9],[rest]),{"changes":[[1,[8],"missed","出勤","2027-01-01",""]]},["rest"]),
+            ("異動重疊",("休2","",[8,9],[rest]),{"changes":[[1,[8],"missed","出勤","",""]]*2},[]),
+        ]
+        for label,args,kw,expected in cases:
+            with self.subTest(label):
+                self.assertEqual(route(*args,**kw),expected)
+
+    def test_smart_merge(self):
+        from ambulance_bot.overtime_worker_results import merge_smart
+        base=dict(name="甲",day=2,no=4,label="04 番 甲　2 日　休2 → ○",top="休2",target="○")
+        sheet=dict(base,kind="revision")
+        direct=dict(base,kind="schedule")
+        choices,blocked=merge_smart({"a":sheet,"b":direct},[])
+        self.assertEqual(list(choices),["b"])
+        self.assertFalse(blocked)
+        choices,blocked=merge_smart({"a":dict(sheet,target="△"),"b":direct},[])
+        self.assertFalse(choices)
+        self.assertEqual(blocked[0]["day"],2)
+        choices,blocked=merge_smart({"a":sheet},[dict(name="甲",day=2,reason="差勤待確認")])
+        self.assertFalse(choices)
+        self.assertEqual(len(blocked),1)
+        choices,blocked=merge_smart({"a":sheet,"c":dict(sheet,name="乙")},[])
+        self.assertEqual(len(choices),2)
+
+    def test_preplan_baseline_is_not_last_query(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web
+        from ambulance_bot.overtime_worker_results import capture_preview, preplan_baseline
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        web._ensure_schema(db)
+        month="116-01"
+        team=dict(mode="sheetInitial",state="writing",month=month,job="a")
+        first=[[23,"甲",["○","△"]+[""]*29]]
+        data=dict(reference=first,firstRows=first,confirmedDays=[["甲",1,[]]])
+        capture_preview(db,team,data,1)
+        self.assertEqual(preplan_baseline(db,month),{"甲":{"1":["○","○",[]]}})
+        capture_preview(db,dict(team,mode="dutyView"),data,2)
+        self.assertEqual(db.execute("SELECT count(*) FROM preplan_history").fetchone()[0],1)
+        new=[[24,"甲",["○","○"]+[""]*29]]
+        capture_preview(db,dict(team,job="b",mode="initial"),
+                        dict(firstRows=new,reference=new,confirmedDays=[["甲",2,[]]],source="Excel"),3)
+        self.assertEqual(preplan_baseline(db,month)["甲"],{"1":["○","○",[]],"2":["○","○",[]]})
+        capture_preview(db,dict(team,job="c"),dict(data,firstRows=new,confirmedDays=[["甲",2,[]]]),4)
+        self.assertEqual(db.execute("SELECT count(*) FROM preplan_history").fetchone()[0],2)
+
     def test_first_row_office_check(self):
         from ambulance_bot.overtime_worker_results import legacy_rows, preview_report
         text = ("116-01 勤務基準表第一列（唯讀）｜1 人，1 人有內容，0 人全月空白。尚未比對 Excel。\n"
@@ -582,7 +702,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 32)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 36)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 

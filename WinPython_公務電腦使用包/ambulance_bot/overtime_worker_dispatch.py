@@ -74,7 +74,7 @@ def _recover_unacknowledged_query(db,now,runner,names):
                "WHERE job=?",(now,json.dumps(command,ensure_ascii=False),row["job"]))
 
 
-def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None):
+def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None, revision_book=None):
     channel = data.get("channel","legacy")
     if channel not in ("desk","query","legacy","independent"):
         abort(400)
@@ -130,8 +130,26 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
-        managed = team["mode"] in ("initial","sheetInitial","sheet","dutyView","rest","rotation","schedule")
+        revision = team["mode"]=="revision"
+        if revision and (not independent or data.get("revisionSupport") is not True):
+            return response(task=None)
+        managed = team["mode"] in ("initial","sheetInitial","revision","sheet","dutyView","rest","rotation","schedule")
         sheet_initial = team["mode"]=="sheetInitial"
+        if revision:
+            selected = revision_book(db,team["month"]) if revision_book else None
+            if selected is None:
+                db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
+                           (now,"Excel 掛載或選檔無法確認，請重新讀取勤務表。",team["job"]))
+                return response(task=None)
+            smart=db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
+            if smart:
+                if not data.get("smartSupport") or not data.get("scheduleReview") or not data.get("staffSupport"):
+                    return response(task=None)
+                bundle=json.loads(smart["items"])
+                if bundle["book"]!=selected or (smart["source"] and not review_current(db,team["month"],smart)):
+                    db.execute("UPDATE team SET state='failed',info='班表或總表已變動，請重新比對' WHERE job=?",(team["job"],))
+                    return response(task=None)
+            sheet_initial = not selected
         if sheet_initial and (not independent or data.get("sheetInitial") is not True):
             return response(task=None)
         view = {"sheet":"sheetPreview","dutyView":"dutyView"}.get(team["mode"])
@@ -158,7 +176,13 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 return response(task=None)
         preview = team["state"] == "queued"
         extra = dict(nasBook=mounted and not sheet_initial)
-        if team["mode"] in ("initial","sheetInitial"):
+        if revision:
+            from .overtime_worker_results import preplan_baseline
+            extra["baseline"] = preplan_baseline(db,team["month"])
+            extra["revisionBook"] = selected
+            if smart:
+                extra.update(smart=True,digest=smart["digest"])
+        if team["mode"] in ("initial","sheetInitial","revision"):
             period = team["month"]
             try:
                 red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[period]
@@ -173,18 +197,43 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         manual = team["mode"]=="manual"
         if manual and (channel!="desk" or data.get("manualExcel") is not True or not mounted):
             return response(task=None)
-        if team["mode"] in ("manual","correct","rest"):
+        if team["mode"] in ("manual","correct","rest","revision"):
             prior = db.execute("SELECT * FROM months WHERE month=?", (team["month"],)).fetchone()
             saved = safe_result(prior) if prior else None
             if prior and prior["result"] and not saved:
                 return response(task=None)
             extra["protected"] = {p["name"]:sorted({d for a,b,*_ in p["moves"] for d in (a,b)})
                                   for p in (saved or {}).get("people",[]) if p["moves"]}
-        if (direct or cleanup or manual) and not preview:
+            if revision:
+                for p in (saved or {}).get("people",[]):
+                    days = set(extra["protected"].get(p["name"],[]))
+                    days.update(int(d) for k in ("notices","public_leave","hourly_leave")
+                                for d in p.get(k,{}) if str(d).isdigit() and p[k][d])
+                    days.update(int(r[0]) for r in p.get("rest_changes",[]) if r)
+                    extra["protected"][p["name"]] = sorted(days)
+        if (direct or cleanup or manual or revision) and not preview:
             selection = db.execute("SELECT selected FROM team_selection WHERE id=1 AND job=?", (team["job"],)).fetchone()
             if not selection or not selection[0]:
                 abort(409)
             extra["selected"] = json.loads(selection[0])
+            if revision and smart:
+                batches={}
+                selected_ids=extra["selected"]
+                extra["selected"]=[]
+                extra["revisionDays"]=[]
+                for token in selected_ids:
+                    v=bundle["items"][token]
+                    if v["kind"]=="revision":
+                        extra["selected"].append(token)
+                        extra["revisionDays"].append([v["no"],v["name"],v["day"]])
+                    else:
+                        batches.setdefault(v["kind"],[]).append(v)
+                extra["batches"]=batches
+                if "rest" in batches or "schedule" in batches:
+                    source=storage() / "overtime" / "rest_sheet.txt"
+                    if source.is_file():
+                        extra.update(restSheet=source.read_text("utf-8-sig").strip(),
+                                     restEdges=rest_edges(db,team["month"]),rule=annual_rule(db,team["month"]))
             if direct:
                 review = db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
                 if not review_current(db, team["month"], review):
@@ -223,6 +272,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         return response(task=None)
     if json.loads(row["command"])["action"]=="duty" and (
             channel not in ("query","independent") or data.get("personDuty") is not True):
+        return response(task=None)
+    if json.loads(row["command"]).get("smartBoard") and not data.get("smartSupport"):
         return response(task=None)
     if json.loads(row["command"]).get("scheduleRefresh") and (
             not independent or data.get("scheduleReview") is not True or data.get("staffSupport") is not True):

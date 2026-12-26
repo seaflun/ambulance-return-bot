@@ -1,6 +1,7 @@
 """Compare rest corrections with their original records and retain review history."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import re
 import secrets
@@ -416,3 +417,113 @@ def review_current(db, month, review):
         return False
     row = db.execute("SELECT * FROM months WHERE month=? AND job=?", (month,review["source"])).fetchone()
     return correction_source(row)
+
+
+def ensure_operations(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS ot_operations(
+        id INTEGER PRIMARY KEY, job TEXT, month TEXT, stamp INTEGER, actor TEXT, kind TEXT,
+        source TEXT, number TEXT, name TEXT, day INTEGER, prior TEXT, target TEXT, actual TEXT,
+        status TEXT, reason TEXT, finished INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS ot_log_month ON ot_operations(month,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS ot_log_job ON ot_operations(job,status)")
+    db.execute("""CREATE TABLE IF NOT EXISTS ot_observed(
+        month TEXT,name TEXT,day INTEGER,record TEXT,PRIMARY KEY(month,name,day))""")
+    for table in ("team","months"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS ot_end_{table} AFTER UPDATE OF state ON {table}
+            WHEN NEW.state IN ('failed','cancelled','done','ready')
+            BEGIN
+              UPDATE ot_operations SET finished=NEW.updated,
+                status=CASE WHEN NEW.state='cancelled' THEN '已取消'
+                            WHEN NEW.state='failed' AND day>0 THEN '未確認'
+                            WHEN NEW.state='failed' THEN '失敗'
+                            WHEN day>0 THEN '未確認' ELSE '已完成' END,
+                reason=CASE WHEN NEW.state='failed' THEN substr(NEW.info,1,400)
+                            WHEN day>0 THEN '未取得完整回查，請先核對，勿重送' ELSE '' END
+              WHERE job=NEW.job AND status='處理中';
+            END""")
+
+
+def log_value(value):
+    if value is None:
+        return ""
+    if isinstance(value,str):
+        return value
+    return json.dumps(value,ensure_ascii=False,separators=(",",":"))
+
+
+def operation(db,month,now,actor,kind,source,*,job=None,number="",name="",day=0,
+              before="",target="",after="",status="已完成",reason=""):
+    db.execute("""INSERT INTO ot_operations
+        (job,month,stamp,actor,kind,source,number,name,day,prior,target,actual,status,reason,finished)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (job or secrets.token_hex(16),month,now,actor,kind,source,str(number or ""),name,day,
+         log_value(before),log_value(target),log_value(after),status,reason,None if status=="處理中" else now))
+
+
+def hour_spans(hours):
+    ranges=[]
+    for h in hours:
+        if ranges and ranges[-1][1]==h:
+            ranges[-1][1]+=1
+        else:
+            ranges.append([h,h+1])
+    return "、".join(f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
+
+
+def operation_rows(db,month,filters):
+    sql="SELECT * FROM ot_operations WHERE month=?"
+    params=[month]
+    for key in ("actor","kind","status","day"):
+        if filters.get(key):
+            sql+=f" AND {key}=?"
+            params.append(filters[key])
+    if filters.get("person"):
+        sql+=" AND (instr(name,?) OR number=?)"
+        params.extend([filters["person"]]*2)
+    def stamp(t):
+        return datetime.fromtimestamp(t,timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S") if t else ""
+    return [dict(batch=hashlib.sha256(r["job"].encode()).hexdigest()[:16],
+                 at=stamp(r["stamp"]),finished=stamp(r["finished"]),actor=r["actor"],kind=r["kind"],
+                 source=r["source"],number=r["number"],name=r["name"],day=r["day"] or "",
+                 before=r["prior"],target=r["target"],after=r["actual"],status=r["status"],reason=r["reason"])
+            for r in db.execute(sql+" ORDER BY id DESC",params)]
+
+
+def duty_cell(p,day):
+    value={"勤務":p["top"][day-1]}
+    if p.get("lower"):
+        value["差勤"]=p["lower"][day-1]
+    if "details" in p:
+        value["明細"]=sorted(p["details"].get(str(day),p["details"].get(day,[])),key=str)
+    return value
+
+
+def observe_duty(db,month,people,now,job,*,owned=(),scope=None,previous=()):
+    """Compare only common observed fields. Never infer who made an outside change."""
+    last={(name,d):raw for name,d,raw in db.execute(
+        "SELECT name,day,record FROM ot_observed WHERE month=?",(month,))}
+    prior={p["name"]:p for p in previous}
+    changed=[]
+    names=[p["name"] for p in people]
+    for p in people:
+        name=p["name"]
+        if not name or names.count(name)!=1:
+            continue
+        for d in range(1,len(p["top"])+1):
+            key=name,d
+            if scope is not None and key not in scope:
+                continue
+            new=duty_cell(p,d)
+            raw=last.get(key)
+            old=json.loads(raw) if raw else (duty_cell(prior[name],d) if name in prior and d<=len(prior[name]["top"]) else {})
+            if key not in owned:
+                if any(old[k]!=new[k] for k in old.keys() & new.keys()):
+                    operation(db,month,now,"未知","外部異動待核","勤務系統兩次讀取",job=job,
+                              number=p.get("number"),name=name,day=d,before=old,after=new,
+                              status="待確認",reason="兩次讀取結果不同，無法判定實際操作人與時間")
+                elif old:
+                    new={**old,**new}
+            encoded=log_value(new)
+            if encoded!=raw:
+                changed.append((month,name,d,encoded))
+    db.executemany("INSERT OR REPLACE INTO ot_observed VALUES(?,?,?,?)",changed)

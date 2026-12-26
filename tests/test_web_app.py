@@ -3973,6 +3973,16 @@ process.stdout.write(JSON.stringify(states));
         view=post("read").json["result"]["people"]
         self.assertEqual(view[0]["public_leave"]["1"],["08-12","22-02"])
         self.assertFalse(view[1]["leaveTimes"]["1"]["text"])
+        self.assertEqual(post("operations",filters={"junk":""}).status_code,400)
+        filters={"kind":"請假時段","day":"1"}
+        row,=post("operations",filters=filters).json["rows"]
+        self.assertNotEqual(row["before"],row["after"])
+        self.assertIn("22-02",row["after"])
+        self.assertEqual(row["target"],row["after"])
+        self.assertNotIn(key["ref"],str(row))
+        import base64,io,openpyxl
+        binary=base64.b64decode(post("operations",filters=filters,export=True).json["workbook"])
+        self.assertEqual(openpyxl.load_workbook(io.BytesIO(binary)).active.max_row,2)
         self.assertEqual(post("leaveTimes",text="",**dict(key,revision=1)).status_code,200)
         self.assertNotIn("1",post("read").json["result"]["people"][0].get("public_leave",{}))
         self.assertTrue(a["training"]["19"]["rest"])
@@ -4397,7 +4407,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertTrue(post(deputy,"login",username="view01",password=create["password"]).json["temporary"])
         self.assertEqual(post(deputy,"changePassword",current=create["password"],password="viewer-test-new").status_code,200)
         self.assertEqual(post(deputy,"read","month",month="115-12").status_code,200)
-        for action in ("query","cancel","unitMonth","officeNote","stopUse","leaveTimes","trainingSave","verify","schedule","rules","restartWorker"):
+        for action in ("operations","query","cancel","unitMonth","officeNote","stopUse","leaveTimes","trainingSave","verify","schedule","rules","restartWorker"):
             self.assertEqual(post(deputy,action,"month",month="115-12").status_code,403)
         self.assertEqual(post(deputy,"preview","team").status_code,403)
         self.assertEqual(post(deputy,"confirm","team").status_code,403)
@@ -4532,7 +4542,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertFalse(task["nasBook"])
         self.assertEqual(task["officeRule"]["month"],"116-01")
         self.assertEqual(task["officeRule"]["minimum"],7)
-        self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,text="預排").status_code,200)
+        self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,text="預排",auditCells=[[23,"甲",1,"","","1日 ○"]]).status_code,200)
         self.assertTrue(initial("read").json["can_confirm"])
         self.assertEqual(initial("confirm",job=task["job"]).status_code,200)
         confirmed=agent(**caps,sheetInitial=True).json["task"]
@@ -4542,7 +4552,13 @@ process.stdout.write(JSON.stringify(states));
                                     json=dict(action=action,month="116-01",**kw))
         first = [[23,"甲",["○"]+["休2"]*30]]
         self.assertEqual(agent("team_result",job=confirmed["job"],lease=confirmed["lease"],ready=False,
-                               firstRows=first,reference=first,text="回查完成").status_code,200)
+                               firstRows=first,confirmedDays=[["甲",2,[8,9]]],text="錯誤範圍").status_code,400)
+        pending=preview_month("operations").json["rows"]
+        self.assertTrue(any(r["name"]=="甲" and r["day"]==1 and not r["after"] and r["status"]=="處理中" for r in pending))
+        self.assertEqual(agent("team_result",job=confirmed["job"],lease=confirmed["lease"],ready=False,
+                               firstRows=first,reference=[[23,"甲",["○"]+[""]*30]],confirmedDays=[["甲",1,[]]],text="回查完成").status_code,200)
+        history=preview_month("operations").json["rows"]
+        self.assertTrue(any(r["name"]=="甲" and r["day"]==1 and "○" in r["after"] for r in history),history)
         report = preview_month().json["dutyPreview"]
         self.assertEqual(report["source"],"GSheet")
         self.assertEqual(report["people"][0]["top"][0],"○")
@@ -4579,6 +4595,43 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(switched["people"][0]["differences"],{"1":"△"})
             self.assertEqual(switched["people"][0]["top"][0],"○")
 
+        def revision(action,**kw):
+            return self.client.post("/admin/overtime/team",headers={"X-Sinpo-Overtime":"1"},
+                                    json=dict(action=action,month="116-01",leader="甲",mode="revision",**kw))
+        history=preview_month("preplanHistory").json["history"]
+        self.assertEqual(history[0]["changed"],[["甲",1]])
+        self.assertNotIn("baseline",history[0])
+        with TemporaryDirectory() as folder, patch.object(web_module,"BOOK_ROOT",Path(folder)):
+            self.assertEqual(revision("preview",smart=True).status_code,200)
+            runner=dict(caps,sheetInitial=True,staffSupport=True,scheduleReview=True,smartSupport=True)
+            self.assertIsNone(agent(**runner).json["task"])
+            task=agent(**runner,revisionSupport=True).json["task"]
+            self.assertEqual(task["baseline"],{"甲":{"1":["○","○",[]]}})
+            token="a"*32
+            self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,
+                                   smartDigest="",smartRows={token:dict(name="甲",no=24,day=1,top="○",target="△")},
+                                   choices={token:"24 番 甲　01日 ○ → △"},text="異動").status_code,200)
+            self.assertTrue(revision("read").json["can_confirm"])
+            self.assertEqual(revision("read").json["smart"][token]["kind"],"revision")
+            for ids in ([],["b"*32],[token,token]):
+                self.assertEqual(revision("confirm",job=task["job"],selected=ids).status_code,400)
+            self.assertEqual(revision("confirm",job=task["job"],selected=[token]).status_code,200)
+            task=agent(**runner,revisionSupport=True).json["task"]
+            self.assertEqual(task["selected"],[token])
+            def check_source():
+                return agent("revisionSource",job=task["job"],lease=task["lease"]).json["revisionBook"]
+            self.assertEqual(check_source(),"")
+            path=Path(folder)/"116"/"1月"/"新坡勤務表116年1月.xlsm"
+            path.parent.mkdir(parents=True)
+            book.save(path)
+            self.assertEqual(check_source(),path.name)
+            new=[[24,"甲",["△"]+["休2"]*30]]
+            self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=False,source="GSheet",
+                                   firstRows=new,verified=[[24,1]],reference=[[24,"甲",["△"]+[""]*30]],confirmedDays=[["甲",1,[]]],text="異動完成").status_code,200)
+            history=preview_month("preplanHistory").json["history"]
+            self.assertEqual(history[0]["previous"],{"甲":{"1":"○"}})
+            self.assertEqual([row["rows"] for row in history],[new,[[23,"甲",["○"]+["休2"]*30]]])
+
     def test_overtime_direct_confirmation_queues_scoped_refresh(self):
         self._check_direct_refresh(False)
 
@@ -4594,7 +4647,16 @@ process.stdout.write(JSON.stringify(states));
     def test_schedule_confirmation_queues_only_selected_days(self):
         self._check_direct_refresh(False,schedule=True)
 
-    def _check_direct_refresh(self, cancelled, recovery=None, schedule=False):
+    def test_overtime_smart_invalid_result(self):
+        self._check_direct_refresh(False,smart="invalid")
+
+    def test_overtime_smart_expired_preview(self):
+        self._check_direct_refresh(False,smart="expired")
+
+    def test_overtime_smart(self):
+        self._check_direct_refresh(False,smart=True)
+
+    def _check_direct_refresh(self, cancelled, recovery=None, schedule=False,smart=False):
         import sqlite3, json
         from contextlib import closing
         from pathlib import Path
@@ -4640,6 +4702,43 @@ process.stdout.write(JSON.stringify(states));
                 read=self.client.post("/admin/overtime/month",headers=browser,json=dict(action="read",month="115-12"))
                 self.assertEqual(read.json["state"],"cancelled")
                 self.assertTrue(read.json["canPreviewSaved"])
+            if smart:
+                import hashlib
+                def request(action,**kw):
+                    return self.client.post("/admin/overtime/team",headers=browser,
+                        json=dict(action=action,month="115-12",mode="revision",smart=True,leader="甲",book="sample",**kw))
+                self.assertEqual(request("preview").status_code,200)
+                caps=dict(channel="independent",directReview=True,teamWriter=True,cleanup=True,revisionSupport=True,
+                          smartSupport=True,staffSupport=True,scheduleReview=True,version="2026.12.26.1412",pid=345)
+                worker("worker",state="waiting",pid=345,version=caps["version"])
+                task=worker(**caps)["task"]
+                self.assertTrue(task["smart"])
+                worker("team_result",job=task["job"],lease=task["lease"],text="核對",ready=False,
+                       source="Excel",smartRows={},smartBlocked=[],
+                       smartObserved={"甲":[2,"隊員",p["top"],p["lower"],[""]*31]},smartDigest=hashlib.sha256(b"abc").hexdigest())
+                preview=request("read").json
+                self.assertTrue(preview["can_confirm"],preview)
+                self.assertEqual(len(preview["choices"]),2)
+                key=next(k for k,v in preview["smart"].items() if v["day"]==1)
+                if smart=="expired":
+                    with mock.patch("time.time",return_value=time.time()+601):
+                        self.assertEqual(request("confirm",job=task["job"],selected=[key]).status_code,409)
+                        self.assertFalse(request("read").json["can_confirm"])
+                    return
+                self.assertEqual(request("confirm",job=task["job"],selected=[key]).status_code,200)
+                task=worker(**caps)["task"]
+                self.assertEqual(task["selected"],[])
+                self.assertEqual([v["day"] for v in task["batches"]["rest"]],[1])
+                invalid=smart=="invalid"
+                worker("team_result",job=task["job"],lease=task["lease"],text="回查",ready=False,verified=[[2,2] if invalid else [2,1]])
+                if invalid:
+                    self.assertEqual(request("read").json["state"],"failed")
+                    self.assertEqual(request("confirm",job=task["job"],selected=[key]).status_code,409)
+                history=self.client.post("/admin/overtime/month",headers=browser,
+                    json=dict(action="preplanHistory",month="115-12")).json["corrections"]
+                self.assertEqual([(r["actor"],r["result"]) for r in history],[("lead01","未確認，請回查" if invalid else "已校正")])
+                self.assertEqual(worker(channel="query",teamRefresh=True)["task"]["teamDays"],[[2,"甲",1]])
+                return
             counts=team("counts").json["counts"]
             self.assertEqual(counts["schedule" if schedule else "rest"],2)
             self.assertEqual(team("read").json["state"],"empty")

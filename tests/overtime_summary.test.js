@@ -3,15 +3,34 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
-test("班表差異校正須勾選並確認指定日期，取消不送出",()=>{
+test("智慧校正同人同日合併，公假、實際請假、停休及待補登僅供核對",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function smartList("),src.indexOf("function revisionTools(")),ctx);
+  const p={name:"甲",number:2,top:["○","公","○","休2","休2"],warnings:[]};
+  const r={choices:{},smart:{}};
+  for(let day=1;day<=5;day++){
+    r.smart[day]={kind:"revision",no:2,name:"甲",day};
+    r.choices[day]="02 番 甲　"+day+" 日　○ → 連○";
+  }
+  const rows=ctx.smartList(r,[{p,sourceDays:[[1,"來源"]],leaveErrors:[[1,"班表"]],
+    leaveInfo:[[3,{title:"差勤待確認",text:"待核"}]],suggestDays:[2],stops:[{day:4,use:"用途待核"}],
+    repayments:{5:{label:"待幹部補登",text:"尚欠 2 小時"}}}]);
+  assert.equal(rows.length,5);
+  assert.deepEqual([...rows.filter(x=>x.token).map(x=>x.day)],[1]);
+  assert.ok(rows[0].categories.includes("內勤連假"));
+  assert.equal(rows.find(x=>x.day===5).state,"待幹部補登");
+});
+
+for(const mode of ["schedule","revision"])test(mode+" 校正須勾選並確認指定日期，取消不送出",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],prompts=[],boxes=[];
   const ctx={$:id=>nodes[id]??={classList:{toggle(){}},querySelectorAll:()=>boxes},reviewed:"job",
-    teamTarget:()=>({mode:"schedule",month:"115-12",leader:"甲"}),restSelection:null,
+    teamTarget:()=>({mode,month:"115-12",leader:"甲"}),restSelection:null,
     selectedIds:()=>boxes.map(b=>b.value),teamRequest:action=>calls.push(action),
     confirm:msg=>{prompts.push(msg);return prompts.length===2;}};
   const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
-  require("node:vm").runInNewContext(part("function showTeamTarget","let restSelection")+
+  require("node:vm").runInNewContext(part("function showTeamTarget","function clearChoices")+
     part('$("cleanupList").onchange=',"function teamLabel")+
     part('$("teamConfirm").onclick=',"function gate("),ctx);
   ctx.showTeamTarget();

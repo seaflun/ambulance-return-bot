@@ -468,16 +468,115 @@ dialog::backdrop{background:#030914aa}
 #stopReport .stopRank strong{display:grid;place-items:center;background:var(--tint);border-radius:50%;aspect-ratio:1}
 #stopReport .stopRank small{grid-column:2/-1}
 
-#dutySummary { min-width:0; max-width:100%; padding:18px; }
-#dutySummary h2 { font-size:1.15rem; margin:0; }
-#dutySummary p { margin:6px 0; line-height:1.5; }
-.dutyScroll { overflow:auto; max-height:68vh; margin-top:14px; }
-#dutySummary table { width:max-content; min-width:100%; border-collapse:separate; border-spacing:0; }
-#dutySummary :is(td,th) { padding:8px 6px; text-align:center; min-width:42px; white-space:nowrap; position:static; }
-#dutySummary th { color:#e5f7ff; background:#17293b; }
-#dutySummary thead th { position:sticky; top:0; z-index:2; }
-#dutySummary tr th:first-child { position:sticky; left:0; z-index:1; text-align:left; }
+#dutySummary,#operationPage,#teamDialog {
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+#dutySummary { min-width:0; max-width:100%; padding:20px; }
+.dutyHeader,.dutyLegend,.opHeader,.opTitle { display:flex; align-items:center; gap:12px; }
+.dutyHeader,.opTitle { justify-content:space-between; }
+.dutyHeader { margin-bottom:16px; }
+.dutyHeader h2,#operationTitle { margin:0 0 4px; font-size:21px; letter-spacing:.01em; }
+#dutySummary small,#operationPage small,.planDays small { color:var(--muted); font-size:13px; }
+.sourcePill { font-size:13px; color:var(--accent); background:var(--tint); border-radius:20px; padding:4px 10px; margin-left:12px; vertical-align:middle; }
+.dutySegment,#teamSections { display:flex; padding:4px; gap:2px; border-radius:13px; background:var(--bg); }
+#teamSections { margin:12px 0; width:100%; height:auto; flex-wrap:nowrap; }
+#teamSections button,.dutySegment button { flex:1; border:none; min-height:36px; white-space:nowrap; background:transparent; color:var(--muted); padding:6px 16px; border-radius:10px; }
+#teamSections button[aria-pressed=true],.dutySegment button[aria-pressed=true] { background:var(--tint); color:var(--ink); box-shadow:0 1px 4px #0003; }
+.dutyScroll { max-height:65vh; overflow:auto; border:1px solid var(--line); border-radius:14px; }
+#dutySummary table { table-layout:fixed; width:100%; min-width:1150px; border-collapse:separate; border-spacing:0; }
+#dutySummary :is(th,td) { position:static; padding:4px 1px; text-align:center; white-space:nowrap; font-size:14px; }
+#dutySummary th { background:var(--panel); color:var(--ink); }
+#dutySummary thead th { position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; }
+#dutySummary tr th:first-child { position:sticky; left:0; width:145px; z-index:1; border-right:1px solid var(--line); }
 #dutySummary thead tr th:first-child { z-index:3; }
-#dutySummary .dutyNotes { text-align:left; width:230px; white-space:normal; line-height:1.5; }
-#dutySummary .holiday { color:#ffbaba; }
-#dutySummary .attention { background:#613919; color:#ffe2ae; font-weight:700; }
+#dutySummary thead small { display:block; font-size:12px; }
+#dutySummary .holiday,#dutySummary .holiday small { color:var(--bad); }
+#dutySummary .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }
+#dutySummary .dutyName small { width:20px; text-align:center; }
+#dutySummary .dutyName i { margin-left:auto; border-radius:50%; width:21px; font:600 13px/21px sans-serif; background:var(--warn); color:var(--wait); }
+.dutyScroll td>:is(span,button) { display:grid; place-items:center; width:100%; min-height:33px; border:0; padding:0; border-radius:8px; font-weight:550; }
+#dutySummary .work { color:var(--ink); }
+#dutySummary .off { color:var(--good); }
+#dutySummary .leave { color:var(--violet); }
+#dutySummary .check { color:var(--wait); }
+#dutySummary button.check,.dutyReasons { color:var(--wait); background:var(--warn); }
+#dutySummary button.check { box-shadow:inset 0 0 0 1px currentColor; }
+#dutySummary button:hover { background:var(--tint); }
+#dutySummary .longCode { white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.25; }
+.dutyReasons { text-align:left; padding:10px 16px; white-space:normal; display:grid; gap:4px; }
+.dutyLegend { margin-top:14px; font-size:13px; gap:18px; }
+.dutyLegend span::before { content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:6px; }
+.dutyLegend small { margin-left:auto; }
+#teamOutput:has(details) { white-space:normal; padding:14px 18px; }
+#teamOutput details { border-top:1px solid var(--line); margin-top:6px; }
+#teamOutput summary,#opList summary { display:flex; gap:12px; align-items:center; padding:12px 0; cursor:pointer; }
+#teamOutput summary span { margin-left:auto; color:var(--muted); }
+#teamOutput details:last-child div { white-space:pre-line; }
+.planDays { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:6px; }
+.planDays>div { background:var(--panel); padding:9px 12px; border-radius:10px; }
+.planDays strong { display:block; }
+#teamOutput summary:active,#opList summary:active { color:var(--accent); }
+#teamMode>div[hidden],#revisionTools[hidden],#cleanupList label[hidden],#teamMode button[hidden] { display:none; }
+#planHistory { margin-block:10px; padding:10px; border:1px solid var(--line); border-radius:10px; }
+#planHistory summary { cursor:pointer; }
+#planHistoryList { max-height:34vh; overflow:auto; }
+#planHistoryList details { padding:8px 0; }
+#planHistoryList pre { white-space:pre-wrap; line-height:1.6; font:inherit; }
+#revisionTools { flex-wrap:wrap; margin:8px 0; }
+
+#teamMode[hidden] { display:none; }
+#revisionTools .row { flex-wrap:wrap; gap:6px; margin:8px 0; }
+#revisionTools select { max-width:100%; flex:1 1 115px; min-width:0; }
+#smartCounts { line-height:1.8; font-weight:600; }
+#cleanupList label.smartRow { display:flex; align-items:center; gap:10px; line-height:1.5; padding:9px; }
+#cleanupList label.smartRow[hidden] { display:none; }
+.smartRow strong { display:inline-block; margin-right:8px; color:var(--accent); font-size:13px; }
+#cleanupList .smartRow.readonly { cursor:default; padding-left:32px; }
+.smartRow.readonly strong { color:var(--wait); }
+#planHistoryList p { white-space:pre-wrap; }
+
+#operationPage[open] {
+  display:grid; grid-template-rows:auto auto auto minmax(0,1fr); width:min(1140px,96vw);
+  height:min(900px,94dvh); max-height:96dvh; padding:clamp(10px,2vw,24px); overflow:hidden; gap:16px;
+}
+#operationPage::backdrop { background:#03091499; backdrop-filter:blur(12px); }
+.opHeader>div { margin-right:auto; }
+.opFilters { display:grid; grid-template-columns:1.3fr 1.1fr .9fr 1.1fr 1.45fr 1fr auto; gap:8px; }
+.opFilters>* { min-width:0; background:var(--bg); padding:6px 9px; }
+#opSummary,#opList time,#opList summary span { color:var(--muted); font-size:14px; }
+#opList { overflow:auto; overscroll-behavior:contain; }
+#opList details { border-radius:14px; background:var(--bg); margin-bottom:10px; padding:0 18px; overflow-wrap:anywhere; }
+#opList summary { display:grid; grid-template-columns:10px 160px 1fr minmax(80px,18%) auto; padding:16px 0; }
+#opList summary::before,#teamOutput summary::before {
+  content:""; width:7px; height:7px; border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(-45deg);
+}
+#opList details[open]>summary::before,#teamOutput details[open]>summary::before { transform:rotate(45deg); }
+#opList article { border-top:1px solid var(--line); padding:16px 0; }
+.opBadge { color:var(--good); }
+.opWarn,#opList summary .opWarn { color:var(--wait); }
+.opValues { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin-top:12px; gap:8px; }
+.opValues>div { white-space:pre-line; background:var(--panel); padding:12px 16px; border-radius:12px; }
+.opValues>div:last-child { background:var(--tint); }
+.opValues small { display:block; margin-bottom:4px; }
+#operationPage { container:operations / inline-size; }
+@container operations (max-width:980px) {
+  .opFilters { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+@container operations (max-width:700px) {
+  .opHeader { gap:5px; flex-wrap:wrap; }
+  .opHeader small { display:none; }
+  #operationTitle { font-size:17px; }
+  .opHeader button { padding:6px; font-size:13px; }
+  .opFilters { grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+  .opFilters>* { font-size:16px; }
+  .opValues { grid-template-columns:1fr; }
+  #opList details { padding:0 12px; }
+  #opList summary { grid-template-columns:10px 1fr auto; gap:6px; }
+  #opList summary time { grid-column:2/4; }
+  #opList summary strong { grid-column:2; }
+  #opList summary span:last-child { grid-column:2/4; }
+}
+@media (prefers-reduced-motion:reduce) {
+  :is(#operationPage,#teamDialog,#dutySummary) button { transition:none; transform:none; }
+}
