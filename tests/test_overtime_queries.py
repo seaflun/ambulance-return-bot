@@ -1132,6 +1132,19 @@ class OvertimeQueryTests(unittest.TestCase):
         self.assertNotIn("_reclaimed",second)
         self.assertIsNone(claim(102))
         self.assertEqual(status(),"failed")
+        data["excelOnly"]=True
+        for args in ({},{"book":"book.xlsm","digest":"f"*64}):
+            enqueue(db,dict(action="restSheet",month="115-12",**args),1,"sheet")
+            with patch("ambulance_bot.overtime_worker_dispatch.monotonic",side_effect=[0,6]):
+                self.assertIsNone(claim(2))
+            self.assertEqual(status(),"queued")
+            first=claim(10)
+            self.assertIsNone(claim(55,"busy"))
+            second=claim(56)
+            self.assertNotEqual(first["lease"],second["lease"])
+            self.assertNotIn("_reclaimed",second)
+            self.assertIsNone(claim(102))
+            self.assertEqual(status(),"failed")
         for extra in (dict(syncStats=True),dict(teamDays=[["1","甲",[1]]]),dict(scheduled=True)):
             start(**extra)
             data["teamRefresh"]=True

@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.27.0945">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.27.0945') }}</p>
+          <h3>智慧校正重讀休息異動表時避免接單逾時</h3>
+        </div>
+        <span class="update-card__versions">2026.12.27.0945</span>
+      </header>
+      <ul>
+        <li>相鄰月份勤務表讀取較久時，等檢查完成再派工。公務機未回報讀表進度且已閒置時，僅重新派送一次未開始的異動表查核。</li>
+        <li>已開始讀表或正在登打的作業不會因這項調整重送。重讀完成後仍須核對相連的未休和補回日期。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.27.0935">
       <header class="update-card__header">
         <div>

@@ -61,11 +61,16 @@ def _recover_unacknowledged_query(db,now,runner,names):
     if not row:
         return
     command = json.loads(row["command"])
-    if command.get("action")!="query" or command.get("leader") not in names:
+    allowed={"action","month","_reclaimed"}
+    if command.get("action")=="restSheet":
+        allowed.update({"book","digest"})
+    elif command.get("action")=="query" and command.get("leader") in names:
+        allowed.add("leader")
+    else:
         return
     if command.get("teamDays"):
         return
-    if command.get("_reclaimed") or set(command)-{"action","leader","month","_reclaimed"}:
+    if command.get("_reclaimed") or set(command)-allowed:
         db.execute("UPDATE months SET state='failed',updated=?,lease='',info='接單後未收到進度，已保留原總表，請重新查詢' "
                    "WHERE job=?",(now,row["job"]))
         return
@@ -319,11 +324,12 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             if re.fullmatch(r"[\w-]{20,128}",key):
                 command["restSheet"] = key
                 command["restEdges"] = rest_edges(db,row["month"])
-    if command["action"] == "query":
+    if command["action"] in ("query","restSheet"):
         # Warm expensive workbook checks without issuing a lease that may never reach the client.
         if independent and monotonic()-started>=4:
             db.execute("UPDATE months SET info='勤務表已檢查，等待公務機接收' WHERE job=?",(row["job"],))
             return response(task=None)
+    if command["action"]=="query":
         db.execute("INSERT INTO timing(month,started) VALUES(?,?) ON CONFLICT(month) "
                    "DO UPDATE SET started=excluded.started", (row["month"], now))
     lease = secrets.token_hex(24)
