@@ -1527,6 +1527,20 @@ class OvertimeRuleTests(unittest.TestCase):
             mixed(prior={"state":"通報衝突","hours":["09-12"]})
             self.assertNotIn("16",p["travel"])
 
+    def test_paired_rest_preview(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        missed=[22,[10],"missed","救護","2026-12-22","2026-12-28"]
+        paid=[28,[18],"paid",*missed[3:]]
+        p=dict(name="甲",number="23",role="隊員",top=["○"]*31,lower=[""]*31,workdays=2,rest_total=4,
+               details={"22":[["休息","10–12","2"]],"28":[["休息","16–18","2"]]},
+               moves=[],rest_changes=[missed,paid],rest_sheet=[[22,1,"救護",28]],warnings=[])
+        p["top"][21]=p["top"][27]="休2"
+        def preview():
+            return list(correction_items([p],[(23,"甲",{22:[10,11],28:[16,17,18]})],"rest",115).values())
+        self.assertEqual([(v["day"],v["hours"],v["partner"]) for v in preview()],[(22,[11],28),(28,[16,17,18],22)])
+        p["details"]["28"][0][1]="15–17"
+        self.assertFalse(preview())
+
     def test_rest_preview_settled_and_name(self):
         from ambulance_bot.overtime_corrections import correction_items
         missed=[1,[30,31],"missed","火警","2026-12-02","2026-12-09"]

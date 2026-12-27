@@ -47,6 +47,11 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
         if not int(row[2]) and (not restore or len(rows)!=1 or start not in plan or top!="休0"):
             return
         actual.extend(range(start,start+int(row[2])))
+    repayment = len(changes)==1 and changes[0][2]=="paid"
+    if repayment:
+        if not changes[0][5] or not actual or len(plan)-len(seen)<base:
+            return
+        carry=seen
     expected = sorted(set(plan)-carry)
     if (sorted(actual)!=expected or hours==expected or len(set(plan))!=len(plan)
             or sum(map(int,re.findall(r"\d+",top)))!=len(actual)):
@@ -61,10 +66,12 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
         return "、".join(("翌日" if a>=24 else "")+f"{a%24:02}–{b%24:02}" for a,b in ranges) or "休0"
     why = "、".join(("跨月補回 "+r[5] if r[2]=="return" else "未休 "+r[4])+" "+r[3]
                    for r in changes if r[2] in ("missed","return"))
+    if repayment:
+        why = "補回 "+changes[0][4]+" "+changes[0][3]
     if restore:
         why = "跨月待補，恢復原排" if any(not r[5] for r in changes) else "跨月補回，恢復原排"
     label = f"{fmt(expected)} → {fmt(hours)}（{why}，校正後 {total+len(hours)-len(actual)}／應休 {floor}）"
-    return dict(original=plan,hours=hours,old=len(actual),restore=restore,changes=changes,total=total,floor=floor,
+    return dict(original=plan,hours=hours,old=len(actual),restore=restore,repayment=repayment,changes=changes,total=total,floor=floor,
                 workdays=p["workdays"],label=label)
 
 
@@ -104,6 +111,42 @@ def schedule_items(p,no,plan,protected):
         yield dict(no=int(no),name=p["name"],personId=p["personId"],role=p["role"],day=day,
                    top=top,lower="",target=target,hours=hours,before=before,
                    label=f"{no} 番 {p['name']}　{day} 日　{text}")
+
+
+def link_repayments(p,plan,items):
+    """Require both edits, or verify that the other day already matches."""
+    records=p.get("rest_changes",[])
+    candidates={v["day"]:(k,v) for k,v in items.items() if v["name"]==p["name"] and v.get("changes")}
+    for paid in records:
+        if paid[2]!="paid":
+            continue
+        matches=[r for r in records if r[2]=="missed" and r[3:]==paid[3:]]
+        dest=paid[0]
+        if len(matches)!=1:
+            if dest in candidates:
+                items.pop(candidates[dest][0],None)
+            continue
+        missed=matches[0]
+        src=missed[0]
+        edits=[candidates[d] for d in (src,dest) if d in candidates]
+        if not edits:
+            continue
+        valid=(src<dest and len(missed[1])==len(paid[1]) and
+               [src,len(missed[1]),paid[3],dest] in p.get("rest_sheet",[]) and
+               all(sum(r[0]==d for r in records)==1 and isinstance(plan.get(d),list)
+                   and set(slots)<=set(plan[d]) and not p["lower"][d-1].strip()
+                   and not any(d in move[:2] for move in p["moves"])
+                   for d,slots in ((src,missed[1]),(dest,paid[1]))))
+        if valid:
+            targets={src:sorted(set(plan[src])-set(missed[1])),dest:plan[dest]}
+            valid=all((candidates[d][1]["hours"] if d in candidates else rest_signature(p,d))==hours
+                      for d,hours in targets.items())
+        for key,item in edits:
+            if not valid:
+                items.pop(key,None)
+            elif len(edits)==2:
+                item["partner"]=dest if item["day"]==src else src
+                item["label"]+=f"（與 {item['partner']} 日連動）"
 
 
 def settled_zero(p,day,plan,base):
@@ -293,6 +336,8 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                 guard["settled"]=list(settled)
             items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                 hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
+        if mode=="rest":
+            link_repayments(p,plan,items)
         if blocked is not None and mode=="rest":
             rest_exclusions(p,plan,items,blocked,"",unresolved)
     return items

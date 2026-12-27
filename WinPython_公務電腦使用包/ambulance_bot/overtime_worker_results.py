@@ -147,6 +147,11 @@ def smart_preview(db,review,data,month,now):
             abort(400)
         bundle["blocked"].append(r)
     merged,notes=merge_smart(items,bundle["blocked"])
+    partners={(v["name"],v["day"]):v.get("partner") for v in merged.values()}
+    for token,v in list(merged.items()):
+        if v.get("partner") and partners.get((v["name"],v["partner"]))!=v["day"]:
+            del merged[token]
+            notes.append(dict(name=v["name"],day=v["day"],reason="未休及補回另一日有衝突，請人工核對"))
     bundle.update(items=merged,blocked=notes)
     db.execute("UPDATE team_review SET items=? WHERE job=?",(json.dumps(bundle,ensure_ascii=False),review["job"]))
     return {k:v["label"] for k,v in merged.items()}
@@ -592,7 +597,7 @@ def finish_month_job(db, row, data, now, job, *, response):
         for prior,fresh in zip(original["people"],result["people"]):
             if (prior["name"],prior.get("personId"),prior["number"])!=(fresh["name"],fresh.get("personId"),fresh["number"]):
                 abort(409)
-            for k in ("rest_sheet","rest_changes","gaps","capacity","notes","summary","reports"):
+            for k in ("plan","duty_slots","rest_sheet","rest_changes","gaps","capacity","notes","summary","reports"):
                 prior[k]=fresh[k]
             prior["warnings"]=[w for w in prior["warnings"] if not w.startswith("休息異動表")]+[
                 w for w in fresh["warnings"] if w.startswith("休息異動表")]

@@ -765,7 +765,7 @@ def read_worker_book(db, data, team, job, lease, *, response):
     if name not in files:
         abort(409)
     raw = book_bytes(folder, name)
-    if command.get("action")=="excelOnly" and (name!=command["book"] or hashlib.sha256(raw).hexdigest()!=command["digest"]):
+    if command.get("action") in ("excelOnly","restSheet") and "digest" in command and (name!=command["book"] or hashlib.sha256(raw).hexdigest()!=command["digest"]):
         abort(409)
     offset = data.get("offset")
     if type(offset) is not int or not 0 <= offset < len(raw):
@@ -1377,7 +1377,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         bundle=json.loads(review[0])
                         if "items" in bundle:
                             status.update(notes=bundle["blocked"],basis=bundle["basis"],smart={
-                                k:{field:v.get(field) for field in ("kind","no","day","name","category")}
+                                k:{field:v.get(field) for field in ("kind","no","day","name","category","partner")}
                                 for k,v in bundle["items"].items() if k in choices})
                 if row["mode"]=="rest" and row["state"] in ("ready","done"):
                     info,_,excluded=status["info"].partition("\n\n無法校正\n")
@@ -1417,6 +1417,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         abort(409)
                     prior=db.execute("SELECT * FROM months WHERE month=?",(month,)).fetchone()
                     use_saved=bool(book and correction_source(prior) and safe_result(prior))
+                    if payload.get("restJob"):
+                        if not use_saved or prior["job"]!=payload["restJob"]:
+                            abort(409)
+                        refresh=json.loads(prior["command"])
+                        if (refresh.get("action")!="restSheet" or refresh.get("book")!=book or
+                                refresh.get("digest")!=hashlib.sha256(book_bytes(book_list(db,month)[2],book)).hexdigest()):
+                            abort(409)
                     if not use_saved:
                         if book:
                             check_selected_book(db,month)
@@ -1547,6 +1554,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if mode=="rest" or smart:
                     if not smart:
                         items = json.loads(review["items"])
+                    linked={(items[k]["name"],items[k]["day"]):items[k] for k in ids}
+                    if any(v.get("partner") and linked.get((v["name"],v["partner"]),{}).get("partner")!=v["day"]
+                           for v in linked.values()):
+                        abort(409)
                     if any(bool(items[k].get("restore")) != (month<fire_month(now))
                            for k in ids for r in items[k].get("changes",[]) if r[2]=="missed" and not r[5]):
                         abort(409)
@@ -1732,7 +1743,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","trainingSave","trainingArchive","unitMonth","officeNote","publicNote","stopUse","leaveTimes",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","officeNote","publicNote","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
             if action=="publicNote":
@@ -1832,7 +1843,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             if action in ("trainingSave","trainingArchive"):
                 save_training(db,row,data,safe_result(row))
                 return response()
-            if action=="excelOnly":
+            if action in ("excelOnly","restSheet"):
                 active = team_row(db,now)
                 if (not row or row["state"] not in ("done","failed","cancelled") or not safe_result(row)
                         or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
@@ -1846,7 +1857,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 digest = hashlib.sha256(book_bytes(folder,name)).hexdigest()
                 if active and active["month"]==month and active["state"]=="ready":
                     db.execute("UPDATE team SET state='done',info='Excel 重新讀取，請重新預覽' WHERE id=1")
-                enqueue(db,dict(action=action,month=month,book=name,digest=digest),now,secrets.token_hex(16))
+                refresh_job=secrets.token_hex(16)
+                enqueue(db,dict(action=action,month=month,book=name,digest=digest),now,refresh_job)
+                if action=="restSheet":
+                    return response(job=refresh_job)
                 return response()
             if action=="selectedRest":
                 record=db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?",(now-60,)).fetchone()
@@ -1953,7 +1967,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 record_month_progress(db, row, data, now, job, phase)
             elif phase == "done":
                 command = json.loads(row["command"])
-                if command["action"]=="excelOnly":
+                if command["action"]=="excelOnly" or command["action"]=="restSheet" and "digest" in command:
                     try:
                         name,files,folder = book_list(db,row["month"])
                         same = (name in files and name==command["book"] and

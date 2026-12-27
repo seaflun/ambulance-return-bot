@@ -17,6 +17,11 @@ test("智慧校正同人同日合併，公假、實際請假、停休及待補�
     leaveInfo:[[3,{title:"差勤待確認",text:"待核"}]],suggestDays:[2],stops:[{day:4,use:"用途待核"}],
     repayments:{5:{label:"待幹部補登",text:"尚欠 2 小時"}}}]);
   assert.equal(rows.length,5);
+  const notes=[{name:"甲",day:7,reason:"07日 ○停1 → ○ · 已過日期",advisory:true},
+    {name:"甲",day:8,reason:"勤務與上次回查不同，可能已人工修改"}];
+  const list=ctx.smartList({choices:{},smart:{},notes},[]);
+  assert.equal(list.find(v=>v.day===7).state,"已過日期");
+  assert.equal(list.find(v=>v.day===8).state,"需人工核對");
   assert.deepEqual([...rows.filter(x=>x.token).map(x=>x.day)],[1]);
   assert.ok(rows[0].categories.includes("內勤連假"));
   assert.equal(rows.find(x=>x.day===5).state,"待幹部補登");

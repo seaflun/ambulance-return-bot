@@ -303,7 +303,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         if reason:
             db.execute("UPDATE months SET state='failed',updated=?,info=? WHERE job=?", (now,reason,row["job"]))
             return response(task=None)
-    if command["action"]=="excelOnly":
+    if command["action"] in ("excelOnly","restSheet"):
         if not independent:
             return response(task=None)
         if not mounted or data.get("excelOnly") is not True:

@@ -5295,6 +5295,20 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(fresh["state"],"done")
             self.assertEqual(fresh["result"]["queried"],"before")
             self.assertEqual(fresh["result"]["people"][0]["plan"],{"1":6})
+            refresh=web("restSheet",book=copy,job=fresh["job"],stamp=fresh["stamp"])
+            self.assertEqual(refresh.status_code,200)
+            task=worker("claim",books=True,excelOnly=True,channel="independent",**runner).json["task"]
+            self.assertEqual(task["job"],refresh.json["job"])
+            self.assertEqual(task["action"],"restSheet")
+            token=dict(job=task["job"],lease=task["lease"])
+            saved["people"][0].update(plan={"1":3},rest_sheet=[[1,1,"救護",2]],
+                rest_changes=[[1,[10],"missed","救護","2026-12-01","2026-12-02"],
+                              [2,[18],"paid","救護","2026-12-01","2026-12-02"]],duty_slots={})
+            self.assertEqual(worker("done",result=saved,**token).status_code,200)
+            current=web("read").json
+            self.assertEqual(current["state"],"done")
+            self.assertEqual(current["result"]["people"][0]["plan"],{"1":3})
+            self.assertEqual(current["result"]["people"][0]["rest_sheet"],[[1,1,"救護",2]])
 
     def test_overtime_daily_taipei(self):
         from ambulance_bot.overtime_web import due_months

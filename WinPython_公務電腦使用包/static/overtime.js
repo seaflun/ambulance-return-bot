@@ -449,7 +449,31 @@ async function teamRequest(action){
   showTeamTarget();
   try{
     if(action!=="read"){
-      const result=await api("team",{...target,action,job,selected,smart:selectable,book:sheetOnly?"":$("bookPick").value});
+      const book=sheetOnly?"":$("bookPick").value;
+      let restJob;
+      if(action==="preview"&&selectable&&book&&data()&&(current.state==="done"||current.canPreviewSaved)){
+        $("teamSending").textContent="正在重新讀取休息時間異動表及 Excel…";
+        const fresh=await api("month",{month:target.month,action:"restSheet",job:current.job,stamp:current.stamp,book});
+        restJob=fresh.job;
+        if(!restJob)throw new Error("未取得異動表查核編號");
+        const deadline=Date.now()+180000;
+        for(;;){
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          if(seq!==teamSeq||!$("teamDialog").open)return;
+          if(JSON.stringify(target)!==JSON.stringify(teamTarget())||book!==$("bookPick").value)
+            throw new Error("月份、人員或勤務表已變更");
+          const check=await api("month",{month:target.month,action:"read"});
+          if(check.job!==restJob)throw new Error("總表已變更，請重新比對");
+          if(check.state==="done")break;
+          if(!["queued","running"].includes(check.state)||Date.now()>deadline)
+            throw new Error(check.info||"無法確認休息異動表及 Excel");
+        }
+        await reload();
+        if(seq!==teamSeq||!$("teamDialog").open)return;
+        if(current.job!==restJob||current.state!=="done")throw new Error("總表尚未更新");
+        $("teamSending").textContent="已核對休息異動表與 Excel，正在比對勤務…";
+      }
+      const result=await api("team",{...target,action,job,selected,smart:selectable,book,restJob});
       if(result.overBudget){
         await teamRequest("read");
         $("teamError").textContent=result.overBudget+" 番合併校正後低於本月應休時數，未送出。請減少勾選筆數。";
@@ -517,6 +541,7 @@ function smartList(r,results){
   function add(name,day,category,text,status="待確認",lock=false){
     const id=key(name,day),old=rows.get(id);
     if(old){
+      if(old.state==="已過日期"){old.state=status;old.text=name+"　"+day+" 日　"+text;}
       if(!old.text.includes(text))old.text+=" · "+text;
       if(!old.categories.includes(category))old.categories.push(category);
       if(lock){old.token="";old.state=status;}
@@ -533,11 +558,14 @@ function smartList(r,results){
     const categories=[category];
     if(v.kind==="revision"&&/連[○△]/.test(text))categories.push("內勤連假");
     else if(v.kind==="revision"&&/[△⊙]/.test(text))categories.push("假別差異");
-    rows.set(key(v.name,v.day),{name:v.name,day:v.day,categories,state:"可校正",text,token});
+    rows.set(key(v.name,v.day),{name:v.name,day:v.day,categories,state:"可校正",text,token,partner:v.partner});
   }
   for(const v of r.notes||[]){
-    const denied=/姓名|職稱|人工修改|已過日期|特殊假別/.test(v.reason);
-    add(v.name,v.day,/休息/.test(v.reason)?"休息待核":"班表待核",v.reason,denied?"禁止校正":"待確認",true);
+    const past=v.advisory&&/已過日期$/.test(v.reason);
+    if(past&&rows.has(key(v.name,v.day)))continue;
+    const manual=/姓名|職稱|人工|特殊假別|衝突/.test(v.reason);
+    add(v.name,v.day,/休息/.test(v.reason)?"休息待核":"班表待核",v.reason+(past?"，預排無須處理":""),
+      past?"已過日期":manual?"需人工核對":"待確認",!past);
   }
   for(const a of results){
     const {p}=a,name=p.name;
@@ -546,7 +574,8 @@ function smartList(r,results){
     for(const [day,info] of a.leaveInfo)add(name,day,"實際請假",info.title+" · "+info.text,"待確認",true);
     for(const [day,v] of Object.entries(a.repayments||{})){
       if(v.label==="已補回")continue;
-      add(name,day,"休息異動及補回",v.text,v.label==="待幹部補登"?v.label:"待確認",v.label==="待幹部補登");
+      const pair=rows.get(key(name,day))?.partner;
+      add(name,day,"休息異動及補回",v.text,v.label==="待幹部補登"?v.label:"待確認",!pair&&v.label==="待幹部補登");
     }
     for(const day of a.suggestDays){
       const h=p.office?.approvedHours?.[day];
@@ -557,6 +586,11 @@ function smartList(r,results){
     for(const [day,text] of Object.entries(p.office?.pending||{}))add(name,day,"內勤連假",text);
     for(const w of p.warnings)if(/^(歷史紀錄區|Excel輪休基準表月份)/.test(w))add(name,0,"來源差異",w);
   }
+  for(const v of rows.values()){
+    if(v.token&&v.partner&&!rows.get(key(v.name,v.partner))?.token){
+      v.token="";v.state="需人工核對";v.text+=" · 另一日有衝突";
+    }
+  }
   return [...rows.values()].sort((a,b)=>Number(!!b.token)-Number(!!a.token)||
     Number(names.get(a.name)||999)-Number(names.get(b.name)||999)||a.day-b.day);
 }
@@ -565,19 +599,24 @@ function revisionTools(r){
   const list=$("cleanupList"),person=$("revisionPerson"),day=$("revisionDay"),
         type=$("revisionType"),state=$("revisionState");
   $("revisionTools").hidden=false;
-  const smartStates=["可校正","待確認","待幹部補登","禁止校正"];
+  const smartStates=["可校正","待確認","待幹部補登","需人工核對","已過日期"];
   $("smartCounts").textContent=["全部 "+rows.length,...smartStates.map(s=>s+" "+rows.filter(v=>v.state===s).length)].join("　");
   const options=(input,title,values)=>input.replaceChildren(new Option(title,""),...[...new Set(values)].map(v=>new Option(v,v)));
   options(person,"全部人員",rows.map(v=>v.name));
   options(day,"全部日期",rows.map(v=>v.day).filter(Boolean).sort((a,b)=>a-b).map(d=>d+" 日"));
   options(type,"全部類型",rows.flatMap(v=>v.categories));
-  options(state,"全部狀態",smartStates);
+  options(state,"待處理（不含已過日期）",smartStates);
   for(const v of rows){
     const label=el("label"),tag=el("strong",v.state+" · "+v.categories.join("、"));
     label.className="smartRow";
     if(v.token){
       const box=document.createElement("input");
       box.type="checkbox";box.value=v.token;
+      v.box=box;
+      box.onchange=()=>{
+        const peer=rows.find(x=>x.name===v.name&&x.day===v.partner);
+        if(peer?.box)peer.box.checked=box.checked;
+      };
       label.append(box);
     }else label.classList.add("readonly");
     const body=el("span");
@@ -588,7 +627,7 @@ function revisionTools(r){
   }
   function filter(){
     for(const v of rows){
-      v.label.hidden=!!((person.value&&v.name!==person.value)||(day.value&&v.day+" 日"!==day.value)||
+      v.label.hidden=!!((!state.value&&v.state==="已過日期")||(person.value&&v.name!==person.value)||(day.value&&v.day+" 日"!==day.value)||
         (type.value&&!v.categories.includes(type.value))||(state.value&&state.value!==v.state));
     }
     list.scrollTop=0;
@@ -598,7 +637,9 @@ function revisionTools(r){
   for(const field of [person,day,type,state])field.onchange=filter;
   $("revisionReset").onclick=()=>{person.value=day.value=type.value=state.value="";filter();};
   $("revisionAll").onclick=()=>{
-    for(const box of list.querySelectorAll("label:not([hidden]) input"))box.checked=true;
+    for(const box of list.querySelectorAll("label:not([hidden]) input")){
+      box.checked=true;box.onchange?.();
+    }
     list.onchange();
   };
   $("revisionNone").onclick=()=>{
