@@ -1988,9 +1988,15 @@ class SeleniumLocalTests(unittest.TestCase):
     def test_disinfection_observed_nine_second_difference_crossing_minute(self):
         case_at = datetime(2026, 10, 3, 7, 7, 54)
         driver = Mock()
-        driver.execute_script.side_effect = [
-            [{"index": 3, "text": "1 2026/10/03 07:08:03 新坡分隊 新坡92 明細"}], True,
-        ]
+
+        def execute(script, *args):
+            if "map((tr, index)" in script:
+                return [{"index": 3, "text": "1 2026/10/03 07:08:03 新坡分隊 新坡92 明細"}]
+            if "detail.click()" in script:
+                return args == (3,)
+            return None  # Optional observation does not consume a business response.
+
+        driver.execute_script.side_effect = execute
         self.assertTrue(_open_disinfection_detail_for_case(
             driver, "0707", "新坡92", case_at=case_at,
         ))

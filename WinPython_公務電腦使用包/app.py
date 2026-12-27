@@ -1551,7 +1551,11 @@ def sinposmart_heartbeat():
         return jsonify({"ok": False, "error": "invalid_heartbeat"}), 400
     except OSError:
         return jsonify({"ok": False, "error": "heartbeat_unavailable"}), 503
-    response = jsonify({"ok": True, "accepted": accepted, "server": server,
+    extra = {}
+    if (accepted and data.get("component") == "gui" and data.get("update_request_id")
+            and data.get("state") == "idle" and data.get("login_state") == "logged_in"):
+        extra["background_update_clear"] = _desktop_update_clear(data)
+    response = jsonify({"ok": True, "accepted": accepted, "server": server, **extra,
                         "received_at": received_at.isoformat(timespec="seconds")})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1567,6 +1571,24 @@ _BACKGROUND_PINS = {
     "desktop": "51ce79b17ecfaf6e121cf8134134d0a1d0c14ca72b868fafe716ffe82bff30ef",
     "worker": "613534e8240326b1aef711be5b41dd8ed6bc01a1b757a9e0f84e98a070b06677",
 }
+
+
+def _desktop_update_clear(pulse):
+    rid = pulse.get("update_request_id")
+    if not rid:
+        return pulse.get("phase") == "idle" and not pulse.get("target_version")
+    if (pulse.get("phase") != "completed" or not pulse.get("app_version")
+            or pulse.get("target_version") != pulse["app_version"]):
+        return False
+    try:
+        receipt = json.loads((artifacts_dir / "public_pc/sinposmart_remote_update.json").read_text("utf-8-sig"))
+    except (ValueError, OSError):
+        return False
+    return (isinstance(receipt, dict) and receipt.get("request_id") == rid
+            and receipt.get("worker_id") == pulse.get("workstation")
+            and receipt.get("status") in ("completed", "up_to_date")
+            and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0
+            and receipt.get("installed_version") == pulse["app_version"])
 
 
 def _background_idle(source, version, server):
@@ -1589,7 +1611,7 @@ def _background_idle(source, version, server):
             return False
         identity, pulse = matches[0]
         if (pulse.get("workstation") != identity or pulse.get("app_version") != version
-                or pulse.get("login_state") != "logged_in" or pulse.get("update_request_id")):
+                or pulse.get("login_state") != "logged_in" or not _desktop_update_clear(pulse)):
             return False
     route = pulse.get("route", {})
     return (hashlib.sha256(identity.encode()).hexdigest() == _BACKGROUND_PINS[source]
@@ -1615,6 +1637,12 @@ def _receive_background(source):
             abort(400)
         cfg = json.loads((Path(__file__).parent / "ambulance_bot/shadow-sites.json").read_text(
             "utf-8-sig"))[source]
+        # The primary can stay on the preceding build if its observer is byte-identical.
+        if source == "worker" and item["version"] != cfg["version"]:
+            previous = cfg.get("previous", {})
+            if previous.get("revision") != cfg["revision"] or previous.get("points") != cfg["points"]:
+                abort(409)
+            cfg = previous
         if (item["revision"] != cfg["revision"] or item["version"] != cfg["version"]
                 or item["point"] not in cfg["points"]):
             abort(409)
