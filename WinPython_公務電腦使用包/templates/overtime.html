@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
   <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-monthly-limit-1226a') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-attendance-1227') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-repayment-1227') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-sort-1227') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-sort-1227') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -119,6 +119,10 @@
       <div id="revisionTools" hidden>
         <div id="smartCounts" role="status"></div>
         <div class="row">
+          <select id="revisionSort" aria-label="智慧校正排序">
+            <option value="day">按日排序</option>
+            <option value="number">按番號排序</option>
+          </select>
           <select id="revisionPerson" aria-label="篩選人員"></select>
           <select id="revisionDay" aria-label="篩選日期"></select>
           <select id="revisionType" aria-label="篩選異常類型"></select>

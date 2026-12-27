@@ -3,6 +3,28 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,noteRows,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
+test("智慧校正按日及番號數字排序，排除已核對分段，保留衝突與未核對列",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function smartList("),src.indexOf("function revisionTools(")),ctx);
+  const row=(name,number)=>({p:{name,number,warnings:[],top:[],lower:[]},sourceDays:new Map(),
+    leaveErrors:new Map(),leaveInfo:new Map(),suggestDays:[],stops:[],warnings:[],restExempt:new Set([3])});
+  const a=row("甲","2"),b=row("乙","10");
+  const notes=[{name:"甲",day:3,advisory:true,reason:"缺少可比對的 Excel 休息時段"},
+    {name:"甲",day:3,reason:"3日差勤待確認：差勤為分段或未確認紀錄"},
+    {name:"甲",day:12,reason:"勤務異動"},{name:"乙",day:2,reason:"時段衝突"},
+    {name:"甲",day:2,reason:"姓名待核"}];
+  a.p.warnings=[notes[1].reason];
+  const r={notes,choices:{},smart:{}};
+  const rows=ctx.smartList(r,[a,b]);
+  assert.equal(rows.length,3);
+  assert.equal(ctx.sortSmart(rows,"day").map(v=>v.name+v.day).join(),"甲2,乙2,甲12");
+  assert.equal(ctx.sortSmart(rows,"number").map(v=>v.name+v.day).join(),"甲2,甲12,乙2");
+  assert.equal(ctx.smartList(r,[]).length,4);
+  a.leaveInfo.set(3,{title:"差勤待確認",text:"未核實"});
+  assert.equal(ctx.smartList(r,[a,b]).length,4);
+});
+
 test("智慧校正同人同日合併，公假、實際請假、停休及待補登僅供核對",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const ctx={};
@@ -514,6 +536,8 @@ test("sheet repayment closes daily gap independently of monthly extra and preser
   assert.equal(check({moves}).events.length,1);
   assert.equal(check({},1).gap,2);
   assert.ok(check({},1).later.includes("已排補回 2h"));
+  assert.equal(check({},1).scheduledReturns.has(1),true);
+  assert.equal(check({details:{...member.details,2:[["休息","01-05","4",""]]}},1).scheduledReturns.has(1),false);
   assert.equal(check({},1).remaining[1],2);
   assert.equal(check({},1).unscheduled[1],0);
   assert.equal(check({moves:[[1,2,1,"火警"]]},1).unscheduled[1],1);

@@ -672,7 +672,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   const moves=invalid?[]:[...p.moves,...autoMoves(p,plan,reasons)];
   const repayments=repaymentStatus(p,plan,through);
   const covered=new Set(Object.values(repayments).flatMap(r=>r.targets));
-  const remaining={},unscheduled={};
+  const remaining={},unscheduled={},restExempt=new Set(),scheduledReturns=new Set();
   const {events,leave,stops}=monthlyEvents({...p,moves},month,plan,reasons,through);
   const end=p.top.length, open=through<end;
   const base=p.role==="隊員"?rule.member:rule.officer;
@@ -689,6 +689,13 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(label==="待幹部補登")issues.add(text);
     else if(label==="待補回日")later.add(text);
     else if(label!=="已補回")errors.add(text);
+  }
+  for(const [day,v] of Object.entries(repayments)){
+    if(v.label!=="待補回日"||!changeTarget(p,+day,plan)?.verified)continue;
+    const missed=p.rest_changes.filter(r=>r[0]===+day&&r[2]==="missed");
+    if(missed.length&&missed.every(r=>r[5]&&p.rest_changes.some(t=>t[2]==="paid"&&
+      t[3]===r[3]&&t[4]===r[4]&&t[5]===r[5]&&t[1].length===r[1].length&&changeTarget(p,t[0],plan)?.verified)))
+      scheduledReturns.add(+day);
   }
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
@@ -748,6 +755,10 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(repayments[day]||covered.has(day))return;
     const comparison=restComparison(p,day,plan);
     const adjustment=changeTarget(p,day,plan);
+    if(!conflict&&!missing&&!adjustment&&!comparison.different&&!comparison.unknown&&
+        (verifiedDeparture(p,day)||travelPassed(p,day)||(plan[day]==="公假"&&cell.includes("公")&&
+         evidence.some(e=>e.d===day)&&evidence.filter(e=>e.d===day).every(e=>["符合","訓練已登記","差勤待核"].includes(e.ref.state)))))
+      restExempt.add(day);
     if(adjustment&&!adjustment.verified)when(day,day+" 日休息異動待核");
     if(!(moved&&!missing&&p.gaps[day])){
       if(comparison.split&&comparison.different)when(day,day+" 日一般休息與班表待核對");
@@ -837,7 +848,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,repayments,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
+  return {p,moves,repayments,restExempt,scheduledReturns,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
     trainingSummary:trainingSummary(p,month),
     pending:[...unresolved].some(d=>d<=through),errors:[...errors],issues:[...errors,...issues],later:[...later]};
 }

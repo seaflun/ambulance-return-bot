@@ -493,7 +493,10 @@ async function teamRequest(action){
     if(same&&r.can_confirm&&JSON.stringify(target)===JSON.stringify(teamTarget()))reviewed=r.job;
     $("teamConfirm").disabled=!reviewed||selectable;
     if(same&&selectable&&r.smart&&(r.state==="ready"||r.state==="done"&&!r.count)){
-      $("teamOutput").textContent=[r.basis,r.info].filter(Boolean).join("\n");
+      const raw=el("details");
+      raw.append(el("summary","完整核對訊息與略過原因"),el("div",r.info||""));
+      $("teamOutput").replaceChildren(el("div",r.basis||""),raw);
+      $("teamOutput").hidden=false;
       $("teamPreview").textContent="重新比對";
       revisionTools(r);
     }
@@ -560,7 +563,18 @@ function smartList(r,results){
     else if(v.kind==="revision"&&/[△⊙]/.test(text))categories.push("假別差異");
     rows.set(key(v.name,v.day),{name:v.name,day:v.day,categories,state:"可校正",text,token,partner:v.partner});
   }
+  const byName=new Map();
+  for(const a of results)byName.set(a.p.name,byName.has(a.p.name)?null:a);
   for(const v of r.notes||[]){
+    const a=byName.get(v.name),d=Number(v.day);
+    if(a&&!rows.get(key(v.name,d))?.token){
+      if(v.advisory&&a.restExempt?.has(d)&&/^(公假分段休息，無一般休息原排，請由公假與訓練管理核對|缺少可比對的 Excel 休息時段|含假別、停休或混合勤務)$/.test(v.reason))continue;
+      if(/^\d+日(差勤待確認|臨時請假)：/.test(v.reason)&&a.p.warnings.includes(v.reason)&&a.warnings&&!a.warnings.includes(v.reason))continue;
+      if(v.reason==="跨月內勤連假待核"&&a.p.top[d-1]?.trim()&&a.p.top[d-1].trim()===a.p.lower[d-1]?.trim()
+          &&!a.p.office?.errors?.[d]&&!a.p.office?.pending?.[d])continue;
+      if(!d&&v.reason==="內勤連假含其他假別，請人工核對"&&a.p.office&&
+          !Object.keys(a.p.office.errors||{}).length&&!Object.keys(a.p.office.pending||{}).length&&a.state==="done")continue;
+    }
     const past=v.advisory&&/已過日期$/.test(v.reason);
     if(past&&rows.has(key(v.name,v.day)))continue;
     const manual=/姓名|職稱|人工|特殊假別|衝突/.test(v.reason);
@@ -573,7 +587,7 @@ function smartList(r,results){
     for(const [day,text] of a.leaveErrors)add(name,day,"班表差異",text);
     for(const [day,info] of a.leaveInfo)add(name,day,"實際請假",info.title+" · "+info.text,"待確認",true);
     for(const [day,v] of Object.entries(a.repayments||{})){
-      if(v.label==="已補回")continue;
+      if(v.label==="已補回"||a.scheduledReturns?.has(+day))continue;
       const pair=rows.get(key(name,day))?.partner;
       add(name,day,"休息異動及補回",v.text,v.label==="待幹部補登"?v.label:"待確認",!pair&&v.label==="待幹部補登");
     }
@@ -591,8 +605,14 @@ function smartList(r,results){
       v.token="";v.state="需人工核對";v.text+=" · 另一日有衝突";
     }
   }
-  return [...rows.values()].sort((a,b)=>Number(!!b.token)-Number(!!a.token)||
-    Number(names.get(a.name)||999)-Number(names.get(b.name)||999)||a.day-b.day);
+  for(const v of rows.values())v.number=Number(names.get(v.name))||Infinity;
+  return sortSmart([...rows.values()],"day");
+}
+function sortSmart(rows,order){
+  return rows.sort((a,b)=>{
+    const day=(a.day||Infinity)-(b.day||Infinity),number=a.number-b.number;
+    return (order==="number"?number||day:day||number)||a.name.localeCompare(b.name,"zh-Hant");
+  });
 }
 function revisionTools(r){
   const rows=smartList(r,data()&&(current.state==="done"||current.canPreviewSaved)?audits:[]);
@@ -600,7 +620,8 @@ function revisionTools(r){
         type=$("revisionType"),state=$("revisionState");
   $("revisionTools").hidden=false;
   const smartStates=["可校正","待確認","待幹部補登","需人工核對","已過日期"];
-  $("smartCounts").textContent=["全部 "+rows.length,...smartStates.map(s=>s+" "+rows.filter(v=>v.state===s).length)].join("　");
+  const count=rows.filter(v=>v.state!=="已過日期").length;
+  $("smartCounts").textContent=[count?"待處理 "+count:"目前無待處理項目",...smartStates.map(s=>s+" "+rows.filter(v=>v.state===s).length)].join("　");
   const options=(input,title,values)=>input.replaceChildren(new Option(title,""),...[...new Set(values)].map(v=>new Option(v,v)));
   options(person,"全部人員",rows.map(v=>v.name));
   options(day,"全部日期",rows.map(v=>v.day).filter(Boolean).sort((a,b)=>a-b).map(d=>d+" 日"));
@@ -634,6 +655,12 @@ function revisionTools(r){
     $("revisionAll").disabled=!rows.some(v=>v.token&&!v.label.hidden);
     list.onchange();
   }
+  const sort=$("revisionSort");
+  sort.onchange=()=>{
+    for(const v of sortSmart(rows,sort.value))list.append(v.label);
+    list.scrollTop=0;
+  };
+  sort.onchange();
   for(const field of [person,day,type,state])field.onchange=filter;
   $("revisionReset").onclick=()=>{person.value=day.value=type.value=state.value="";filter();};
   $("revisionAll").onclick=()=>{
