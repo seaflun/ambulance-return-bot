@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-monthly-limit-1226a') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-midnight-1228') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-sort-1227') }}"></script>
   <script defer src="{{ url_for('static',filename='overtime.js',v='ot-notes-1228') }}"></script>
 </head>
@@ -43,7 +43,7 @@
   <button id="accountButton" hidden>帳號設定</button>
   <button id="logout" hidden><svg><use href="#lock"/></svg>登出</button></nav></header>
 <main>
-  <form id="gate" hidden>
+  <form id="gate" aria-label="超勤管理登入" hidden>
     <div class="icon"><svg><use href="#clock"/></svg></div>
     <h1>超勤管理</h1>
     <p id="gateHint">請使用個人超勤帳號登入。</p>
@@ -56,7 +56,7 @@
   </form>
   <div id="workspace" hidden>
     <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
-      <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time">每月勤務查核</span></div>
+      <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
         <label class="picker officer"><svg aria-hidden="true"><use href="#ot-user"/></svg>查詢幹部<select id="leader" disabled></select></label>
@@ -169,7 +169,7 @@
           <div id="list"></div>
         </aside>
         <div class="workspacePane panel">
-          <div class="bar"><div id="tabs" class="segments"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops"><svg aria-hidden="true"><use href="#ot-stats"/></svg>停休統計表</button></div><div id="toolSlot"></div></div>
+          <div class="bar"><div id="tabs" class="segments" role="group" aria-label="查核報表"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops"><svg aria-hidden="true"><use href="#ot-stats"/></svg>停休統計表</button></div><div id="toolSlot"></div></div>
           <section id="stopReport" aria-label="停休統計表" hidden></section>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
@@ -194,7 +194,7 @@
   </div>
   <p id="error" role="alert" hidden></p>
 </main>
-<dialog id="editor"><form id="changes">
+<dialog id="editor" aria-labelledby="editTitle"><form id="changes">
   <div class="row"><h2 id="editTitle"></h2><button type="button" class="plain" id="close">取消</button></div>
   <div id="settings"><p>全隊共用年度規則，可單獨設定所選月份的超勤上限。每月加休另計，不含每日休息。月輪休只計「⊙」，不含「補」補休。</p><div id="fields"></div><div id="limits"></div><small>年度上限留空表示未設定。基本工時以勤務系統當月表頭為準，含天災停班調整。</small></div>
   <div id="moves"><p id="candidates"></p><div id="pairs"></div><button type="button" id="add">新增遞補</button></div>
