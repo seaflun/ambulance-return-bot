@@ -10940,6 +10940,84 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
                       confirm_host="OLD-PC", previous_request_id="", primary_host_id="b" * 32)
         return self.client.post("/admin/public-pc/lifecycle", data={**fields, **changes})
 
+    def test_oa_release_preserves_installed_background_reports_only_with_matching_pin(self):
+        import time
+        from unittest.mock import patch
+        from ambulance_bot import auto_repair
+        from werkzeug.exceptions import Conflict
+
+        manifest = json.loads(Path(auto_repair.__file__).with_name("shadow-sites.json").read_bytes())
+        identity = app_module.worker_server_identity_file()
+        identity.parent.mkdir(parents=True, exist_ok=True)
+        identity.write_text(json.dumps({"instance_id": "fixture"}), encoding="utf-8")
+        for source in ("desktop", "worker"):
+            current = manifest[source]
+            prior = current["previous" if source == "desktop" else "oldest"]
+            with self.subTest(source=source), patch.object(app_module, "_background_idle", return_value=True) as idle:
+                item = dict(source=source, point=next(iter(app_module._BACKGROUND_POINTS[source])),
+                            version=prior["version"], revision=prior["revision"], observed=int(time.time()),
+                            server="fixture", pair=["a"*64, "b"*64], realm="background",
+                            id=("c" if source == "desktop" else "d")*32)
+                with app_module.app.test_request_context("/", method="POST", json=item):
+                    self.assertEqual(app_module._receive_background(source).status_code, 200)
+                idle.assert_called_once_with(source, prior["version"], "fixture")
+                for bad in ({"revision": "0"*64}, {"version": "2000.01.01.0000"}):
+                    with app_module.app.test_request_context("/", method="POST", json={**item, **bad}):
+                        with self.assertRaises(Conflict):
+                            app_module._receive_background(source)
+                idle.return_value = False
+                with app_module.app.test_request_context("/", method="POST", json=item):
+                    with self.assertRaises(Conflict):
+                        app_module._receive_background(source)
+                if source == "worker":
+                    self.assertEqual(auto_repair.return_monitor(
+                        app_module.artifacts_dir, "fixture", prior["version"])["state"], "no_task")
+
+    def test_oa_access_toggle_requires_admin_and_tracks_only_matching_receipts(self):
+        old, main = self._lifecycle_pair()
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        headers = {"X-Credential-Sync-Token": "sync-token"}
+        pulse = self._gui_heartbeat_payload()
+        def send(**updates):
+            pulse["sequence"] += 1
+            return self.client.post("/api/sinposmart/heartbeat", headers=headers, json={**pulse, **updates})
+        self.assertNotIn("oa_access", send().get_json())
+        path = "/admin/sinposmart/oa-access"
+        fields = dict(action="pause", workstation=pulse["workstation"], previous_revision="",
+                      csrf_token=app_module.remote_update_csrf_token(), admin_token="test-admin-token")
+        for bad in (dict(csrf_token="bad"), dict(admin_token="bad")):
+            self.assertEqual(self.client.post(path, data={**fields, **bad}).status_code, 403)
+        self.assertEqual(self.client.post(path, data=fields, headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
+        self.assertEqual(self.client.post(path, data={**fields, "action": "other"}).status_code, 400)
+        self.assertEqual(self.client.post(path, data=fields).status_code, 302)
+        self.assertEqual(self.client.post(path, data=fields).status_code, 409)
+        view = lambda: self.client.get("/api/sinposmart/health").get_json()["oa_access"]
+        self.assertFalse(view()["gui_applied"])
+        self.assertFalse(view()["worker_applied"])
+        command = send().get_json()["oa_access"]
+        self.assertEqual(set(command), {"paused", "revision"})
+        self.assertIs(command["paused"], True)
+        self.assertNotIn("oa_access", self.post_worker_control(old).get_json())
+        self.assertEqual(self.post_worker_control(main).get_json()["oa_access"], command)
+        self.assertNotIn("oa_access", self.post_worker_control({**main, "route": {
+            **main["route"], "identity_status": "unverified"}}).get_json())
+        self.assertEqual(send(oa_access_ack={**command, "paused": 1}).status_code, 400)
+        self.assertTrue(send(oa_access_ack=command).get_json()["accepted"])
+        self.assertTrue(view()["gui_applied"])
+        self.assertFalse(view()["worker_applied"])
+        self.post_worker_control({**main, "oa_access_ack": command})
+        self.assertTrue(view()["worker_applied"])
+        html = self.client.get("/admin/sinposmart").get_data(as_text=True)
+        self.assertIn("恢復入口網", html)
+        self.assertNotIn("test-admin-token", html)
+        fields.update(previous_revision=command["revision"], action="resume")
+        self.assertEqual(self.client.post(path, data=fields).status_code, 302)
+        resumed = send(oa_access_ack=command).get_json()["oa_access"]
+        self.assertIs(resumed["paused"], False)
+        self.assertNotEqual(command["revision"], resumed["revision"])
+        self.assertFalse(view()["gui_applied"])
+        self.assertFalse(view()["worker_applied"])
+
     def test_lifecycle_waits_for_confirmed_heartbeat_and_resumes_only_same_host(self):
         old, main = self._lifecycle_pair()
         self.assertIn("OLD-PC", self.client.get("/admin/public-pc").get_data(as_text=True))

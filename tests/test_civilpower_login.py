@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import unittest
+from io import BytesIO
 from unittest import mock
 
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 
+import civilpower
+from ambulance_bot import worker_control
 from civilpower import _wait_for_oa_login_result
 
 
@@ -25,6 +28,172 @@ class CivilpowerLoginTests(unittest.TestCase):
 
         wait.until.side_effect = until
         return driver, wait, outcomes
+
+    def login_dependencies(self):
+        first = mock.Mock(user_id="one", password="fixture-first")
+        second = mock.Mock(user_id="two", password="fixture-second")
+        deps = self.enterContext(mock.patch.multiple(
+            civilpower, runtime_profile_dir=mock.DEFAULT, add_worker_chrome_options=mock.DEFAULT,
+            apply_tile=mock.DEFAULT, task_login_credential_attempts=mock.DEFAULT,
+            create_chrome_driver_with_retry=mock.DEFAULT, open_civilpower_from_oa_dashboard=mock.DEFAULT,
+            quit_managed_driver=mock.DEFAULT, os=mock.DEFAULT,
+        ))
+        deps["os"].getenv.side_effect = lambda key, default: default
+        deps["task_login_credential_attempts"].return_value = [(first, "測試一"), (second, "測試二")]
+        deps["runtime_profile_dir"].return_value = "synthetic-profile"
+        deps["paused"] = self.enterContext(mock.patch.object(worker_control, "oa_access_paused", return_value=False))
+        deps["driver"] = deps["create_chrome_driver_with_retry"].return_value
+        return deps
+
+    def test_submitted_unconfirmed_or_rejected_login_never_retries_or_switches_account(self):
+        for state in (
+            {"authorized": True, "loginPage": False, "dashboardReady": False, "error": ""},
+            {"authorized": True, "loginPage": True, "error": "登入失敗"},
+            {"authorized": True, "loginPage": False, "error": "驗證碼錯誤"},
+        ):
+            with self.subTest(state=state):
+                deps = self.login_dependencies()
+                attempts = []
+
+                def submitted(_driver, account, _password, attempt):
+                    attempts.append((account, attempt))
+                    driver, wait, _ = self.wait_for_states([state])
+                    _wait_for_oa_login_result(driver, wait)
+
+                with mock.patch.object(civilpower, "_login_once", side_effect=submitted), \
+                        self.assertRaises(RuntimeError) as error:
+                    civilpower.login_civilpower_and_get_driver()
+                self.assertEqual([("one", 1)], attempts)
+                self.assertIsInstance(error.exception, civilpower.CivilpowerVerificationRequired)
+                deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
+
+    def test_submitted_image_captcha_rejection_retries_only_same_account(self):
+        deps = self.login_dependencies()
+        attempts = []
+
+        def submitted(_driver, account, _password, attempt):
+            attempts.append((account, attempt))
+            driver, wait, _ = self.wait_for_states([{"authorized": True, "loginPage": True, "error": "驗證碼錯誤"}])
+            _wait_for_oa_login_result(driver, wait)
+
+        with mock.patch.object(civilpower, "_login_once", side_effect=submitted), self.assertRaises(RuntimeError) as error:
+            civilpower.login_civilpower_and_get_driver()
+        self.assertEqual([("one", n) for n in range(1, civilpower.MAX_LOGIN_ATTEMPTS + 1)], attempts)
+        self.assertIsInstance(error.exception, civilpower.CivilpowerVerificationRequired)
+        deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
+
+    def test_sso_error_after_verified_login_does_not_repeat_credentials(self):
+        deps = self.login_dependencies()
+        deps["open_civilpower_from_oa_dashboard"].side_effect = TimeoutException("synthetic-detail")
+        with mock.patch.object(civilpower, "_login_once") as login, self.assertRaises(RuntimeError) as error:
+            civilpower.login_civilpower_and_get_driver()
+        login.assert_called_once()
+        self.assertIsInstance(error.exception, civilpower.CivilpowerVerificationRequired)
+        self.assertNotIn("synthetic-detail", str(error.exception))
+        deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
+
+    def test_remote_pause_stops_before_credentials_or_browser(self):
+        deps = self.login_dependencies()
+        deps["paused"].return_value = True
+        with mock.patch.object(civilpower, "_login_once") as login, self.assertRaisesRegex(RuntimeError, "暫停"):
+            civilpower.login_civilpower_and_get_driver()
+        deps["task_login_credential_attempts"].assert_not_called()
+        deps["create_chrome_driver_with_retry"].assert_not_called()
+        login.assert_not_called()
+
+    def test_remote_pause_during_failed_attempt_prevents_retries_and_account_switch(self):
+        deps = self.login_dependencies()
+
+        def first_attempt(*args):
+            deps["paused"].return_value = True
+            raise RuntimeError("synthetic-detail")
+
+        with mock.patch.object(civilpower, "_login_once", side_effect=first_attempt) as login, \
+                self.assertRaisesRegex(RuntimeError, "暫停") as error:
+            civilpower.login_civilpower_and_get_driver()
+        self.assertNotIn("synthetic-detail", str(error.exception))
+        login.assert_called_once_with(deps["driver"], "one", "fixture-first", 1)
+        deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
+
+    def test_mfa_on_initial_page_stops_before_inputs_or_captcha(self):
+        deps = self.login_dependencies()
+        driver = deps["driver"]
+        driver.execute_script.return_value = {"loginPage": False, "authorized": True, "mfa": "challenge"}
+        with mock.patch.object(civilpower, "_set_input") as fill, \
+                mock.patch.object(civilpower, "Image") as image, \
+                self.assertRaisesRegex(civilpower.CivilpowerVerificationRequired, "二階段認證"):
+            civilpower.login_civilpower_and_get_driver()
+        fill.assert_not_called()
+        image.open.assert_not_called()
+        driver.get.assert_called_once_with(civilpower.OA_LOGIN_URL)
+        deps["quit_managed_driver"].assert_called_once_with(driver)
+
+    def test_mfa_binding_or_rejection_does_not_wait_dismiss_or_accept_a_dashboard(self):
+        for state, authorized in (("challenge", True), ("rejected", True), ("redirect", True), ("", False)):
+            with self.subTest(state=state, authorized=authorized):
+                button = mock.Mock()
+                driver, wait, _ = self.wait_for_states([{
+                    "loginPage": False, "authorized": authorized, "mfa": state, "dashboardReady": True,
+                    "passwordNotice": True, "deferButton": button, "error": "synthetic-detail",
+                }])
+                with mock.patch.object(civilpower, "WebDriverWait") as other_wait, \
+                        self.assertRaisesRegex(civilpower.CivilpowerVerificationRequired, "二階段認證") as error:
+                    _wait_for_oa_login_result(driver, wait)
+                self.assertNotIn("synthetic-detail", str(error.exception))
+                other_wait.assert_not_called()
+                button.click.assert_not_called()
+                driver.save_screenshot.assert_not_called()
+
+    def test_mfa_stops_after_first_attempt_closes_driver_and_never_switches_actor(self):
+        deps = self.login_dependencies()
+        on_success = mock.Mock()
+        failure = civilpower.CivilpowerVerificationRequired("需二階段認證")
+        with mock.patch.object(civilpower, "_login_once", side_effect=failure) as login, \
+                self.assertRaisesRegex(civilpower.CivilpowerVerificationRequired, "二階段認證"):
+            civilpower.login_civilpower_and_get_driver(on_login_success=on_success)
+        login.assert_called_once_with(deps["driver"], "one", "fixture-first", 1)
+        deps["open_civilpower_from_oa_dashboard"].assert_not_called()
+        deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
+        on_success.assert_not_called()
+
+    def test_remote_pause_at_login_click_stops_before_submit_but_not_after_submit(self):
+        for before_click in (True, False):
+            with self.subTest(before_click=before_click):
+                deps = self.login_dependencies()
+                driver = deps["driver"]
+                driver.execute_script.return_value = {"loginPage": True, "authorized": True, "loginPath": True}
+                button = mock.Mock()
+                fields = iter([mock.Mock(), mock.Mock(), mock.Mock(screenshot_as_png=b"fake"),
+                               True, mock.Mock(), button])
+
+                def next_control(condition):
+                    if button.click.called:
+                        return condition(driver)
+                    field = next(fields)
+                    if field is button and before_click:
+                        deps["paused"].return_value = True
+                    return field
+
+                def on_click():
+                    deps["paused"].return_value = True
+                    driver.execute_script.return_value = {"loginPage": False, "authorized": True, "dashboardReady": True}
+
+                button.click.side_effect = on_click
+                with mock.patch.object(civilpower, "WebDriverWait") as waits, \
+                        mock.patch.object(civilpower, "Image") as image, mock.patch.object(civilpower, "ocr") as ocr:
+                    waits.return_value.until.side_effect = next_control
+                    ocr.classification.return_value = "fixture"
+                    if before_click:
+                        with self.assertRaisesRegex(RuntimeError, "暫停"):
+                            civilpower.login_civilpower_and_get_driver()
+                        button.click.assert_not_called()
+                        deps["quit_managed_driver"].assert_called_once_with(driver)
+                    else:
+                        self.assertIs(civilpower.login_civilpower_and_get_driver(), driver)
+                        button.click.assert_called_once()
+                        deps["open_civilpower_from_oa_dashboard"].assert_called_once()
+                    save = image.open.return_value.convert.return_value.save
+                    self.assertIsInstance(save.call_args.args[0], BytesIO)
 
     def test_defers_password_notice_once_and_waits_for_dashboard(self):
         defer_button = mock.Mock()
@@ -131,7 +300,7 @@ class CivilpowerLoginTests(unittest.TestCase):
     def test_unreadable_page_state_is_not_assumed_authenticated(self):
         driver, wait, outcomes = self.wait_for_states([None, {}, {"loginPage": False}])
 
-        with self.assertRaises(TimeoutException):
+        with self.assertRaises(civilpower.CivilpowerVerificationRequired):
             _wait_for_oa_login_result(driver, wait)
 
         self.assertEqual([False, False, False], outcomes)

@@ -1239,6 +1239,8 @@ def maybe_run_civilpower_roster_refresh(
     now = time.time()
     if now - last_refresh_at < max(interval_seconds, 60):
         return last_refresh_at
+    if worker_control.oa_access_paused(artifacts_dir):
+        return last_refresh_at
     if not civilpower_roster_refresh_due(artifacts_dir, interval_seconds=interval_seconds):
         return now
     activity_owner = f"civilpower_roster:{os.getpid()}:{int(now)}"
@@ -1382,6 +1384,10 @@ def maybe_run_manual_refresh_command(server_url: str, artifacts_dir: Path) -> bo
             post_manual_refresh_status(server_url, request_id, status, str(report.get("detail") or ""))
             return True
         if kind == MANUAL_REFRESH_KIND_CIVILPOWER_ROSTER:
+            if worker_control.oa_access_paused(artifacts_dir):
+                post_manual_refresh_status(server_url, request_id, MANUAL_REFRESH_STATUS_FAILED,
+                                           "入口網已遠端暫停，未更新義消名冊。")
+                return True
             report = refresh_civilpower_roster(artifacts_dir)
             post_civilpower_roster(server_url, report)
             status = (

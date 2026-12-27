@@ -1000,12 +1000,26 @@ def _track_return(root, data, task, accepted):
                    (instance, version, sha256(event.encode()).hexdigest(), now, state))
 
 
+def observation_handoff_pin(current, source, version):
+    """Read-only reports stay in their own signed-off version during a staged upgrade."""
+    if current.get("version") == version:
+        return current
+    slots = ("previous", "older", "oldest") if source == "worker" else ("previous",)
+    for key in slots:
+        prior = current.get(key)
+        if (isinstance(prior, dict) and current.get("realm") == prior.get("realm") == "field"
+                and prior.get("version") == version and prior.get("points") == current.get("points")
+                and prior.get("approved") == current.get("approved")):
+            return prior
+    return None
+
+
 def return_monitor(root, worker, version):
     result = {"state": "no_task", "accepted": 0, "total": 0, "last": None}
     path = root / "auto_repair" / "shadow-sites.sqlite3"
     try:
         pin = json.loads(Path(__file__).with_name("shadow-sites.json").read_bytes())["worker"]
-        if version != pin["version"]:
+        if observation_handoff_pin(pin, "worker", version) is None:
             return result | {"state": "version"}
         if not path.is_file():
             return result

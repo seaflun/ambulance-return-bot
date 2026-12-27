@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from ambulance_bot import site_observation as _site
+from ambulance_bot import site_observation as _site, worker_control
 import hashlib
 import json
 import os
@@ -84,11 +84,19 @@ WORK_LOG_FORM_SELECTORS = (
     "#txt_IODate_E",
     "#btn_AddSltIOWorkLog",
 )
-OUTPUT_DIR = Path(
-    os.getenv("CAPTCHA_OUTPUT_DIR")
-    or Path(os.getenv("LOCALAPPDATA") or Path.home()) / "ambulance_return_bot" / "captcha"
-)
 ocr = ddddocr.DdddOcr(show_ad=False)
+
+
+class CivilpowerVerificationRequired(RuntimeError):
+    """A manual challenge or untrusted login state must stop all credential attempts."""
+
+
+class _CivilpowerCaptchaRejected(RuntimeError):
+    """Only an explicit image CAPTCHA rejection permits another submission."""
+
+
+class _CivilpowerAccessPaused(CivilpowerVerificationRequired):
+    """A remote pause applies only to new OA logins."""
 
 
 class _AmbiguousSelectionError(RuntimeError):
@@ -367,6 +375,7 @@ def login_civilpower_and_get_driver(
     required_user_id: str = "",
     on_login_success: Callable[[str], None] | None = None,
 ) -> webdriver.Chrome:
+    _require_oa_access()
     expected_user_id = _clean_text(required_user_id)
     if expected_user_id:
         required_credential = load_duty_credential(
@@ -385,7 +394,6 @@ def login_civilpower_and_get_driver(
         )
     if not credentials:
         raise RuntimeError("尚未取得可用 Worker 帳密，無法登入消防局內部入口網。")
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     options = Options()
     options.add_argument("--window-size=1280,900")
     options.add_argument(f"--user-data-dir={runtime_profile_dir(profile_name)}")
@@ -393,6 +401,7 @@ def login_civilpower_and_get_driver(
     if debugger_port and not worker_browser_in_background():
         options.add_argument(f"--remote-debugging-port={debugger_port}")
     options.add_experimental_option("detach", True)
+    _require_oa_access()
     driver = create_chrome_driver_with_retry(options, "民力系統", fresh_session=True)
     timeout = int(os.getenv("SELENIUM_PAGE_LOAD_TIMEOUT_SECONDS", "45"))
     driver.set_page_load_timeout(timeout)
@@ -401,18 +410,33 @@ def login_civilpower_and_get_driver(
     errors: list[str] = []
     try:
         for credential, source in credentials:
+            captcha_rejected = False
             for attempt in range(1, MAX_LOGIN_ATTEMPTS + 1):
                 try:
+                    _require_oa_access()
                     _login_once(driver, credential.user_id, credential.password, attempt)
+                except CivilpowerVerificationRequired:
+                    raise
+                except _CivilpowerCaptchaRejected:
+                    captcha_rejected = True
+                    continue
+                except Exception as exc:
+                    errors.append(f"{source}第 {attempt} 次：{compact_failure_text(exc, maximum=120)}")
+                    continue
+                try:
                     open_civilpower_from_oa_dashboard(driver, WebDriverWait(driver, DEFAULT_WAIT_SECONDS))
                     if on_login_success is not None:
                         on_login_success(credential.user_id)
                     return driver
-                except Exception as exc:
-                    errors.append(f"{source}第 {attempt} 次：{compact_failure_text(exc, maximum=120)}")
+                except Exception:
+                    raise CivilpowerVerificationRequired("入口網已登入，開啟民力系統未完成，未重新送出登入。") from None
+            if captcha_rejected:
+                raise CivilpowerVerificationRequired("入口網圖形驗證碼錯誤，已停止重試，未切換帳號。")
         raise RuntimeError("內部入口網登入失敗，已依帳號優先順序重試：" + "；".join(errors))
-    except Exception:
-        if os.getenv("CIVILPOWER_CLOSE_BROWSER_ON_LOGIN_FAILURE", "false").strip().lower() in {"1", "true", "yes", "on"}:
+    except Exception as exc:
+        if isinstance(exc, CivilpowerVerificationRequired) or os.getenv(
+            "CIVILPOWER_CLOSE_BROWSER_ON_LOGIN_FAILURE", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}:
             quit_managed_driver(driver)
         raise
 
@@ -501,7 +525,7 @@ def run_civilpower_task(
             current_stage = exc.failure_stage
         detail = _civilpower_failure_detail(current_stage, exc)
         evidence: dict[str, object] = dict(exc.evidence) if isinstance(exc, _CivilpowerSaveRejected) else {}
-        if active_driver is not None:
+        if active_driver is not None and not isinstance(exc, CivilpowerVerificationRequired):
             try:
                 if not evidence:
                     evidence = capture_failure_artifacts(
@@ -564,7 +588,11 @@ def _civilpower_failure_diagnostics(
         reason = compact_failure_text(exc, maximum=180) or f"民力系統在{stage}發生未預期錯誤。"
         next_action = "保留目前畫面與截圖，確認資料無誤後單獨重跑民力系統。"
     network = browser_network_error_code(exc)
-    if isinstance(exc, (_CivilpowerIOVerificationPending, _CivilpowerSaveReplyTimeout, _CivilpowerReadbackMissing)):
+    if isinstance(exc, _CivilpowerAccessPaused):
+        next_action = "請等候後台恢復入口網登入，再單獨執行民力。"
+    elif isinstance(exc, CivilpowerVerificationRequired):
+        next_action = "已停止自動登入。請由本人確認入口網二階段認證。"
+    elif isinstance(exc, (_CivilpowerIOVerificationPending, _CivilpowerSaveReplyTimeout, _CivilpowerReadbackMissing)):
         next_action = CIVIL_VERIFY
     elif isinstance(exc, (CivilpowerRecordConflict, _CivilpowerSaveRejected)):
         next_action = "正式紀錄有衝突或網站拒絕儲存，停止自動送出，請確認案件與出入配對。"
@@ -597,24 +625,101 @@ def _controlled_timeout_context(exc: TimeoutException) -> str:
     return ""
 
 
+def _require_oa_access() -> None:
+    if worker_control.oa_access_paused():
+        raise _CivilpowerAccessPaused("後台已暫停入口網登入，民力作業尚未登入。")
+
+
+def _oa_login_state(current):
+    try:
+        state = current.execute_script(r"""
+            const authorized = location.origin === 'https://oa.tyfd.gov.tw'
+                && !location.username && !location.password && location.pathname !== '/sess_exceed.php';
+            if (!authorized) return {loginPage: false, authorized, mfa: 'redirect'};
+            const visible = element => Boolean(element.getClientRects().length)
+                && getComputedStyle(element).visibility !== 'hidden';
+            const text = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+            const loginPage = Array.from(document.querySelectorAll(
+                '#login_name, #verify_code, #loginBtn'
+            )).some(visible);
+            const dashboardReady = Array.from(document.querySelectorAll('#moduleBox_other')).some(visible);
+            const codeField = Array.from(document.querySelectorAll('input:not([type="hidden"])')).some(el =>
+                visible(el) && (el.autocomplete === 'one-time-code'
+                    || [el.name, el.id].some(name => /^(?:txt)?(?:otp|totp|mfa|2fa|onetimepassword)(?:code|token|input|[0-9])?$/i
+                        .test((name || '').replace(/[-_]/g, '')))));
+            const binding = /動態密碼綁定|新增\s*TOTP\s*動態密碼|掃描完畢請輸入動態碼|綁定完成[，,]?\s*即將導向主頁/i.test(text);
+            const prompt = /動態碼|動態密碼|一次性(?:密碼|驗證碼)|(?:二|兩|2|雙)(?:階段|步驟|因子|因素)(?:身分|身份)?(?:認證|驗證)|\b(?:OTP|TOTP|MFA|2FA)\b/i.test(text);
+            const rejected = /(?:動態碼|動態密碼|OTP|驗證碼|認證碼).{0,12}(?:有誤|錯誤|失敗|過期|無效|不正確)|(?:invalid|expired|incorrect) (?:otp|code)/i.test(text);
+            if (codeField || (!dashboardReady && (binding || prompt)) || (prompt && /請.{0,12}輸入動態碼/.test(text))) {
+                return {loginPage, authorized, mfa: rejected ? 'rejected' : 'challenge'};
+            }
+            const passwordNotice = /密碼.{0,80}(到期|過期|失效)|(必須|強制|請先|需要).{0,20}(變更|更改|修改|重設)密碼/.test(text)
+                || (!loginPage && Array.from(document.querySelectorAll('input[type="password"]')).some(visible));
+            const deferButton = passwordNotice ? Array.from(document.querySelectorAll(
+                'button, input[type="button"], input[type="submit"], a, [role="button"]'
+            )).find(element => visible(element) && element.getAttribute('aria-disabled') !== 'true'
+                && (element.innerText || element.value || element.textContent || '').replace(/\s+/g, ' ').trim() === '暫不變更') : null;
+            const errors = Array.from(document.querySelectorAll(
+                '.alert-danger, .swal2-popup, .sweet-alert, #error_msg, #errorMsg, [role="alert"]'
+            )).filter(visible).map(element => element.innerText || '').join(' ');
+            const loginPath = ['/login.php', '/login_main.php'].includes(location.pathname);
+            const denied = /帳號.{0,8}密碼.{0,8}(錯誤|不正確)|登入失敗|驗證失敗|密碼錯誤|帳號.{0,8}(鎖定|停用)/.test(errors);
+            const captchaError = /驗證碼.{0,8}(錯誤|不正確)/.test(errors);
+            const imageCaptcha = loginPath && loginPage && Array.from(document.querySelectorAll('#checkcodeImg')).some(visible);
+            const error = denied ? '登入失敗' : captchaError ? (imageCaptcha ? '驗證碼錯誤' : '登入失敗') : '';
+            return {loginPage, authorized, loginPath, passwordNotice, deferButton, dashboardReady, error};
+        """)
+    except WebDriverException:
+        raise CivilpowerVerificationRequired("無法確認入口網二階段認證狀態，已停止登入。") from None
+    if isinstance(state, dict):
+        if state.get("authorized") is False or state.get("mfa") == "redirect":
+            raise CivilpowerVerificationRequired("入口網來源變更或登入已逾時，已停止二階段認證。")
+        if state.get("mfa"):
+            raise CivilpowerVerificationRequired("入口網要求二階段認證或綁定，已停止自動登入。")
+    return state
+
+
 def _login_once(driver, account: str, password: str, attempt: int) -> None:
+    def check_login_form():
+        _require_oa_access()
+        state = _oa_login_state(driver)
+        if not isinstance(state, dict) or state.get("loginPath") is not True:
+            raise CivilpowerVerificationRequired("入口網登入頁變更，無法確認二階段認證狀態，已停止登入。")
+
     driver.get(OA_LOGIN_URL)
+    check_login_form()
     _site.probe(driver, "civilpower._login_once.open.1")
     wait = WebDriverWait(driver, DEFAULT_WAIT_SECONDS)
-    _set_input(wait, "#login_name", account)
-    _set_input(wait, "#password", password)
+    _set_input(wait, "#login_name", account, before_input=check_login_form)
+    _set_input(wait, "#password", password, before_input=check_login_form)
     _site.probe(wait, "civilpower._login_once.1")
     captcha = wait.until(EC.visibility_of_element_located((By.ID, "checkcodeImg")))
     _site.probe(wait, "civilpower._login_once.2")
     wait.until(lambda _driver: captcha.get_attribute("src") and captcha.size.get("width", 0) > 0)
-    image_path = OUTPUT_DIR / f"civilpower_oa_captcha_attempt_{attempt}.png"
-    Image.open(BytesIO(captcha.screenshot_as_png)).convert("RGB").save(image_path)
-    captcha_text = "".join(character for character in ocr.classification(image_path.read_bytes()) if character.isalnum())
+    check_login_form()
+    with BytesIO() as image:
+        Image.open(BytesIO(captcha.screenshot_as_png)).convert("RGB").save(image, format="PNG")
+        captcha_text = "".join(character for character in ocr.classification(image.getvalue()) if character.isalnum())
     if not captcha_text:
         raise RuntimeError("內部入口網驗證碼 OCR 未辨識到文字。")
-    _set_input(wait, "#verify_code", captcha_text)
-    _click(wait, "#loginBtn")
-    _wait_for_oa_login_result(driver, wait)
+    _set_input(wait, "#verify_code", captcha_text, before_input=check_login_form)
+    submitting = False
+
+    def before_submit():
+        nonlocal submitting
+        check_login_form()
+        submitting = True
+
+    try:
+        _click(wait, "#loginBtn", before_click=before_submit)
+        # Once sent, finish verifying this login even if a new pause arrives.
+        _wait_for_oa_login_result(driver, wait)
+    except (CivilpowerVerificationRequired, _CivilpowerCaptchaRejected):
+        raise
+    except Exception:
+        if not submitting:
+            raise
+        raise CivilpowerVerificationRequired("入口網登入已嘗試送出，結果無法確認，已停止重送。") from None
 
 
 def _wait_for_oa_login_result(driver, wait: WebDriverWait) -> None:
@@ -623,31 +728,13 @@ def _wait_for_oa_login_result(driver, wait: WebDriverWait) -> None:
 
     def ready(current):
         nonlocal notice_seen, notice_deferred
-        _site.probe(current, "civilpower.ready.1", ('errorMsg', 'error_msg', 'loginBtn', 'login_name', 'moduleBox_other', 'verify_code'))
-        state = current.execute_script("""
-            const visible = element => Boolean(element.getClientRects().length)
-                && getComputedStyle(element).visibility !== 'hidden';
-            const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
-            const loginPage = Array.from(document.querySelectorAll(
-                '#login_name, #verify_code, #loginBtn'
-            )).some(visible);
-            const passwordNotice = /密碼.{0,80}(到期|過期|失效)|(必須|強制|請先|需要).{0,20}(變更|更改|修改|重設)密碼/.test(text)
-                || (!loginPage && Array.from(document.querySelectorAll('input[type="password"]')).some(visible));
-            const deferButton = passwordNotice ? Array.from(document.querySelectorAll(
-                'button, input[type="button"], input[type="submit"], a, [role="button"]'
-            )).find(element => visible(element) && element.getAttribute('aria-disabled') !== 'true'
-                && (element.innerText || element.value || element.textContent || '').replace(/\\s+/g, ' ').trim() === '暫不變更') : null;
-            const errors = Array.from(document.querySelectorAll(
-                '.alert-danger, .swal2-popup, .sweet-alert, #error_msg, #errorMsg, [role="alert"]'
-            )).filter(visible).map(element => element.innerText || '').join(' ');
-            return {loginPage, passwordNotice, deferButton,
-                    dashboardReady: Array.from(document.querySelectorAll('#moduleBox_other')).some(visible),
-                    error: errors};
-        """)
+        state = _oa_login_state(current)
         if isinstance(state, dict) and isinstance(state.get("loginPage"), bool):
-            error = _clean_text(state.get("error"))
-            if re.search(r"驗證碼.{0,8}(錯誤|不正確)|帳號.{0,8}密碼.{0,8}(錯誤|不正確)|登入失敗|驗證失敗|密碼錯誤", error):
-                raise RuntimeError("內部入口網登入失敗：" + error)
+            _site.probe(current, "civilpower.ready.1", ('errorMsg', 'error_msg', 'loginBtn', 'login_name', 'moduleBox_other', 'verify_code'))
+            if state.get("error"):
+                if state["loginPage"] and state["error"] == "驗證碼錯誤":
+                    raise _CivilpowerCaptchaRejected("入口網圖形驗證碼錯誤。")
+                raise CivilpowerVerificationRequired("入口網登入遭拒，已停止重送。")
             if state.get("passwordNotice"):
                 notice_seen = True
                 defer_button = state.get("deferButton")
@@ -665,12 +752,12 @@ def _wait_for_oa_login_result(driver, wait: WebDriverWait) -> None:
     try:
         _site.probe(wait, "civilpower._wait_for_oa_login_result.1")
         wait.until(ready)
-    except TimeoutException as exc:
+    except TimeoutException:
         if notice_seen:
             if notice_deferred:
-                raise RuntimeError("內部入口網已點選「暫不變更」，但密碼提醒尚未消失或登入首頁未就緒。") from exc
-            raise RuntimeError("內部入口網密碼到期／變更頁未提供可用的「暫不變更」按鈕，請人工處理密碼變更。") from exc
-        raise
+                raise CivilpowerVerificationRequired("內部入口網已點選「暫不變更」，但密碼提醒尚未消失或登入首頁未就緒。") from None
+            raise CivilpowerVerificationRequired("內部入口網密碼到期／變更頁未提供可用的「暫不變更」按鈕，請人工處理密碼變更。") from None
+        raise CivilpowerVerificationRequired("入口網登入結果確認逾時，已停止重送。") from None
 
 
 def _is_oa_login_page(driver) -> bool:
@@ -2685,9 +2772,11 @@ def _select_option_containing_if_present(driver, wait: WebDriverWait, selector: 
         _select_option_containing(wait, selector, text)
 
 
-def _set_input(wait: WebDriverWait, selector: str, value: str) -> None:
+def _set_input(wait: WebDriverWait, selector: str, value: str, *, before_input=None) -> None:
     _site.probe(wait, "civilpower._set_input.1")
     element = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, selector)))
+    if before_input is not None:
+        before_input()
     element.clear()
     element.send_keys(value)
     element.send_keys("\t")
@@ -2699,9 +2788,12 @@ def _set_if_present(driver, wait: WebDriverWait, selector: str, value: str) -> N
         _set_input(wait, selector, value)
 
 
-def _click(wait: WebDriverWait, selector: str) -> None:
+def _click(wait: WebDriverWait, selector: str, *, before_click=None) -> None:
     _site.probe(wait, "civilpower._click.1")
-    wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, selector))).click()
+    button = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, selector)))
+    if before_click is not None:
+        before_click()
+    button.click()
 
 
 def _click_if_present(driver, wait: WebDriverWait, selector: str) -> None:

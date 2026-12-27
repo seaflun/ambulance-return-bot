@@ -337,6 +337,10 @@
     .notice-password-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
     .notice-password-fields label { display: grid; gap: .375rem; min-width: 0; }
     .notice-password-fields input { width: 100%; min-width: 0; }
+    #oa-access summary { cursor: pointer; font-weight: 700; }
+    #oa-access .oa-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+    #oa-access label { display: grid; gap: .375rem; max-width: 100%; }
+    #oa-access input { min-width: 0; }
     #notice-credentials-form > button { margin-block-start: .75rem; }
     #notice-credentials-feedback:empty { display: none; }
     @media (max-width: 600px) { .notice-password-fields { grid-template-columns: 1fr; } }
@@ -400,6 +404,23 @@
              [('fire_day', selected_fire_day)]) }}
       {% endif %}
     {% endcall %}
+
+    <details class="section" id="oa-access" data-revision="{{ oa_access.revision }}"
+             data-station="{{ oa_access.workstation }}"{% if oa_access.paused %} open{% endif %}>
+      <summary>入口網自動登入　<span id="oa-label" class="section-note">{{ oa_access.label }}</span></summary>
+      <p id="oa-receipts" role="status" aria-live="polite">{% if oa_access.revision %}值班台{{ '已套用' if oa_access.gui_applied else '等待回報' }}　救護端{{ '已套用' if oa_access.worker_applied else '等待回報' }}{% else %}尚未下達指令{% endif %}</p>
+      <p class="section-note">暫停自動收通報、民力登入、義消名冊更新和經入口網的超勤查詢。已送出的作業會繼續處理。暫停期間請人工收取通報。</p>
+      {% if duty_gui_remote_update_enabled and oa_access.workstation and not oa_access.error %}
+      <form class="oa-controls" method="post" action="{{ url_for('admin_sinposmart_oa_access') }}" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ remote_update_csrf_token }}">
+        <input type="hidden" name="workstation" value="{{ oa_access.workstation }}">
+        <input type="hidden" name="previous_revision" value="{{ oa_access.revision }}">
+        <input type="hidden" name="action" value="{{ 'resume' if oa_access.paused else 'pause' }}">
+        <label>管理密碼<input type="password" name="admin_token" autocomplete="off" required></label>
+        <button class="button" type="submit">{{ '恢復入口網' if oa_access.paused else '暫停入口網' }}自動登入</button>
+      </form>
+      {% elif not oa_access.error %}<p>請確認管理驗證設定及值班台連線。</p>{% endif %}
+    </details>
 
     {{ notice_section(notice_view) }}
 
@@ -819,6 +840,24 @@
       const credentialSubmit = document.getElementById("notice-credentials-submit");
       const credentialRefresh = document.getElementById("notice-credentials-refresh");
       const credentialFeedback = document.getElementById("notice-credentials-feedback");
+      const oaAccess = document.getElementById("oa-access");
+      if (oaAccess && window.location.hash === "#oa-access") oaAccess.open = true;
+      function refreshOA(view) {
+        if (!oaAccess) return;
+        const text = document.getElementById("oa-receipts");
+        const button = oaAccess.querySelector("button");
+        const valid = view && !view.error && view.revision === oaAccess.dataset.revision
+          && view.workstation === oaAccess.dataset.station;
+        if (button) button.disabled = !valid;
+        if (!valid) {
+          text.textContent = "入口網設定有變動或連線中斷，請重新整理確認。";
+        } else if (view.revision) {
+          text.textContent = "值班台" + (view.gui_applied ? "已套用" : "等待回報")
+            + "　救護端" + (view.worker_applied ? "已套用" : "等待回報");
+        } else {
+          text.textContent = "尚未下達指令";
+        }
+      }
       let credentialSubmitting = false, credentialUncertain = false, credentialRevision = 0;
       if (notice && credentials && window.location.hash === "#notice-remote-credentials") {
         notice.open = true;
@@ -996,7 +1035,9 @@
             if (credentialFeedback && credentialFeedback.textContent === "更新中…") credentialFeedback.textContent = "已更新。";
           }
           refreshNotice(health.notice_collection);
+          refreshOA(health.oa_access);
         } catch (_) {
+          refreshOA(null);
           if (credentialFeedback) credentialFeedback.textContent = "連線中斷，顯示最後狀態。";
           if (notice) {
             const status = document.getElementById("notice-status");

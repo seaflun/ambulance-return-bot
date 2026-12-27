@@ -29,6 +29,94 @@ def _verified_control_response(command: dict[str, object] | None = None) -> work
 
 
 class WorkerControlTests(unittest.TestCase):
+    def test_oa_access_applies_only_to_primary_worker_and_acknowledges_durable_state(self):
+        access = {"revision": "ea84ad87-e784-421a-84c1-502a3f7048ee", "paused": True}
+        response = _verified_control_response()
+        response["oa_access"] = access
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ARTIFACTS_DIR": tmp}):
+            client = mock.Mock()
+            client.control.return_value = response
+            directory = Path(tmp) / "worker_lifecycle"
+            self.assertFalse(worker_control.oa_access_paused())
+            for other in ("public-duty-pc", "overtime-worker", "sinposmart-duty-desk-copy"):
+                self._loop(tmp, client=client, worker_id=other, lifecycle_dir=directory).run_once()
+                self.assertFalse(worker_control.oa_access_paused())
+                self.assertNotIn("oa_access_ack", client.control.call_args.args[0])
+
+            target = dict(client=client, worker_id="sinposmart-duty-desk", lifecycle_dir=directory)
+            loop = self._loop(tmp, **target)
+            loop.run_once()
+            self.assertNotIn("oa_access_ack", client.control.call_args.args[0])
+            self.assertTrue(worker_control.oa_access_paused())
+            self.assertFalse(loop.lifecycle_disabled())
+            restarted = self._loop(str(Path(tmp) / "another-user"), **target)
+            client.control.side_effect = OSError("offline")
+            restarted.run_once()
+            self.assertEqual(client.control.call_args.args[0]["oa_access_ack"], access)
+            self.assertTrue(worker_control.oa_access_paused())
+            client.control.side_effect = None
+            response["oa_access"] = {"revision": "ecdf00ef-d0bd-4cbb-b94d-2b86a45de0ff", "paused": False}
+            restarted.run_once()
+            self.assertFalse(worker_control.oa_access_paused())
+            loop.run_once()
+            self.assertEqual(client.control.call_args.args[0]["oa_access_ack"], response["oa_access"])
+
+    def test_oa_access_ignores_invalid_controls_and_unverified_or_mismatched_routes(self):
+        access = {"revision": "ea84ad87-e784-421a-84c1-502a3f7048ee", "paused": True}
+        client = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            loop = self._loop(tmp, client=client, worker_id="sinposmart-duty-desk",
+                              lifecycle_dir=Path(tmp) / "worker_lifecycle")
+            for invalid in (None, {**access, "paused": 1}, {**access, "paused": "false"},
+                            {**access, "revision": access["revision"].upper()},
+                            {**access, "revision": access["revision"].replace("421a", "121a")},
+                            {**access, "extra": "unknown"}):
+                with self.subTest(invalid=invalid):
+                    response = _verified_control_response()
+                    response["oa_access"] = invalid
+                    client.control.return_value = response
+                    loop.run_once()
+                    self.assertFalse(worker_control.oa_access_paused(Path(tmp)))
+            response = {**_verified_control_response(), "oa_access": access}
+            for invalid in (response,
+                            worker_routes.ControlResponse({**response, "ok": 1}, _verified_request_route()),
+                            worker_routes.ControlResponse({**response, "server": {"instance_id": "other"}},
+                                                          _verified_request_route()),
+                            worker_routes.ControlResponse(response, worker_routes.RequestRouteSnapshot(
+                                "http://lan", "lan", "unverified", "nas-a", "manual"))):
+                client.control.return_value = invalid
+                loop.run_once()
+                self.assertFalse(worker_control.oa_access_paused(Path(tmp)))
+                self.assertNotIn("oa_access_ack", client.control.call_args.args[0])
+
+    def test_oa_access_unreadable_or_unwritable_state_never_releases_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "worker_lifecycle"
+            client = mock.Mock()
+            loop = self._loop(tmp, client=client, worker_id="sinposmart-duty-desk", lifecycle_dir=directory)
+            response = _verified_control_response()
+            access = {"revision": "ea84ad87-e784-421a-84c1-502a3f7048ee", "paused": True}
+            response["oa_access"] = access
+            client.control.return_value = response
+            loop.run_once()
+            response["oa_access"] = {**access, "paused": False}
+            loop.run_once()
+            self.assertTrue(worker_control.oa_access_paused(Path(tmp)))
+            response["oa_access"] = {"revision": "ecdf00ef-d0bd-4cbb-b94d-2b86a45de0ff", "paused": False}
+            original = worker_health.write_json_atomic
+            def write(path, payload):
+                if path.parent == directory:
+                    raise PermissionError()
+                return original(path, payload)
+            with mock.patch.object(worker_health, "write_json_atomic", side_effect=write):
+                loop.run_once()
+            self.assertTrue(worker_control.oa_access_paused(Path(tmp)))
+            marker = next(directory.glob("oa-access-*.json"))
+            marker.write_text("broken", encoding="utf-8")
+            loop.run_once()
+            self.assertNotIn("oa_access_ack", client.control.call_args.args[0])
+            self.assertTrue(worker_control.oa_access_paused(Path(tmp)))
+
     def setUp(self):
         self.enterContext(mock.patch.dict(sys.modules, {"winreg": mock.MagicMock(REG_SZ=1)}))
         self.enterContext(mock.patch("winreg.OpenKey"))

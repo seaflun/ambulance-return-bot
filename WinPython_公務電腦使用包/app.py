@@ -518,6 +518,7 @@ def reject_cross_site_browser_mutations():
         "save_disaster_action_package_options", "admin_public_pc_remote_update",
         "overtime_month", "overtime_access",
         "admin_sinposmart_cancel_unreturned", "admin_sinposmart_remote_update", "admin_sinposmart_notice_credentials",
+        "admin_sinposmart_oa_access",
         "create_vehicle_option", "delete_vehicle_option", "request_vehicle_mileage_query",
         "save_civilpower_preferences", "request_civilpower_roster_query",
         "delete_pending_vehicle_settings_command",
@@ -1542,6 +1543,7 @@ def sinposmart_heartbeat():
         data = json.loads(body)
     except (ValueError, UnicodeError):
         return jsonify({"ok": False, "error": "invalid_heartbeat"}), 400
+    ack = _take_oa_ack(data)
     received_at = datetime.now().astimezone()
     try:
         with _public_pc_report_lock:
@@ -1552,6 +1554,9 @@ def sinposmart_heartbeat():
     except OSError:
         return jsonify({"ok": False, "error": "heartbeat_unavailable"}), 503
     extra = {}
+    if accepted and data.get("component") == "gui":
+        with _public_pc_report_lock:
+            extra.update(_oa_delivery_unlocked("gui", data["workstation"], ack))
     if (accepted and data.get("component") == "gui" and data.get("update_request_id")
             and data.get("state") == "idle" and data.get("login_state") == "logged_in"):
         extra["background_update_clear"] = _desktop_update_clear(data)
@@ -1640,13 +1645,9 @@ def _receive_background(source):
             abort(400)
         cfg = json.loads((Path(__file__).parent / "ambulance_bot/shadow-sites.json").read_text(
             "utf-8-sig"))[source]
-        # The primary can stay on the preceding build if its observer is byte-identical.
-        if source == "worker" and item["version"] != cfg["version"]:
-            previous = cfg.get("previous", {})
-            if previous.get("revision") != cfg["revision"] or previous.get("points") != cfg["points"]:
-                abort(409)
-            cfg = previous
-        if (item["revision"] != cfg["revision"] or item["version"] != cfg["version"]
+        # Verify against the exact installed build; _background_idle checks its live identity and version.
+        cfg = auto_repair.observation_handoff_pin(cfg, source, item["version"])
+        if (not cfg or item["revision"] != cfg["revision"] or item["version"] != cfg["version"]
                 or item["point"] not in cfg["points"]):
             abort(409)
         server = json.loads(worker_server_identity_file().read_text("utf-8-sig"))
@@ -1704,7 +1705,8 @@ def worker_background():
 def sinposmart_health():
     # The public admin page has the same read-only policy; no browser-side secret.
     health = duty_gui_health_view()
-    response = jsonify({"ok": True, **health, "notice_collection": sinposmart_notice_view(health),
+    response = jsonify({"ok": True, **health, "oa_access": oa_access_view(health),
+                        "notice_collection": sinposmart_notice_view(health),
                         "notice_credentials": notice_credentials_admin_view(str((health.get("gui") or {}).get("workstation") or ""))})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -2200,6 +2202,7 @@ def admin_sinposmart():
         version_info=sinposmart_admin_version_info(selected_day),
         nas_version=package_version(),
         duty_gui_health=gui_health,
+        oa_access=oa_access_view(gui_health),
         notice_view=sinposmart_notice_view(gui_health),
         credential_sync_status=credential_sync_admin_view(days),
         notice_remote_credentials=notice_credentials_admin_view(str((gui_health.get("gui") or {}).get("workstation") or "")),
@@ -2340,6 +2343,96 @@ def admin_sinposmart_remote_update():
     if selected_fire_day:
         return redirect(url_for("admin_sinposmart", fire_day=selected_fire_day))
     return redirect(url_for("admin_sinposmart"))
+
+
+def _oa_access_path() -> Path:
+    return artifacts_dir / "public_pc" / "oa_access.json"
+
+
+def _oa_policy_valid(value) -> bool:
+    return (isinstance(value, dict) and set(value) == {"revision", "paused"}
+            and type(value["paused"]) is bool and isinstance(value["revision"], str)
+            and re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}",
+                             value["revision"]) is not None)
+
+
+def _take_oa_ack(data):
+    if not isinstance(data, dict) or "oa_access_ack" not in data:
+        return None
+    ack = data.pop("oa_access_ack")
+    if not _oa_policy_valid(ack):
+        abort(400)
+    return ack
+
+
+def _read_oa_unlocked() -> dict:
+    try:
+        state = json.loads(_oa_access_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(state, dict) or not _oa_policy_valid(state.get("policy"))
+            or not isinstance(state.get("workstation"), str)
+            or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", state["workstation"])
+            or any(type(state.get(key)) is not bool for key in ("gui_applied", "worker_applied"))):
+        raise ValueError("oa_access_invalid")
+    return state
+
+
+def _oa_delivery_unlocked(component: str, host: str, ack) -> dict:
+    """Reconcile on every trusted pulse. Never attach OA failures to unrelated update commands."""
+    try:
+        state = _read_oa_unlocked()
+        if not state or (component == "gui" and host != state["workstation"]):
+            return {}
+        key = component + "_applied"
+        applied = ack == state["policy"]
+        if state[key] != applied:
+            state[key] = applied
+            write_json_atomic(_oa_access_path(), state)
+        return {"oa_access": state["policy"]}
+    except (OSError, ValueError):
+        return {}
+
+
+def oa_access_view(health: dict) -> dict:
+    try:
+        with _public_pc_report_lock:
+            state = _read_oa_unlocked()
+    except (OSError, ValueError):
+        return {"error": True, "label": "開關紀錄無法讀取，請檢查後台。"}
+    policy = state.get("policy", {})
+    paused = policy.get("paused", False)
+    return {"revision": policy.get("revision", ""), "paused": paused,
+            "label": ("已下達暫停" if paused else "已下達恢復") if state else "正常開放",
+            "workstation": state.get("workstation") or (health.get("gui") or {}).get("workstation", ""),
+            "gui_applied": state.get("gui_applied", False), "worker_applied": state.get("worker_applied", False)}
+
+
+@app.post("/admin/sinposmart/oa-access")
+def admin_sinposmart_oa_access():
+    if request.content_length is not None and request.content_length > 4096:
+        abort(413)
+    _require_remote_update_admin_auth()
+    action = request.form.get("action")
+    workstation = request.form.get("workstation", "")
+    if action not in {"pause", "resume"} or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", workstation):
+        abort(400)
+    current_host = duty_gui_heartbeat_store().admin_view()["gui"].get("workstation")
+    try:
+        with _public_pc_report_lock:
+            current = _read_oa_unlocked()
+            policy = current.get("policy", {})
+            if (request.form.get("previous_revision") != policy.get("revision", "")
+                    or policy.get("paused", False) == (action == "pause")
+                    or workstation != current.get("workstation", current_host)):
+                return "入口網狀態已變更，請重新整理再操作。", 409
+            write_json_atomic(_oa_access_path(), {
+                "workstation": workstation, "gui_applied": False, "worker_applied": False,
+                "policy": {"revision": str(uuid4()), "paused": action == "pause"},
+            })
+    except (OSError, ValueError):
+        return "入口網開關無法保存，請檢查後台。", 503
+    return redirect(url_for("admin_sinposmart", _anchor="oa-access"))
 
 
 @app.post("/admin/sinposmart/notice-credentials")
@@ -2582,7 +2675,9 @@ def delete_pending_vehicle_settings_command():
 def worker_control():
     if not worker_authorized():
         abort(403)
-    payload = _normalize_worker_control_payload(request.get_json(silent=True))
+    data = request.get_json(silent=True)
+    oa_ack = _take_oa_ack(data)
+    payload = _normalize_worker_control_payload(data)
     received_at = datetime.now()
     with _public_pc_report_lock:
         server = _worker_server_identity_unlocked()
@@ -2594,6 +2689,10 @@ def worker_control():
             and route["instance_id"] == server["instance_id"]
         )
         lifecycle = _worker_lifecycle_delivery_unlocked(heartbeat, server["instance_id"]) if route_is_verified else None
+        oa_delivery = {}
+        if (route_is_verified and heartbeat["worker_id"] == TASK_ENTRY_DUTY_WORKER_ID
+                and not worker_heartbeat_is_fresh({"received_at": heartbeat.get("identity_conflict_at")})):
+            oa_delivery = _oa_delivery_unlocked("worker", "", oa_ack)
         command, command_delivery = _claim_remote_update_command_unlocked(
             str(payload["worker_id"]),
             str(payload["package_version"]),
@@ -2619,6 +2718,7 @@ def worker_control():
         "command": command,
         "command_delivery": command_delivery,
     }
+    response.update(oa_delivery)
     if lifecycle:
         response["lifecycle"] = lifecycle
     if remote_update_delivery:

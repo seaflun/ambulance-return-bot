@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ambulance_bot import worker_health
-from ambulance_bot.worker_routes import RequestRouteSnapshot
 
 if TYPE_CHECKING:
     from ambulance_bot.worker_routes import WorkerControlClient
@@ -52,6 +51,7 @@ TERMINAL_REMOTE_UPDATE_STATUSES = frozenset({"completed", "up_to_date", "failed"
 WAITING_REMOTE_UPDATE_STATUSES = frozenset({"waiting_busy", "waiting_idle"})
 LIFECYCLE_TARGET = "public-duty-pc"
 LIFECYCLE_PENDING_SECONDS = 30.0
+OA_ACCESS_TARGET = "sinposmart-duty-desk"
 
 
 def _host_identity() -> tuple[str, str]:
@@ -130,6 +130,45 @@ def local_entry_disabled(artifacts_dir: Path) -> bool:
     return lifecycle_disabled_on_startup(
         os.getenv("WORKER_ID", socket.gethostname() or LIFECYCLE_TARGET), artifacts_dir / "worker_lifecycle"
     )
+
+
+def _valid_oa_access(value: object) -> bool:
+    if not (isinstance(value, dict) and set(value) == {"revision", "paused"}
+            and type(value["paused"]) is bool and isinstance(value["revision"], str)):
+        return False
+    try:
+        revision = uuid.UUID(value["revision"])
+    except ValueError:
+        return False
+    return revision.version == 4 and str(revision) == value["revision"]
+
+
+def _oa_access_path(directory: Path) -> Path:
+    return directory / f"oa-access-{OA_ACCESS_TARGET}.json"
+
+
+def _read_oa_access(directory: Path, host_id: str, server_id: str = "") -> dict | None:
+    """Missing is the legacy default. A corrupt or foreign record must never release a stop."""
+    try:
+        saved = json.loads(_oa_access_path(directory).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    if (isinstance(saved, dict) and host_id and saved.get("host_id") == host_id
+            and saved.get("worker_id") == OA_ACCESS_TARGET
+            and isinstance(saved.get("server_id"), str) and saved["server_id"].strip()
+            and (not server_id or saved["server_id"] == server_id)
+            and _valid_oa_access(saved.get("access"))):
+        return saved["access"]
+    return None
+
+
+def oa_access_paused(artifacts_dir: Path | None = None) -> bool:
+    """Recheck the shared marker at each OA entry, including in sibling processes."""
+    root = artifacts_dir or Path(os.getenv("ARTIFACTS_DIR", "artifacts"))
+    access = _read_oa_access(root / "worker_lifecycle", _host_identity()[0])
+    return access is None or access.get("paused") is True
 
 
 @dataclass(frozen=True)
@@ -267,6 +306,9 @@ class WorkerControlLoop:
                 lifecycle_state="disabled" if current.disabled else "enabled",
                 lifecycle_request_id=current.request_id,
             )
+        previous_access = self._oa_access_for_heartbeat()
+        if previous_access:
+            payload["oa_access_ack"] = previous_access
         waiting = None if current.disabled else self._waiting_payload()
         if waiting is not None:
             payload["remote_update"] = waiting
@@ -283,6 +325,7 @@ class WorkerControlLoop:
             return None
         request_route = getattr(response, "request_route", None)
         self._receive_lifecycle(response, request_route, sent_at)
+        self._receive_oa_access(response, request_route, previous_access)
         command = response.get("command")
         if not current.disabled and isinstance(command, Mapping):
             try:
@@ -307,6 +350,34 @@ class WorkerControlLoop:
             except Exception:
                 pass
         return dict(response)
+
+    def _oa_access_for_heartbeat(self) -> dict | None:
+        if self._worker_id != OA_ACCESS_TARGET or not self._host_id or not self._host_name:
+            return None
+        choice = self._client.choice
+        if choice.identity_status != "verified" or not choice.instance_id:
+            return None
+        return _read_oa_access(self._lifecycle_dir, self._host_id, choice.instance_id)
+
+    def _receive_oa_access(self, response: Mapping[str, object], route: object, previous: dict | None) -> None:
+        access = response.get("oa_access")
+        server = response.get("server")
+        if not (
+            previous is not None and _valid_oa_access(access)
+            and access["revision"] != previous.get("revision")
+            and response.get("ok") is True and _request_route_is_verified(route)
+            and isinstance(server, Mapping) and server.get("instance_id") == route.instance_id
+            and self._client.choice.instance_id == route.instance_id
+            and self._oa_access_for_heartbeat() == previous
+        ):
+            return
+        try:
+            worker_health.write_json_atomic(_oa_access_path(self._lifecycle_dir), {
+                "worker_id": self._worker_id, "host_id": self._host_id,
+                "server_id": route.instance_id, "access": access,
+            })
+        except OSError:
+            print("[worker-control] OA access storage failed; acknowledgement deferred", flush=True)
 
     def _receive_lifecycle(self, response: Mapping[str, object], route: object, sent_at: float) -> None:
         command = response.get("lifecycle")
@@ -533,6 +604,9 @@ def _route_is_verified(value: object, expected_instance_id: str) -> bool:
 
 
 def _request_route_is_verified(value: object) -> bool:
+    # The NAS imports local_entry_disabled without the Windows-only transport.
+    from ambulance_bot.worker_routes import RequestRouteSnapshot
+
     if not isinstance(value, RequestRouteSnapshot):
         return False
     return bool(

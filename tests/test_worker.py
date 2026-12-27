@@ -3544,6 +3544,23 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(payloads[0]["request_id"], "lookup-request-123")
         self.assertNotIn("request_id", payloads[1])
 
+    def test_paused_oa_skips_scheduled_and_manual_civilpower_refresh_without_overwriting_roster(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            worker_module.worker_control, "oa_access_paused", return_value=True,
+        ), mock.patch.object(
+            worker_module, "fetch_manual_refresh_commands",
+            return_value=[{"request_id": "manual-roster-1", "kind": "civilpower_roster", "vehicle_key": ""}],
+        ), mock.patch.object(worker_module, "post_manual_refresh_status") as ack, mock.patch.object(
+            worker_module, "refresh_civilpower_roster",
+        ) as refresh, mock.patch.object(worker_module, "post_civilpower_roster") as post:
+            before = worker_module.maybe_run_civilpower_roster_refresh("http://nas", Path(tmp), 1, 60)
+            self.assertEqual(before, 1)
+            self.assertTrue(worker_module.maybe_run_manual_refresh_command("http://nas", Path(tmp)))
+            refresh.assert_not_called()
+            post.assert_not_called()
+            self.assertEqual(ack.call_args.args[2], "failed")
+            self.assertIn("暫停", ack.call_args.args[3])
+
     def test_weekly_civilpower_roster_refresh_posts_worker_report(self):
         report = {
             "status": "civilpower_roster_loaded",
