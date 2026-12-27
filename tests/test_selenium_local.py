@@ -384,6 +384,22 @@ class SeleniumLocalTests(unittest.TestCase):
         self.assertEqual(candidates[0]["source"], "緊急救護消毒")
         self.assertEqual(candidates[0]["case_time"], "1959")
 
+    def test_disinfection_candidate_requires_unique_row_on_the_right_day(self):
+        request = AmbulanceReturnRequest(
+            task_id="other-vehicle", created_at=datetime(2026, 8, 24, 3, 14), raw_text="",
+            case_id="20260824024723001", case_date="2026-08-24", case_time="0248", vehicle="新坡92",
+        )
+        find = selenium_local_module._disinfection_vehicle_candidates
+        row = {"index": 3, "text": "2026/08/24 02:48:07 新坡95 明細"}
+        for other in ("2026/08/25 02:48:07 新坡95", "2026/08/24 02:47:20 新坡95",
+                      "2026/08/24 02:48:07 新坡92", "2026/08/24 02:48:07 新坡951"):
+            with self.subTest(other=other):
+                self.assertEqual(find([{"text": other}], request), [])
+        self.assertEqual(find([row, dict(row, index=4)], request), [])
+        self.assertEqual(find([row, {"index": 4, "text": "2026/08/24 02:48:55 新坡95"}], request), [])
+        exact = {"index": 8, "text": "2026/08/24 02:47:23 新坡95 明細"}
+        self.assertEqual(find([row, exact], request)[0]["record_id"], "202608240247:8")
+
     def test_disinfection_waits_raise_when_required_page_state_never_appears(self):
         class FakeDriver:
             def execute_script(self, _script):

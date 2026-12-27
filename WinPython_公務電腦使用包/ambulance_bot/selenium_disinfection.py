@@ -240,29 +240,46 @@ def _disinfection_vehicle_candidates(
         return []
     case_at = _disinfection_case_at(request)
     digits = case_at.strftime("%H%M") if case_at else normalize_hhmm_local(request.case_time)
-    variants = [digits, f"{digits[:2]}:{digits[2:]}"] if len(digits) == 4 else []
+    if not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", digits):
+        return []
+    # Use the same row priority and ambiguity checks as the subsequent single-site run.
+    indexed = [dict(row, index=i) for i, row in enumerate(rows) if isinstance(row, dict)]
     candidates: list[dict[str, str]] = []
-    for fallback_index, row in enumerate(rows):
-        if not isinstance(row, dict):
+    for vehicle in vehicle_ppe_names():
+        if vehicle == request.vehicle:
             continue
+        index = _select_disinfection_detail_row(
+            indexed, digits, vehicle, case_at=case_at, dispatch_time=request.case_time,
+        )
+        if index is None:
+            continue
+        row = rows[index]
         text = str(row.get("text") or "")
+        matched_time = digits
         if case_at and not _disinfection_text_matches_case_at(text, case_at):
-            continue
-        if variants and not any(variant in text for variant in variants):
-            continue
-        for vehicle in vehicle_ppe_names():
-            if vehicle == request.vehicle or not _disinfection_text_matches_vehicle(text, vehicle):
+            # A nearby timestamp alone does not establish a different vehicle as a candidate.
+            dispatch = normalize_hhmm_local(request.case_time)
+            if not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", dispatch):
                 continue
-            row_index = str(row.get("index") if row.get("index") is not None else fallback_index)
-            candidates.append(
-                {
-                    "vehicle": vehicle,
-                    "source": "緊急救護消毒",
-                    "record_id": f"{(case_at or request.service_case_date()):%Y%m%d}{digits}:{row_index}",
-                    "case_id": str(request.case_id or ""),
-                    "case_time": digits,
-                }
-            )
+            dispatch_at = case_at.replace(hour=int(dispatch[:2]), minute=int(dispatch[2:]), second=0)
+            dispatch_rows = [
+                item["index"] for item in indexed
+                if _disinfection_text_matches_vehicle(str(item.get("text") or ""), vehicle)
+                and _disinfection_text_matches_case_at(str(item.get("text") or ""), dispatch_at, match_minute=True)
+            ]
+            if dispatch_rows != [index]:
+                continue
+            matched_time = dispatch
+        row_index = row.get("index") if row.get("index") is not None else index
+        candidates.append(
+            {
+                "vehicle": vehicle,
+                "source": "緊急救護消毒",
+                "record_id": f"{(case_at or request.service_case_date()):%Y%m%d}{matched_time}:{row_index}",
+                "case_id": str(request.case_id or ""),
+                "case_time": matched_time,
+            }
+        )
     return candidates
 
 

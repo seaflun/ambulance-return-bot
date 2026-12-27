@@ -44,7 +44,7 @@
   {% set candidate_rows = site_vehicle_candidate_rows(site) %}
   {% if candidate_rows %}
     <section class="vehicle-reconciliation" aria-live="polite" role="alert">
-      <div class="vehicle-reconciliation__title">同案件不同車</div>
+      <div class="vehicle-reconciliation__title">{{ "消毒紀錄候選車輛" if site_key == "disinfection" else "同案件不同車" }}</div>
       {% for row in candidate_rows %}
         <div class="vehicle-reconciliation__copy">系統車輛：{{ row.original_vehicle }}</div>
         {% if row.state == 'selected' %}
@@ -73,6 +73,9 @@
                   <button class="secondary" type="submit" {% if task_active %}disabled{% endif %}>確認使用{{ candidate.vehicle }}</button>
                 </form>
                 {% if candidate.source %}<span class="label">來源：{{ candidate.source }}</span>{% endif %}
+                {% if site_key == 'disinfection' and candidate.case_time and candidate.case_time|length == 4 %}
+                  <span class="label">紀錄時間 {{ candidate.case_time[:2] }}:{{ candidate.case_time[2:] }}</span>
+                {% endif %}
               {% endfor %}
             {% endif %}
           </div>

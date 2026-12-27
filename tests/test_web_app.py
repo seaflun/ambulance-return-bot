@@ -14633,6 +14633,50 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         queued = self.store.get(task_id)
         self.assertEqual(queued["worker_queue"]["run_site_key"], "consumables")
 
+    def test_disinfection_dispatch_choice_only_queues_disinfection(self):
+        from ambulance_bot import selenium_local
+        from ambulance_bot.models import AmbulanceReturnRequest
+        from ambulance_bot.vehicle_reconciliation import request_with_selected_lookup_vehicle
+
+        os.environ["WORKER_TOKEN"] = "0123456789abcdef0123456789abcdef"
+        os.environ["DESKTOP_FAST_MODE"] = "auto"
+        response = self.client.post("/tasks", data=self.valid_task_data(
+            vehicle="新坡92", case_id="20260824024723001", case_date="2026/08/24",
+            case_time="0248", return_date="2026/08/24", return_time="0314",
+        ))
+        task_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        original = AmbulanceReturnRequest.from_dict(self.store.get(task_id)["task"])
+        rows = [{"index": 3, "text": "2026/08/24 02:48:07 新坡分隊 新坡95 明細"}]
+        candidates = selenium_local._disinfection_vehicle_candidates(rows, original)
+        self.assertEqual([c["vehicle"] for c in candidates], ["新坡95"])
+        self.assertEqual(candidates[0]["case_time"], "0248")
+        self.store.update_site_result(task_id, app_module.SiteAutomationResult(
+            "disinfection", "緊急救護消毒", "disinfection_vehicle_candidate_available", "候選車輛",
+            vehicle_candidates=tuple(candidates), reconciliation_vehicle_key="新坡92",
+        ))
+        url = f"/tasks/{task_id}"
+        site = url + "/sites/disinfection"
+        host = "http://100.114.126.58:8080"
+        body = self.client.get(url, base_url=host).get_data(as_text=True)
+        self.assertIn("消毒紀錄候選車輛", body)
+        self.assertIn("紀錄時間 02:48", body)
+        self.assertIn("保留新坡92重新查找", body)
+        self.assertIn("確認使用新坡95", body)
+        self.assertNotIn(site + "/run", body)
+        token = app_module.site_vehicle_candidate_token(task_id, "disinfection", "新坡92", "新坡95")
+        result = self.client.post(site + "/vehicle-candidate", data={
+            "vehicle_key": "新坡92", "candidate_vehicle": "新坡95", "candidate_token": token,
+        })
+        self.assertEqual(result.status_code, 302)
+        chosen = self.store.get(task_id)
+        self.assertNotEqual(chosen["worker_queue"]["status"], "queued")
+        lookup = request_with_selected_lookup_vehicle(original, chosen["site_statuses"]["disinfection"])
+        self.assertEqual(lookup.vehicle, "新坡95")
+        self.assertEqual(chosen["task"]["vehicle"], "新坡92")
+        self.assertEqual(self.client.post(url + "/sites/consumables/run").status_code, 409)
+        self.assertEqual(self.client.post(site + "/run", base_url=host).status_code, 302)
+        self.assertEqual(self.store.get(task_id)["worker_queue"]["run_site_key"], "disinfection")
+
     def test_original_vehicle_retry_is_offered_and_only_queues_the_affected_site(self):
         os.environ["WORKER_TOKEN"] = "0123456789abcdef0123456789abcdef"
         os.environ["DESKTOP_FAST_MODE"] = "auto"
