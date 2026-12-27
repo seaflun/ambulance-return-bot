@@ -1676,7 +1676,13 @@ class CivilpowerPlanTests(unittest.TestCase):
             duty_status_line="",
         )
         driver = mock.Mock()
-        driver.execute_script.side_effect = AssertionError("查詢不應依賴 #tableresult 容器替換")
+        from ambulance_bot import site_observation
+
+        def read_only(script, *args):
+            self.assertEqual(script, site_observation._SCRIPT)
+            return ["button:query", "table:results"]
+
+        driver.execute_script.side_effect = read_only
         wait = mock.Mock()
         row = object()
 
@@ -1689,7 +1695,8 @@ class CivilpowerPlanTests(unittest.TestCase):
         ):
             self.assertTrue(_find_io_record(driver, plan, OUT_STATUS))
 
-        driver.execute_script.assert_not_called()
+        for call in driver.execute_script.call_args_list:
+            self.assertEqual(call.args[0], site_observation._SCRIPT)
 
     def test_io_record_lookup_waits_for_result_grid_content_to_change(self):
         from civilpower import CivilpowerTaskPlan, OUT_STATUS, _find_io_record

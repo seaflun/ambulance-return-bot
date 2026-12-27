@@ -1906,6 +1906,8 @@ class SeleniumLocalTests(unittest.TestCase):
                 pass
 
             def execute_script(self, script, *args):
+                if script == selenium_local_module._site._SCRIPT:
+                    return ['button:query', 'table:results']
                 if "querySelectorAll('tr')" in script and "tr, index" in script:
                     return [
                         {"index": 1, "text": "2026/09/30 22:58:45 新坡95"},
@@ -2122,6 +2124,8 @@ class SeleniumLocalTests(unittest.TestCase):
                 self.clicked: list[int] = []
 
             def execute_script(self, script: str, *args):
+                if script == selenium_local_module._site._SCRIPT:
+                    return ['button:query', 'table:results']
                 if "querySelectorAll('tr')" in script and "tr, index" in script:
                     return [
                         {"index": 0, "text": "2026/06/02 01:16:52 \u65b0\u576191"},

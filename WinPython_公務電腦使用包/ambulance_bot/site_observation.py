@@ -355,7 +355,13 @@ def probe(driver, key, anchors=(), *, target=None):
         if not callable(getattr(driver, "execute_script", None)):
             driver = getattr(driver, "_driver", None) or getattr(driver, "parent", None)
         args = (list(anchors), False, target) if target is not None else (list(anchors),)
-        signals = driver.execute_script(_SCRIPT, *args)
+        if (batch is not None and key in READ_ONLY_PAGES and target is None
+                and type(getattr(driver, "session_id", None)) is str):
+            selector = READ_ONLY_PAGES[key][0]
+            marker, root, signals = driver.execute_script(_MARK, list(anchors), False, None, selector)
+            _remember(driver, key, marker, root)
+        else:
+            signals = driver.execute_script(_SCRIPT, *args)
     except Exception:  # noqa: BLE001 - Optional telemetry must never interrupt a duty operation.
         signals = None
     signal = None
@@ -548,3 +554,236 @@ def observed(flow, *, completed=False):
                     _save(payload.get("site_shadow"), result)
         return invoke
     return decorate
+
+
+# Only the session owner may supply a previously authenticated, idle page.
+# No URL navigation, WebDriver creation, interaction or field delivery here.
+READ_ONLY_PAGES = {
+    "civilpower._civilpower_roster_page_marker.1": ("#tableresult", ("tableresult",)),
+    "consumables_login._consumable_list_ui_ready.1": (
+        "#result-datatable", ("result-datatable", "result-datatable_processing")),
+    "selenium_local._wait_for_case_query_page.2": (
+        "select[name=pageSelect]", ("_btnQuery", "pageSelect", "selectedPage")),
+}
+_IDLE_SCRIPT = """
+if (document.readyState !== 'complete' || !document.body ||
+    document.querySelector('input[type=password], [aria-busy=true], dialog[open], ' +
+                           '[aria-modal=true], #_btnSave, #_btnInsert, [contenteditable=true]') ||
+    document.querySelectorAll(arguments[3]).length !== 1) return null;
+const spinner = document.getElementById('result-datatable_processing');
+if (spinner && spinner.getClientRects().length) return null;
+""" + _SCRIPT
+
+
+class IdleObserver:
+    """Poll from the session owner's idle loop. Never share a driver across threads."""
+
+    def __init__(self, clock=monotonic):
+        self._clock = clock
+        self._due = {}
+        self._lock = Lock()
+
+    def poll(self, driver, snapshot):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            before = dict(snapshot())
+            point = before.get("point")
+            if (before.get("owner") != "sinposmart-duty-desk" or not before.get("session")
+                    or before.get("enabled") is not True or before.get("idle") is not True
+                    or before.get("authenticated") is not True or before.get("queued") is not False
+                    or point not in READ_ONLY_PAGES or _current.get() is not None):
+                return None
+            start = self._clock()
+            if start < self._due.get(point, 0):
+                return None
+            self._due[point] = start + 7200
+            selector, anchors = READ_ONLY_PAGES[point]
+            signals = driver.execute_script(_IDLE_SCRIPT, list(anchors), False, None, selector)
+            if (before != dict(snapshot()) or self._clock() - start > .25
+                    or not isinstance(signals, list) or len(signals) != 2
+                    or not all(isinstance(s, str) and 0 < len(s) <= 8192 for s in signals)):
+                return None
+            return dict(realm="background", point=point,
+                        pair=[sha256(s.encode()).hexdigest() for s in signals])
+        except Exception:
+            return None
+        finally:
+            self._lock.release()
+
+    def serve(self, stop, idle_lease, emit):
+        """Dedicated observer loop. Lease must never wait for or own a duty driver."""
+        while not stop.is_set():
+            try:
+                with idle_lease() as page:
+                    if page and not stop.is_set():
+                        result = self.poll(*page)
+                        if result and not stop.is_set():
+                            emit(result)
+            except Exception:
+                pass
+            if stop.wait(60):
+                return
+
+# Background reads are limited to a document first seen by an approved query.
+# Only ephemeral DOM references remain in memory. No navigation or new sessions.
+_SOURCE = "worker"
+_OWNER_PIN = "613534e8240326b1aef711be5b41dd8ed6bc01a1b757a9e0f84e98a070b06677"
+_pages = {}
+_idle_since = None
+_epoch = 0
+_flight = Lock()
+_last_attempt = -1e9
+_MARK = """
+const marker = document.querySelector(arguments[3]);
+return [marker, document.documentElement, (function(){
+""" + _SCRIPT + """
+}).apply(null, arguments)];
+"""
+_PINNED = """
+if (arguments[4] !== document.documentElement ||
+    arguments[5] !== document.querySelector(arguments[3])) return null;
+""" + _IDLE_SCRIPT
+
+
+def _remember(driver, key, marker, root):
+    try:
+        from urllib.parse import urlsplit
+        url = urlsplit(driver.service.service_url)
+        if (url.scheme != "http" or url.netloc not in
+                {f"localhost:{url.port}", f"127.0.0.1:{url.port}"} or not url.port):
+            return
+        ident = driver.session_id
+        if not re.fullmatch("[a-fA-F0-9-]{16,64}", ident) or not marker or not root:
+            return
+        _pages[key] = (monotonic(), url.port, ident, root.id, marker.id)
+    except Exception:
+        return
+
+
+class _PageReader:
+    def __init__(self, page):
+        self.page = page
+
+    def execute_script(self, script, *args):
+        # One fixed, read-only WebDriver command on a separate loopback socket.
+        # Never call the owner's driver from another thread or change its timeouts.
+        from http.client import HTTPConnection
+        _, port, session, root, marker = self.page
+        if script != _IDLE_SCRIPT:
+            return None
+        refs = [{"element-6066-11e4-a52e-4f735466cecf": s} for s in (root, marker)]
+        conn = HTTPConnection("127.0.0.1", port, timeout=.25)
+        try:
+            conn.request("POST", "/session/" + session + "/execute/sync",
+                         json.dumps(dict(script=_PINNED, args=list(args)+refs)).encode(),
+                         {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status == 200:
+                return json.loads(response.read(24576))["value"]
+        finally:
+            conn.close()
+
+
+def background_cancel():
+    global _epoch, _idle_since
+    _epoch += 1
+    _idle_since = None
+
+
+def background_tick(identity, server, version, idle, send):
+    """Schedule only after two verified idle pulses. Never block a heartbeat."""
+    global _idle_since, _last_attempt
+    try:
+        now = monotonic()
+        if (not server or sha256(identity.encode()).hexdigest() != _OWNER_PIN
+                or not idle() or os.getenv("SINPOSMART_OBSERVATION_OFF") == "1"):
+            background_cancel()
+            return
+        scope = (identity, server, version)
+        if _idle_since is None or _idle_since[0] != scope or now - _idle_since[1] > 35:
+            background_cancel()
+            _idle_since = (scope, now)
+            return
+        previous = _idle_since[1]
+        _idle_since = (scope, now)
+        if now - previous < 3 or now - _last_attempt < 60 or not _flight.acquire(False):
+            return
+        try:
+            from threading import Thread
+            _last_attempt = now
+            Thread(target=_background_once, args=(_epoch, server, version, idle, send),
+                   daemon=True, name="site-readonly").start()
+        except Exception:
+            _flight.release()
+    except Exception:
+        background_cancel()
+
+
+def _background_once(epoch, server, version, idle, send):
+    import time
+    started = monotonic()
+
+    def valid():
+        return epoch == _epoch and monotonic()-started < 4 and idle() and (
+            os.getenv("SINPOSMART_OBSERVATION_OFF") != "1")
+
+    try:
+        if not valid():
+            return
+        path = _queue_path().with_suffix(".background.sqlite3")
+        if not _pages and not path.is_file():
+            return
+        sampler = installed()
+        if sampler is None or (Path(__file__).resolve().parent.parent / "VERSION.txt").read_text(
+                "utf-8-sig").strip() != version:
+            return
+        revision = sampler.revision
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(path, timeout=.025)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS samples(point PRIMARY KEY, revision, server, stamp, body)")
+            rows = {r[0]: r[1:] for r in db.execute(
+                "SELECT point,stamp,body FROM samples WHERE revision=? AND server=?", (revision, server))}
+            now = int(time.time())
+            item = None
+            for point, (stamp, body) in sorted(rows.items(), key=lambda p: p[1][0]):
+                if body and 0 <= now - stamp < 7200:
+                    item = json.loads(body)
+                    break
+            if item is None:
+                for point, page in list(_pages.items()):
+                    if monotonic() - page[0] > 8*3600:
+                        if _pages.get(point) is page:
+                            _pages.pop(point, None)
+                        continue
+                    if point in rows and now - rows[point][0] < 7200:
+                        continue
+                    def snapshot():
+                        if not valid() or _pages.get(point) is not page:
+                            return {}
+                        return dict(owner="sinposmart-duty-desk", session=True, enabled=True, idle=True,
+                                    authenticated=True, queued=False, point=point)
+                    result = IdleObserver().poll(_PageReader(page), snapshot)
+                    if not result:
+                        if valid() and _pages.get(point) is page:
+                            _pages.pop(point, None)
+                        continue
+                    if not valid():
+                        return
+                    item = dict(result, source=_SOURCE, version=version, revision=revision,
+                                server=server, observed=now, id=uuid4().hex)
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?)",
+                                   (point, revision, server, now, json.dumps(item)))
+                    break
+            if item and valid():
+                ack = send(item)
+                if (ack.get("ok") is True and ack.get("ack") == item["id"]
+                        and ack.get("server", {}).get("instance_id") == server):
+                    with db:
+                        db.execute("UPDATE samples SET body=NULL WHERE point=? AND body=?",
+                                   (item["point"], json.dumps(item)))
+    except Exception:
+        pass
+    finally:
+        _flight.release()

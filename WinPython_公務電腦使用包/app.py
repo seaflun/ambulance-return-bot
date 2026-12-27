@@ -1557,6 +1557,117 @@ def sinposmart_heartbeat():
     return response
 
 
+
+_BACKGROUND_POINTS = {
+    "desktop": {"civilpower_automation._matching_io_record_ids.1", "duty_rehearsal.case_query_pages.1"},
+    "worker": {"civilpower._civilpower_roster_page_marker.1", "consumables_login._consumable_list_ui_ready.1",
+               "selenium_local._wait_for_case_query_page.2"},
+}
+_BACKGROUND_PINS = {
+    "desktop": "51ce79b17ecfaf6e121cf8134134d0a1d0c14ca72b868fafe716ffe82bff30ef",
+    "worker": "613534e8240326b1aef711be5b41dd8ed6bc01a1b757a9e0f84e98a070b06677",
+}
+
+
+def _background_idle(source, version, server):
+    if source == "worker":
+        key = "sinposmart-duty-desk"
+        if nas_task_dispatch_primary_worker() != key:
+            return False
+        pulse = _read_worker_heartbeats_unlocked().get(key, {})
+        identity = pulse.get("host_id", "")
+        if (pulse.get("lifecycle_state") != "enabled" or pulse.get("package_version") != version
+                or pulse.get("busy_reason") or pulse.get("request_id")
+                or worker_heartbeat_is_fresh({"received_at": pulse.get("identity_conflict_at")})):
+            return False
+    else:
+        stations = json.loads((artifacts_dir / "public_pc/sinposmart_heartbeat.json").read_text(
+            "utf-8-sig"))["workstations"]
+        matches = [(k, v["gui"]) for k, v in stations.items()
+                   if hashlib.sha256(k.encode()).hexdigest() == _BACKGROUND_PINS[source]]
+        if len(matches) != 1:
+            return False
+        identity, pulse = matches[0]
+        if (pulse.get("workstation") != identity or pulse.get("app_version") != version
+                or pulse.get("login_state") != "logged_in" or pulse.get("update_request_id")):
+            return False
+    route = pulse.get("route", {})
+    return (hashlib.sha256(identity.encode()).hexdigest() == _BACKGROUND_PINS[source]
+            and pulse.get("state") == "idle" and worker_heartbeat_is_fresh(pulse)
+            and route.get("instance_id") == server and route.get("identity_status") == "verified")
+
+
+def _receive_background(source):
+    if request.content_length is None or not 1 <= request.content_length <= 2048:
+        abort(413)
+    if not request.is_json:
+        abort(400)
+    try:
+        item = json.loads(request.stream.read(2049))
+        if (not isinstance(item, dict) or set(item) != {
+                "source", "point", "version", "revision", "observed", "server", "pair", "realm", "id"}
+                or item["source"] != source or item["realm"] != "background"
+                or item["point"] not in _BACKGROUND_POINTS[source]
+                or not re.fullmatch("[a-f0-9]{32}", item["id"])
+                or type(item["observed"]) is not int or not -15 <= time.time()-item["observed"] < 7200
+                or not isinstance(item["pair"], list) or len(item["pair"]) != 2
+                or not all(re.fullmatch("[a-f0-9]{64}", part) for part in item["pair"])):
+            abort(400)
+        cfg = json.loads((Path(__file__).parent / "ambulance_bot/shadow-sites.json").read_text(
+            "utf-8-sig"))[source]
+        if (item["revision"] != cfg["revision"] or item["version"] != cfg["version"]
+                or item["point"] not in cfg["points"]):
+            abort(409)
+        server = json.loads(worker_server_identity_file().read_text("utf-8-sig"))
+        if (not server.get("instance_id") or item["server"] != server["instance_id"]
+                or not _background_idle(source, item["version"], item["server"])):
+            abort(409)
+        folder = artifacts_dir / "background_observation"
+        folder.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(folder / "readonly.sqlite3", timeout=.05)
+        try:
+            with db:
+                db.execute("CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, source TEXT, "
+                           "version TEXT, revision TEXT, point TEXT, observed INTEGER, control TEXT, layout TEXT)")
+                db.execute("CREATE INDEX IF NOT EXISTS latest ON evidence(source,revision,point,observed)")
+                db.execute("BEGIN IMMEDIATE")
+                values = (item["id"], source, item["version"], item["revision"],
+                          item["point"], item["observed"], *item["pair"])
+                old = db.execute("SELECT * FROM evidence WHERE id=?", (item["id"],)).fetchone()
+                if old is not None and old != values:
+                    abort(409)
+                if old is None:
+                    last = db.execute("SELECT max(observed) FROM evidence WHERE source=? AND revision=? AND point=?",
+                                      (source, item["revision"], item["point"])).fetchone()[0]
+                    if last is not None and item["observed"]-last < 7200:
+                        abort(409)
+                    db.execute("INSERT INTO evidence VALUES(?,?,?,?,?,?,?,?)", values)
+                    db.execute("DELETE FROM evidence WHERE observed<?", (int(time.time()) - 30*86400,))
+        finally:
+            db.close()
+    except (TypeError, ValueError, KeyError, AttributeError):
+        abort(400)
+    except (OSError, sqlite3.Error):
+        abort(503)
+    return jsonify(ok=True, ack=item["id"], server={"instance_id": server["instance_id"],
+                   "version": package_version(), "deployment": "nas"},
+                   received_at=datetime.now().astimezone().isoformat(timespec="seconds"))
+
+
+@app.post("/api/sinposmart/background")
+def desktop_background():
+    if not credential_sync_authorized():
+        abort(403)
+    return _receive_background("desktop")
+
+
+@app.post("/worker/background")
+def worker_background():
+    if not worker_authorized():
+        abort(403)
+    return _receive_background("worker")
+
+
 @app.get("/api/sinposmart/health")
 def sinposmart_health():
     # The public admin page has the same read-only policy; no browser-side secret.

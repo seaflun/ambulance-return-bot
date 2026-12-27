@@ -447,6 +447,8 @@ def build_worker_control_loop(
     _WORKER_CONTROL_CLIENT = client
     return worker_control.WorkerControlLoop(
         client=client,
+        background_post=post_json,
+        background_state=runtime_state.snapshot,
         worker_id=worker_id,
         package_version=current_package_version,
         package_path=lambda: str(Path(__file__).resolve().parent),

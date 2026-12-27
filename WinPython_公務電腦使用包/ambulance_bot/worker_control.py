@@ -189,8 +189,12 @@ class WorkerControlLoop:
         interval_seconds: float = 10.0,
         status_refresh_seconds: float = 60.0,
         process_started_at: str | None = None,
+        background_post: Callable | None = None,
+        background_state: Callable | None = None,
     ) -> None:
         self._client = client
+        self._background_post = background_post
+        self._background_state = background_state or snapshot
         self._worker_id = str(worker_id or "").strip()
         self._package_version = package_version
         self._package_path = package_path
@@ -285,6 +289,23 @@ class WorkerControlLoop:
                 self._write_mailbox(command, request_route)
             except Exception as exc:
                 print(f"[worker-control] mailbox write deferred: {exc}", flush=True)
+        if self._background_post and self._worker_id == "sinposmart-duty-desk":
+            try:
+                from . import site_observation
+                if (not _request_route_is_verified(request_route) or response.get("ok") is not True
+                        or response.get("server", {}).get("instance_id") != request_route.instance_id
+                        or command or current.disabled or waiting or payload.get("state") != "idle"):
+                    site_observation.background_cancel()
+                else:
+                    baseline = self._background_state()
+                    site_observation.background_tick(
+                        self._host_id, request_route.instance_id, payload["package_version"],
+                        lambda: baseline.state == "idle" and self._background_state() is baseline
+                        and not self.lifecycle_disabled() and not self.lifecycle_pending()
+                        and not self._mailbox_path.exists(),
+                        lambda item: self._background_post(request_route.url.rstrip("/") + "/worker/background", item))
+            except Exception:
+                pass
         return dict(response)
 
     def _receive_lifecycle(self, response: Mapping[str, object], route: object, sent_at: float) -> None:
