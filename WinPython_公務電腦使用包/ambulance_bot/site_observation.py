@@ -563,7 +563,7 @@ READ_ONLY_PAGES = {
     "consumables_login._consumable_list_ui_ready.1": (
         "#result-datatable", ("result-datatable", "result-datatable_processing")),
     "selenium_local._wait_for_case_query_page.2": (
-        "select[name=pageSelect]", ("_btnQuery", "pageSelect", "selectedPage")),
+        "select[name=pageSelect], body:not(:has(select[name=pageSelect])):has(#_btnQuery) input#selectedPage[type=hidden][value='0']", ("_btnQuery", "pageSelect", "selectedPage")),
 }
 _IDLE_SCRIPT = """
 if (document.readyState !== 'complete' || !document.body ||
@@ -661,6 +661,51 @@ def _remember(driver, key, marker, root):
         return
 
 
+_CASE_POINT = "selenium_local._wait_for_case_query_page.2"
+_deferred = {}
+_CASE_PROOF = """
+try {
+    if (!value || document.readyState !== 'complete' ||
+        !document.getElementById('_btnQuery') ||
+        document.querySelector('input[type=password], [aria-busy=true], dialog[open], ' +
+                               '[aria-modal=true], #_btnSave, #_btnInsert, [contenteditable=true]')) return value;
+    const markers = document.querySelectorAll(SELECTOR);
+    if (markers.length !== 1) return value;
+    const marker = markers[0];
+    const structure = [marker.tagName, marker.type, marker.disabled, marker.hidden];
+    const layout = [marker.parentElement.tagName, !!document.getElementById('selectedPage'),
+                    !!document.querySelector('select[name=pageSelect]')];
+    return {business: value, stamp: performance.timeOrigin,
+            shape: [JSON.stringify(structure), JSON.stringify(layout)]};
+} catch (_) { return value; }
+""".replace("SELECTOR", json.dumps(READ_ONLY_PAGES[_CASE_POINT][0]))
+
+
+def case_page_read(driver, script, *args):
+    """Keep business data outside the observer. No second command or page navigation."""
+    if (type(getattr(driver, "session_id", None)) is not str
+            or os.getenv("SINPOSMART_OBSERVATION_OFF") == "1" or installed() is None):
+        return driver.execute_script(script, *args)
+    wrapped = "const value = (function(){" + script + "}).apply(null, arguments);" + _CASE_PROOF
+    result = driver.execute_script(wrapped, *args)
+    if not isinstance(result, dict) or set(result) != {"business", "stamp", "shape"}:
+        return result
+    try:
+        import time
+        from urllib.parse import urlsplit
+        url = urlsplit(driver.service.service_url)
+        stamp, shape = result["stamp"], result["shape"]
+        if (url.scheme == "http" and url.port and url.netloc in {f"localhost:{url.port}", f"127.0.0.1:{url.port}"}
+                and re.fullmatch("[a-fA-F0-9-]{16,64}", driver.session_id)
+                and type(stamp) in (float, int) and stamp > 0 and isinstance(shape, list) and len(shape) == 2
+                and all(type(s) is str and 0 < len(s) < 160 for s in shape)):
+            _pages[_CASE_POINT] = (monotonic(), url.port, driver.session_id, stamp, None)
+            _deferred[_CASE_POINT] = (int(time.time()), [sha256(s.encode()).hexdigest() for s in shape])
+    except Exception:
+        pass
+    return result["business"]
+
+
 class _PageReader:
     def __init__(self, page):
         self.page = page
@@ -673,10 +718,14 @@ class _PageReader:
         if script != _IDLE_SCRIPT:
             return None
         refs = [{"element-6066-11e4-a52e-4f735466cecf": s} for s in (root, marker)]
+        pinned = _PINNED
+        if marker is None:
+            refs = [root]
+            pinned = "if (performance.timeOrigin !== arguments[4]) return null;" + _IDLE_SCRIPT
         conn = HTTPConnection("127.0.0.1", port, timeout=.25)
         try:
             conn.request("POST", "/session/" + session + "/execute/sync",
-                         json.dumps(dict(script=_PINNED, args=list(args)+refs)).encode(),
+                         json.dumps(dict(script=pinned, args=list(args)+refs)).encode(),
                          {"Content-Type": "application/json"})
             response = conn.getresponse()
             if response.status == 200:
@@ -732,7 +781,7 @@ def _background_once(epoch, server, version, idle, send):
         if not valid():
             return
         path = _queue_path().with_suffix(".background.sqlite3")
-        if not _pages and not path.is_file():
+        if not _pages and not _deferred and not path.is_file():
             return
         sampler = installed()
         if sampler is None or (Path(__file__).resolve().parent.parent / "VERSION.txt").read_text(
@@ -776,13 +825,26 @@ def _background_once(epoch, server, version, idle, send):
                         db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?)",
                                    (point, revision, server, now, json.dumps(item)))
                     break
+            if item is None and valid():
+                cached = _deferred.get(_CASE_POINT)
+                queued = rows.get("deferred:" + _CASE_POINT)
+                live = rows.get(_CASE_POINT)
+                if (cached and 0 <= now - cached[0] < 1800
+                        and (not queued or now - queued[0] >= 7200)
+                        and (not live or now - live[0] >= 7200)):
+                    item = dict(realm="deferred", point=_CASE_POINT, pair=cached[1], source=_SOURCE,
+                                version=version, revision=revision, server=server,
+                                observed=cached[0], id=uuid4().hex)
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO samples VALUES(?,?,?,?,?)",
+                                   ("deferred:" + _CASE_POINT, revision, server, now, json.dumps(item)))
             if item and valid():
                 ack = send(item)
                 if (ack.get("ok") is True and ack.get("ack") == item["id"]
                         and ack.get("server", {}).get("instance_id") == server):
                     with db:
                         db.execute("UPDATE samples SET body=NULL WHERE point=? AND body=?",
-                                   (item["point"], json.dumps(item)))
+                                   (("deferred:" if item["realm"] == "deferred" else "") + item["point"], json.dumps(item)))
     except Exception:
         pass
     finally:

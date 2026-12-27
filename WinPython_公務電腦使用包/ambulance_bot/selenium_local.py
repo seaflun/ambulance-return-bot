@@ -5450,7 +5450,7 @@ def _wait_for_case_query_page(
         )
     _site.probe(driver, "selenium_local._wait_for_case_query_page.2", ('_btnQuery', 'pageSelect', 'selectedPage'))
     state = WebDriverWait(driver, 12).until(
-        lambda current: current.execute_script(
+        lambda current: _site.case_page_read(current,
             r"""
             if (document.readyState !== 'complete' || !document.getElementById('_btnQuery')) return null;
             const text = document.body ? document.body.innerText : '';

@@ -41,6 +41,41 @@ def _ready_single_page_query(test):
 
 
 class ConsumablesLoginTests(unittest.TestCase):
+    def test_only_missing_case_can_requery_once_before_detail(self):
+        module = consumables_login_module
+        missing = module._NoMatchingConsumableRow("missing")
+        request = Mock(case_id="20260713080500001")
+        for errors, expected, refresh in [
+            ([["link"]], ["link"], 0),
+            ([missing, ["link"]], ["link"], 1),
+            ([missing, missing], None, 1),
+            ([RuntimeError("inconsistent")], None, 0),
+        ]:
+            with self.subTest(expected=expected, refresh=refresh), patch.object(
+                module, "_find_consumable_detail_hrefs", side_effect=errors,
+            ) as find, patch.object(module, "_prepare_consumable_list_snapshot", return_value=True) as query, \
+                    patch.object(module.time, "sleep"):
+                if expected:
+                    self.assertEqual(module._lookup_consumable_records(Mock(), request, Mock(), None, None), expected)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        module._lookup_consumable_records(Mock(), request, Mock(), None, None)
+                self.assertEqual(query.call_count, refresh)
+                self.assertEqual(find.call_count, len(errors))
+
+    def test_missing_case_cancel_or_refresh_failure_never_opens_detail(self):
+        module = consumables_login_module
+        with patch.object(module, "_find_consumable_detail_hrefs",
+                          side_effect=module._NoMatchingConsumableRow("missing")) as find, \
+                patch.object(module, "_prepare_consumable_list_snapshot", return_value=False) as query, \
+                patch.object(module.time, "sleep"):
+            for case, cancel in [("", None), ("20260713080500001", Mock(side_effect=RuntimeError("cancel"))),
+                                 ("20260713080500001", None)]:
+                with self.assertRaises(RuntimeError):
+                    module._lookup_consumable_records(Mock(), Mock(case_id=case), Mock(), cancel, None)
+            self.assertEqual(query.call_count, 1)
+            self.assertEqual(find.call_count, 3)
+
     def test_sso_official_lock_banner_without_alert_class_switches_to_backup_once(self):
         from ambulance_bot.duty_credentials import DutyCredential
 

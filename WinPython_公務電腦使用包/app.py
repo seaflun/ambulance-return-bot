@@ -1628,7 +1628,10 @@ def _receive_background(source):
         item = json.loads(request.stream.read(2049))
         if (not isinstance(item, dict) or set(item) != {
                 "source", "point", "version", "revision", "observed", "server", "pair", "realm", "id"}
-                or item["source"] != source or item["realm"] != "background"
+                or item["source"] != source or item["realm"] not in ("background", "deferred")
+                or (item["realm"] == "deferred" and item["point"] != {
+                    "desktop": "duty_rehearsal.case_query_pages.1",
+                    "worker": "selenium_local._wait_for_case_query_page.2"}[source])
                 or item["point"] not in _BACKGROUND_POINTS[source]
                 or not re.fullmatch("[a-f0-9]{32}", item["id"])
                 or type(item["observed"]) is not int or not -15 <= time.time()-item["observed"] < 7200
@@ -1652,7 +1655,8 @@ def _receive_background(source):
             abort(409)
         folder = artifacts_dir / "background_observation"
         folder.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(folder / "readonly.sqlite3", timeout=.05)
+        database = "deferred.sqlite3" if item["realm"] == "deferred" else "readonly.sqlite3"
+        db = sqlite3.connect(folder / database, timeout=.05)
         try:
             with db:
                 db.execute("CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, source TEXT, "

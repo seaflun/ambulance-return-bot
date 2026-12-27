@@ -184,7 +184,7 @@ def _open_consumable_record_for_task(
         _open_consumable_maintenance_page(driver, wait)
     if progress is not None:
         progress("查詢案件")
-    hrefs = _find_consumable_detail_hrefs(driver, request)
+    hrefs = _lookup_consumable_records(driver, request, wait, cancel_check, progress)
     if len(hrefs) > 1 and not save_consumables_record_enabled() and not _consumables_dry_run_enabled():
         raise RuntimeError("同案多患者耗材必須啟用自動儲存，否則切換頁面會遺失未送出的資料。")
     allocations = _distribute_consumables(request.consumables, len(hrefs))
@@ -818,6 +818,31 @@ def _open_consumable_detail_if_needed(driver: webdriver.Chrome, href: str) -> No
     _site.probe(driver, "consumables_login._open_consumable_detail_if_needed.open.1")
 
 
+class _NoMatchingConsumableRow(RuntimeError):
+    """Only raised before a detail link has been opened."""
+
+
+def _lookup_consumable_records(driver, request, wait, cancel_check, progress):
+    try:
+        return _find_consumable_detail_hrefs(driver, request)
+    except _NoMatchingConsumableRow:
+        if not _normalized_consumable_case_id(request.case_id):
+            raise
+        if cancel_check is not None:
+            cancel_check()
+        if progress is not None:
+            progress("清單尚無符合案件，僅重新查詢一次")
+        time.sleep(2)
+        if cancel_check is not None:
+            cancel_check()
+        if not _prepare_consumable_list_snapshot(driver, wait):
+            raise RuntimeError("耗材補查未取得當次清單，停止辨識。") from None
+    if cancel_check is not None:
+        cancel_check()
+    # Require the same independent two-read consistency check after refresh.
+    return _find_consumable_detail_hrefs(driver, request)
+
+
 def _find_consumable_detail_href(driver: webdriver.Chrome, request: AmbulanceReturnRequest) -> str:
     return _find_consumable_detail_hrefs(driver, request)[0]
 
@@ -902,7 +927,7 @@ def _find_consumable_detail_hrefs(driver: webdriver.Chrome, request: AmbulanceRe
             if matched:
                 return [matched]
         return [scored[0][1]]
-    raise RuntimeError(f"耗材列表找不到符合案件的內容列：時間={case_time or '未填'} 地址={address or '未填'}")
+    raise _NoMatchingConsumableRow("耗材列表找不到符合案件的內容列。")
 
 
 def _collect_consumable_candidates(
