@@ -220,7 +220,7 @@ def _login_once(driver: webdriver.Chrome, account: str, password: str, attempt: 
     code_input.clear()
     code_input.send_keys(code)
 
-    _site.probe(wait, "disinfect._login_once.6")
+    _site.probe(wait, "disinfect._login_once.6", target="_btnOK")
     wait.until(EC.element_to_be_clickable((By.ID, "_btnOK"))).click()
 
 

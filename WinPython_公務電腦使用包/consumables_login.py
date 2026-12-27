@@ -458,10 +458,10 @@ def _fill_login_form(
     code.clear()
     code.send_keys(digits)
 
-    _site.probe(wait, "consumables_login._fill_login_form.5")
     submit = wait.until(
         EC.element_to_be_clickable((By.CSS_SELECTOR, "form[action='/SSO/login'] input[type='submit'], button[type='submit']"))
     )
+    _site.probe(wait, "consumables_login._fill_login_form.5", target=submit)
     submit.click()
 
 

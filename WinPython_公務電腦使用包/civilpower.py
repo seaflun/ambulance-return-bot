@@ -2106,7 +2106,7 @@ def _click_dialog_row_action(driver, row, action_text: str) -> bool:
             candidate.click()
         except Exception:
             try:
-                _site.probe(driver, "civilpower._click_dialog_row_action.2")
+                _site.probe(driver, "civilpower._click_dialog_row_action.2", target=candidate)
                 clicked = driver.execute_script("arguments[0].click(); return true;", candidate)
             except Exception as exc:
                 raise RuntimeError(f"選取視窗的「{action_text}」按鈕無法點選。") from exc
@@ -2186,7 +2186,7 @@ def _confirm_dialog(driver, wait: WebDriverWait, dialog) -> None:
                 candidate.click()
             except Exception:
                 try:
-                    _site.probe(driver, "civilpower._confirm_dialog.2")
+                    _site.probe(driver, "civilpower._confirm_dialog.2", target=candidate)
                     clicked = driver.execute_script("arguments[0].click(); return true;", candidate)
                 except Exception as exc:
                     raise RuntimeError("選取視窗的確認按鈕無法點選。") from exc

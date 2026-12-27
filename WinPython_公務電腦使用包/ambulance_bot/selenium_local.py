@@ -1015,13 +1015,13 @@ class VolunteerNotConfirmed(RuntimeError):
 def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
     case_token = f"(^w^){record['case_id']}(^w^)"
     prefix = f"Submit_SetSelectedRowData(frm,'wap119.RPS04060U','{record['record_id']}{case_token}"
-    _site.probe(driver, "selenium_local._open_volunteer_edit.1", ('_btnUpdate',))
     buttons = [button for button in driver.find_elements(By.ID, "_btnUpdate")
                if case_token in (button.get_dom_attribute("onclick") or "")]
     if len(buttons) != 1 or not buttons[0].get_dom_attribute("onclick").strip().startswith(prefix):
         raise RuntimeError("原案件修改列不唯一或紀錄編號不符。")
     if buttons[0].get_attribute("value") != "修改":
         raise RuntimeError("無法唯一定位原工作紀錄修改按鈕。")
+    _site.probe(driver, "selenium_local._open_volunteer_edit.1", ('_btnUpdate',), target=buttons[0])
     buttons[0].click()
     _site.probe(driver, "selenium_local._open_volunteer_edit.2")
     WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
@@ -1043,10 +1043,10 @@ def _open_volunteer_edit(driver, record: dict[str, str], updated: str) -> None:
 
 
 def _save_volunteer_update(driver) -> None:
-    _site.probe(driver, "selenium_local._save_volunteer_update.1", ('_btnSave',))
     buttons = driver.find_elements(By.ID, "_btnSave")
     if len(buttons) != 1 or buttons[0].get_attribute("value") != "儲存":
         raise RuntimeError("無法唯一定位修改頁儲存按鈕。")
+    _site.probe(driver, "selenium_local._save_volunteer_update.1", ('_btnSave',), target=buttons[0])
     buttons[0].click()
     _site.probe(driver, "selenium_local._save_volunteer_update.2")
     WebDriverWait(driver, 12).until(EC.staleness_of(buttons[0]))
@@ -2029,7 +2029,7 @@ def _query_duty_work_logs_once(
     if cancel_check:
         cancel_check()
     observe_control(driver, "duty_work_log")
-    _site.probe(driver, "selenium_local._query_duty_work_logs_once.3", ('_btnQuery',))
+    _site.probe(driver, "selenium_local._query_duty_work_logs_once.3", ('_btnQuery',), target="_btnQuery")
     query_button = driver.find_element(By.ID, "_btnQuery")
     try:
         _click_by_text_or_id(driver, ["_btnQuery"], ["查詢"])
@@ -3441,7 +3441,7 @@ def _load_vehicle_mileage_month(
             )(current)
             if not button:
                 return False
-            _site.probe(current, "selenium_local.click_query_when_ready.1", ('grid',))
+            _site.probe(current, "selenium_local.click_query_when_ready.1", ('grid',), target=button)
             previous_rows[:] = current.find_elements(By.CSS_SELECTOR, "#grid tbody")
             button.click()
             observe_mileage_button(button)
@@ -4250,7 +4250,7 @@ def _click_disinfection_save(
     _assert_automation_write_allowed()
     if cancel_check is not None:
         cancel_check()
-    _site.probe(driver, "selenium_local._click_disinfection_save.1", ('_btnSave',))
+    _site.probe(driver, "selenium_local._click_disinfection_save.1", ('_btnSave',), target="_btnSave")
     clicked = bool(
         driver.execute_script(
             """

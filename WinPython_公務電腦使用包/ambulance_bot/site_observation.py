@@ -37,6 +37,15 @@ function identity(raw) {
     return (hash >>> 0).toString(36);
 }
 const knownSelectors = arguments[0];
+// Only the operation can select a target. Structural anchors are not click targets.
+const requested = arguments[2];
+let target = null;
+if (typeof requested === 'string' && requested && requested.length <= 160) {
+    const found = document.querySelectorAll('#' + CSS.escape(requested));
+    if (found.length === 1) target = found[0];
+} else if (requested instanceof Element && requested.ownerDocument === document && requested.isConnected) {
+    target = requested;
+}
 const deadline = performance.now() + 12;
 const structural = new Set(['form','fieldset','legend','nav','header','main','section',
     'article','table','thead','th','iframe','dialog','ul','ol']);
@@ -74,13 +83,13 @@ function actionState(el) {
         (el.hasAttribute('form') && 'form' in el && !el.form)) return 'target';
     return '';
 }
-const ranks = {'':0, blocked:1, covered:2, target:3, busy:4};
+let ordinal = 0;
 let reason = '';
 let node, count = 0;
 while ((node = items.nextNode())) {
     if (++count > 12000 || (!(count % 128) && performance.now() > deadline)) return null;
     const tag = node.localName;
-    if (skipMenu) {
+    if (skipMenu && node !== target) {
         const menu = node.closest(navigation);
         if (menu && !menus.has(menu))
             menus.set(menu, !menu.closest('main,form,[role="main"]') &&
@@ -91,11 +100,12 @@ while ((node = items.nextNode())) {
     if ((tag === 'input' && node.type !== 'hidden') || tag === 'button' || tag === 'select' ||
         tag === 'textarea' || (tag === 'a' && node.hasAttribute('href')) || role === 'button' ||
         role === 'combobox' || node.getAttribute('contenteditable') === 'true') {
-        const action = tag === 'button' || role === 'button' ||
-            (tag === 'input' && ['button','submit','reset','image'].includes(node.type));
+        const action = node === target;
         const signal = action ? actionState(node) : '';
-        if (ranks[signal] > ranks[reason]) reason = signal;
-        const state = signal ? ':' + signal : '';
+        if (signal) reason = signal;
+        ++ordinal;
+        // Bind an anomaly to this control, including unnamed sibling buttons.
+        const state = signal ? ':' + signal + ':' + ordinal : '';
         if (action && performance.now() > deadline) return null;
         controls.add([tag, node.getAttribute('type') || '', node.hasAttribute('onclick'),
                       identity(node.id), identity(node.getAttribute('name'))].join(':') + state);
@@ -313,7 +323,7 @@ def attach(payload):
             payload["site_shadow"]["generation"] = batch.sampler.generation
 
 
-def probe(driver, key, anchors=()):
+def probe(driver, key, anchors=(), *, target=None):
     active = _current.get()
     if not active:
         sampler = installed()
@@ -322,7 +332,7 @@ def probe(driver, key, anchors=()):
             token = _active_batch.set(batch)
             try:
                 with Book().session("unbound"):
-                    if not probe(driver, key, anchors):
+                    if not probe(driver, key, anchors, target=target):
                         return
                     payload = {}
                     attach(payload)
@@ -344,11 +354,12 @@ def probe(driver, key, anchors=()):
     try:
         if not callable(getattr(driver, "execute_script", None)):
             driver = getattr(driver, "_driver", None) or getattr(driver, "parent", None)
-        signals = driver.execute_script(_SCRIPT, list(anchors))
+        args = (list(anchors), False, target) if target is not None else (list(anchors),)
+        signals = driver.execute_script(_SCRIPT, *args)
     except Exception:  # noqa: BLE001 - Optional telemetry must never interrupt a duty operation.
         signals = None
     signal = None
-    if isinstance(signals, list) and len(signals) == 3 and signals[2] in _ACTION_STATES:
+    if target is not None and isinstance(signals, list) and len(signals) == 3 and signals[2] in _ACTION_STATES:
         signal = signals[2]
         signals = signals[:2]
     record(key, signals)
