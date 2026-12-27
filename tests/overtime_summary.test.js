@@ -399,6 +399,42 @@ test("同一訓練只改一日會拆分，整組改字或還原後合併，原�
     assert.equal(notesText([check("","")]),"甲\t12/01、03\t輪休公假 "+title);
   }
 });
+test("編輯備註按鈕逐列對應內勤連休及一般公假，保留各自的日期欄位",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[];
+  const el=(tag,text)=>({tag,text,children:[],classList:{toggle(){}},
+    append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
+    get childElementCount(){return this.children.filter(v=>v.tag).length;},
+    setAttribute(k,v){this[k]=v;},focus(){},showModal(){this.open=true;},close(){this.open=false;}});
+  const ctx={el,$:id=>nodes[id]??=el(id),tab:"0",noteRows,notesText,personLink:()=>el("a"),Option:function(){},
+    document:{body:{dataset:{otRole:"operator"}}},current:{job:"job",stamp:7,state:"done"},
+    month:()=>"115-12",reload:()=>{},api:async(path,payload)=>calls.push(payload)};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function editAnnotation("),src.indexOf("function personLink("))+
+    src.slice(src.indexOf("function teamReport("),src.indexOf("let reasonTarget")),ctx);
+  const label={span:"12/01-12/07",text:"內勤連休",ref:"range",revision:1,start:"2026-12-01",end:"2026-12-07",
+    original:["2026-12-01","2026-12-07"]};
+  const group=[{p,events:[[1,label.text,label.span,label],[8,"公假","12/08",null,{ref:"day",date:"12/08",original:"公假"}]]}];
+  const buttons=cell=>cell.tag==="button"?[cell]:(cell.children||[]).flatMap(buttons);
+  const render=()=>{ctx.teamReport(group);return nodes.preview.children[1].children.map(buttons);};
+  const rows=render();
+  assert.deepEqual(rows.map(row=>row.map(b=>b.text)),[["編輯備註"],["編輯備註"]]);
+  rows[1][0].onclick();
+  assert.equal(nodes.publicNoteFields.hidden,false);
+  assert.equal(nodes.publicNoteRange.hidden,true);
+  assert.equal(nodes.officeDates.hidden,true);
+  nodes.annotationCancel.onclick();
+  rows[0][0].onclick();
+  assert.equal(nodes.publicNoteFields.hidden,true);
+  assert.equal(nodes.officeDates.hidden,false);
+  assert.equal(nodes.officeStart.value,label.start);
+  nodes.officeEnd.value="2026-12-06";
+  nodes.officeText.value="調整連休";
+  await nodes.annotationSave.onclick();
+  assert.deepEqual({...calls[0]},{action:"officeNote",month:"115-12",job:"job",stamp:7,ref:"range",revision:1,
+    text:"調整連休",start:label.start,end:"2026-12-06"});
+  ctx.document.body.dataset.otRole="viewer";
+  assert.deepEqual(render(),[[],[]]);
+});
 test("公假編輯預設只改首日，可選整組還原，切月與重複送出受阻",async()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],buttons=[];

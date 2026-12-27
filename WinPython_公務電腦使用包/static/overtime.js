@@ -1328,10 +1328,10 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
   if(!edits?.length&&!item?.ref)return;
   if(stop&&item.use)cell.append(el("small","　手動："+item.use+(item.conflict?"（與來源衝突，請核對）":"")));
   if(document.body.dataset.otRole==="viewer")return;
-  const button=el("button",edits?"修改文字":leave?(item.text?"管理請假時段":"設定請假時段"):stop?(item.use?"管理用途":"設定用途"):"修改日期與文字","restReasonLink");
-  if(edits){
+  const button=el("button",leave?(item.text?"管理請假時段":"設定請假時段"):stop?(item.use?"管理用途":"設定用途"):"編輯備註","restReasonLink");
+  if(edits||office){
     button.className="publicNoteEdit";
-    button.setAttribute("aria-label",p.name+" "+item.span+" 公假備註，修改文字");
+    button.setAttribute("aria-label","編輯備註，"+p.name+" "+item.span+(edits?" 公假":" 內勤連休"));
   }
   button.type="button";
   button.disabled=["queued","running"].includes(current.state);
@@ -2166,20 +2166,14 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      const labels=rows.map(row=>row[3]).filter(label=>label?.ref);
-      rows.forEach(([day,bodyText,date,,edits],i)=>{
+      rows.forEach(([day,bodyText,date,label,edits],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         const actions=el("div",undefined,"noteActions");
         if(!edits&&bodyText.startsWith("停休")&&estimatedStop(r.p,day))actions.append(el("small","工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
-        if(i===rows.length-1&&document.body.dataset.otRole!=="viewer"){
-          for(const label of labels){
-            editAnnotation(actions,r.p,label);
-            if(labels.length>1)actions.lastElementChild.prepend(label.span+" ");
-          }
-        }
+        else if(label?.ref)editAnnotation(actions,r.p,label);
         if(actions.childElementCount){
           const line=el("div",undefined,"noteWithActions");
           line.append(el("span",bodyText),actions);
