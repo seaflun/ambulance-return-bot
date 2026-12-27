@@ -164,7 +164,7 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #preview.notesTable .noteActions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:4px 12px;margin-left:auto}
 #preview.notesTable .noteActions button{padding-block:0;line-height:inherit}
 #preview.notesTable th:first-child{width:130px}
-#preview.notesTable th:nth-child(2){width:125px}
+#preview.notesTable th:nth-child(2){width:clamp(210px,15vw,260px)}
 #preview.notesTable td:nth-last-child(2){white-space:normal;overflow-wrap:normal;line-break:strict}
 #preview .unitBadge{font-size:11px;margin:0;padding:0 2px}
 #annotation{width:min(520px,90vw)}
