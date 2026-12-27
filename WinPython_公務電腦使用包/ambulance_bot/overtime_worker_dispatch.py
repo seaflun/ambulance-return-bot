@@ -286,6 +286,15 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if not row and data.get("daily") is True and not db.execute(
             "SELECT 1 FROM months WHERE state='queued'").fetchone():
         row = schedule_query(db, now, names)
+    if not row and independent and names and data.get("sheetPreview") is True:
+        # Use the existing read-only sheet reader without replacing the shared team review.
+        source=db.execute("SELECT month,job FROM preview_sources WHERE state='queued' AND created>? "
+                          "ORDER BY created LIMIT 1",(now-90,)).fetchone()
+        if source:
+            lease=secrets.token_hex(24)
+            db.execute("UPDATE preview_sources SET state='running',lease=? WHERE job=?",(lease,source["job"]))
+            return response(task=dict(action="preview",mode="sheet",month=source["month"],leader=names[0],
+                                      job=source["job"],lease=lease,sheetRoster=[]))
     if not row:
         return response(task=None)
     command = json.loads(row["command"])

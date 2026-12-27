@@ -66,6 +66,7 @@ async function books(action="books"){
     if(seq===bookSeq){
       bookBusy=false;queryState();
       if(action!=="roster"&&data())overview();
+      else if(action!=="roster"&&current.dutyPreview)refreshPreviewSources();
     }
   }
 }
@@ -1055,13 +1056,33 @@ function openMonth(){
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
   clearBooks();books();reload();
 }
+async function refreshPreviewSources(){
+  const report=current.dutyPreview,period=month(),seq=version,selection=bookSeq;
+  if(!report||data()||bookBusy||document.body.dataset.otRole==="viewer"||
+     ["queued","running"].includes(current.state))return;
+  const active=()=>seq===version&&period===month()&&selection===bookSeq&&current.dutyPreview===report;
+  const show=(value,status)=>renderDutySummary({...value,sourceStatus:status});
+  show(report,"正在核對當月 Excel 與 GSheet，暫時顯示上次預覽…");
+  try{
+    let request;
+    for(let i=0;i<50&&active();i++){
+      const result=await api("month",{month:period,action:"previewSources",updated:report.updated,request});
+      if(!active())return;
+      if(result.preview)show(result.preview,result.excel+" · "+result.sheet);
+      if(!result.pending)return;
+      request=result.request;
+      await new Promise(resolve=>setTimeout(resolve,2000));
+    }
+  }catch{}
+  if(active())show(report,"本次班表未能核對，保留上次預覽。請重新搜尋勤務表。");
+}
 function renderDutySummary(report){
   const box=$("dutySummary");
   box.replaceChildren();
   box.hidden=!report;
   if(!report)return;
   const {people,source,red,missing,referenceAt,referenceStale}=report;
-  const basis=referenceStale&&source==="GSheet"?"上次 GSheet":source;
+  const basis=referenceStale&&source?"上次 "+source:source;
   const period=month(),[year,m]=period.split("-").map(Number);
   const stamp=new Date(report.updated*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false});
   const records=people.map(p=>{
@@ -1071,9 +1092,11 @@ function renderDutySummary(report){
       if(d){notes.get(text).push(d);days.add(d);}
     }
     if(source&&!p.matched)note("姓名待核");
+    if(p.sheetMissing)note("GSheet 名冊缺少此人");
     if(!p.top.some(Boolean))note("全月空白");
     p.top.forEach((v,i)=>{
       if(p.warnings[i+1])note(p.warnings[i+1],i+1);
+      if(p.sheetDifferences?.[i+1])note("與 Excel 不同，GSheet 排 "+p.sheetDifferences[i+1],i+1);
       if(p.differences[i+1])note(basis+" 排 "+p.differences[i+1],i+1);
     });
     return {p,notes,days};
@@ -1085,15 +1108,17 @@ function renderDutySummary(report){
   if(missing.length)records.sort((a,b)=>(a.p.number??1000)-(b.p.number??1000));
   const flagged=records.filter(v=>v.notes.size),head=el("div",undefined,"dutyHeader");
   const intro=el("div"),title=el("h2",year+" 年 "+m+" 月　預排預覽");
-  title.append(el("span",source==="Excel"?"Excel 正式班表":source?basis+" 暫排":"尚無基準表","sourcePill"));
+  title.append(el("span",source==="Excel"?basis+" 正式班表":source?basis+" 暫排":"尚無基準表","sourcePill"));
   intro.append(title,el("small","勤務第一列 · "+stamp+" 回查　｜　僅供比對，未查核實際差勤與工時"));
+  if(report.sourceStatus)intro.append(el("div",report.sourceStatus,"dutySources"));
+  if(report.sheetExtra?.length)intro.append(el("div","僅 GSheet 名冊列出 "+report.sheetExtra.join("、"),"opWarn"));
   const controls=el("div",undefined,"dutySegment");
   const all=el("button","全隊 "+records.length),alert=el("button","待核對 "+flagged.length);
   controls.append(all,alert);head.append(intro,controls);box.append(head);
   if(!red)box.append(el("p","缺少辦公日曆，內勤連假待核。","opWarn"));
   if(referenceStale){
     const when=referenceAt?new Date(referenceAt*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"時間未知";
-    box.append(el("p",source?"本次 GSheet 基準未能核對，暫用上次資料（"+when+"）比對。請重新讀取後再判斷差異。":
+    box.append(el("p",source?"本次班表未能核對，暫用上次資料（"+when+"）比對。請重新讀取後再判斷差異。":
       "本次 GSheet 基準未能核對，僅顯示勤務資料。","opWarn"));
   }
   const scroll=el("div",undefined,"dutyScroll"),table=el("table"),tr=el("tr"),thead=el("thead"),body=el("tbody");
@@ -1138,7 +1163,7 @@ function renderDutySummary(report){
       p.top.forEach((v,i)=>{
         const d=i+1,cell=el("td"),problem=days.has(d);
         const pill=el(problem?"button":"span",v||"·",problem?"check":/^[○⊙]|^連○/.test(v)?"off":/^休/.test(v)?"work":"leave");
-        pill.title=[p.name+" "+d+" 日",v||"空白",p.warnings[d],p.differences[d]?basis+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
+        pill.title=[p.name+" "+d+" 日",v||"空白",p.warnings[d],p.sheetDifferences?.[d]?"GSheet 排 "+p.sheetDifferences[d]:"",p.differences[d]?basis+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
         if(problem){pill.setAttribute("aria-label",pill.title);pill.onclick=()=>label.click();}
         if(v.length>2)pill.classList.add("longCode");
         cell.append(pill);row.append(cell);
@@ -1188,6 +1213,7 @@ async function reload(poll=false){
     queryState();
     $("transfer").disabled=busy||!data();
     renderDutySummary(current.dutyPreview);
+    if(current.dutyPreview&&!poll)refreshPreviewSources();
     $("empty").hidden=!!data()||busy||!!current.dutyPreview;
     $("results").hidden=!data();placeTools();
     if(data()){

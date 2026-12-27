@@ -533,7 +533,7 @@ _SCHEMA_CHECK = """
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
-        'travel_review','training_periods','unit_months','ot_users','ot_sessions','monthly_annotations','duty_preview','preplan_history','smart_history','ot_operations','ot_observed'
+        'travel_review','training_periods','unit_months','ot_users','ot_sessions','monthly_annotations','duty_preview','preview_sources','preplan_history','smart_history','ot_operations','ot_observed'
     ) OR (type = 'index' AND tbl_name = 'notice_images'
           AND name IN ('ot_notice_queue','ot_notice_unsaved'))
 """
@@ -542,8 +542,10 @@ _SCHEMA_CHECK = """
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
     # Application tables and the two partial notice indexes.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 36:
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 37:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS preview_sources (month TEXT PRIMARY KEY,job TEXT UNIQUE, "
+               "lease TEXT,state TEXT,created INTEGER,checked INTEGER,payload TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS smart_history (job TEXT,token TEXT,month TEXT,stamp INTEGER,actor TEXT,"
                "source TEXT,label TEXT,result TEXT,PRIMARY KEY(job,token))")
     db.execute("CREATE TABLE IF NOT EXISTS preplan_history (job TEXT PRIMARY KEY,month TEXT NOT NULL,"
@@ -618,6 +620,16 @@ def _poll_payload(month, known, values, progress):
     return dict(values, progress=progress)
 
 
+def preview_comparison(db,month,saved,storage):
+    try:
+        red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[month]
+        if not isinstance(red,list) or not red or not all(type(i)==int and 1<=i<=31 for i in red):
+            red = None
+    except (OSError,ValueError,KeyError,TypeError):
+        red = None
+    return preview_report(month,saved,red,hour_limits(db,month),adjacent_rows(db,month))
+
+
 def _make_month_reader(storage, logger, response):
     # One immutable pair per app, never a report, name or session. A race can only cause a miss.
     previous_report = None
@@ -630,13 +642,7 @@ def _make_month_reader(storage, logger, response):
             # cancellations advance the job clock, not the saved report stamp.
             if not saved or (row and row["result"] and saved["updated"]<=(row["stamp"] or 0)):
                 return None
-            try:
-                red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[month]
-                if not isinstance(red,list) or not red or not all(type(i)==int and 1<=i<=31 for i in red):
-                    red = None
-            except (OSError,ValueError,KeyError,TypeError):
-                red = None
-            return preview_report(month,saved,red,hour_limits(db,month),adjacent_rows(db,month))
+            return preview_comparison(db,month,saved,storage)
 
         if not row:
             return response(state="empty", limits=hour_limits(db, month), annual=annual_rule(db, month),
@@ -1668,6 +1674,74 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 title = month+(" 年度累計" if annual else " 全隊")
                 return response(workbook=base64.b64encode(stop_workbook(report,title)).decode("ascii"))
             return response(report=report)
+        if data.get("action")=="previewSources":
+            now=int(time.time())
+            ticket=data.get("request")
+            def source_snapshot(db):
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"previewSources")
+                saved=saved_preview(db,month)
+                row=db.execute("SELECT stamp,result,state FROM months WHERE month=?",(month,)).fetchone()
+                if (not saved or saved["updated"]!=data.get("updated") or
+                        row and (row["state"] in ("queued","running") or
+                                 row["result"] and (row["stamp"] or 0)>=saved["updated"])):
+                    abort(409)
+                return saved
+            with transaction(read_at=now if ticket else None,snapshot_only=True) as db:
+                saved=source_snapshot(db)
+                ref=db.execute("SELECT * FROM preview_sources WHERE month=?",(month,)).fetchone()
+                if ticket:
+                    if not ref or ref["job"]!=ticket:
+                        abort(409)
+                else:
+                    if deployment_hold(db,storage()/"overtime"/"maintenance",now):
+                        abort(503)
+                    if not ref or ref["state"] not in ("queued","running") or ref["created"]<=now-90:
+                        ticket=secrets.token_hex(16)
+                        db.execute("INSERT OR REPLACE INTO preview_sources VALUES(?,?,'','queued',?,0,'')",
+                                   (month,ticket,now))
+                        ref=db.execute("SELECT * FROM preview_sources WHERE month=?",(month,)).fetchone()
+                    ticket=ref["job"]
+                pending=ref["state"] in ("queued","running") and ref["created"]>now-90
+                if pending and data.get("request"):
+                    return response(request=ticket,pending=True)
+                sheet=json.loads(ref["payload"]) if ref["state"]=="done" else None
+                name,files,folder=book_list(db,month)
+            if pending and name not in files:
+                return response(request=ticket,pending=True)
+            excel=None
+            status="尚無 Excel" if not files else "請選擇 Excel 勤務表"
+            if name in files:
+                try:
+                    raw=book_bytes(folder,name)
+                    excel=preview_rotation(raw,month)
+                    status="Excel 已核對"
+                except (WorkbookProblem,HTTPException,OSError,ValueError,KeyError,IndexError,TypeError):
+                    status="Excel 無法核對"
+            # A display-only comparison must never change the saved duty rows or preplan baseline.
+            with transaction(read_at=now,snapshot_only=True) as db:
+                if source_snapshot(db)!=saved or book_list(db,month)!=(name,files,folder):
+                    abort(409)
+                if excel and book_bytes(folder,name)!=raw:
+                    abort(409)
+                if excel or sheet:
+                    saved.update(source="Excel" if excel else "GSheet",reference=excel or sheet,
+                                 referenceAt=now if excel else ref["checked"],referenceStale=False)
+                else:
+                    saved["referenceStale"]=True
+                report=preview_comparison(db,month,saved,storage)
+                if excel and sheet:
+                    roster={n:cells for _,n,cells in sheet}
+                    by_name={n:cells for _,n,cells in excel}
+                    for person in report["people"]:
+                        n=person["name"]
+                        if n not in roster:
+                            person["sheetMissing"]=True
+                        elif n in by_name:
+                            person["sheetDifferences"]={d:b or "上班" for d,(a,b) in
+                                enumerate(zip(by_name[n],roster[n]),1) if a!=b}
+                    report["sheetExtra"]=sorted(set(roster)-set(by_name))
+                return response(request=ticket,pending=pending,preview=report,excel=status,
+                                sheet="正在讀取 GSheet…" if pending else "GSheet 已核對" if sheet else "GSheet 未能核對")
         if data.get("action")=="previewExcel":
             now=int(time.time())
             def checked(db):
@@ -1948,6 +2022,17 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:
                 abort(400)
+            if data.get("action") in ("team_result","failed"):
+                pending=db.execute("SELECT * FROM preview_sources WHERE job=?",(job,)).fetchone()
+                if pending:
+                    if (pending["state"]!="running" or pending["lease"]!=lease or pending["created"]<=now-90):
+                        abort(409)
+                    ref=data.get("reference")
+                    ok=(data["action"]=="team_result" and data.get("outcome")=="read" and
+                        data.get("ready") is False and valid_rows(ref,pending["month"],reference=True))
+                    db.execute("UPDATE preview_sources SET state=?,lease='',checked=?,payload=? WHERE job=?",
+                               ("done" if ok else "failed",now,json.dumps(ref,ensure_ascii=False) if ok else "",job))
+                    return response()
             if data.get("action") == "book":
                 return read_worker_book(db, data, team, job, lease, response=response)
             if team and team["job"] == job:

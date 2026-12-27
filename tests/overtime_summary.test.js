@@ -3,6 +3,30 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,noteRows,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
+test("開啟預排預覽自動查詢兩份來源，跨年切換丟棄過期回覆",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const shown=[],calls=[];
+  const ctx={document:{body:{dataset:{otRole:"owner"}}},version:1,bookSeq:3,bookBusy:false,
+    current:{dutyPreview:{updated:42}},month:()=>"116-01",data:()=>null,setTimeout:fn=>fn(),
+    renderDutySummary:r=>shown.push(r),api:async(path,v)=>{
+      assert.equal(path,"month");assert.equal(v.month,"116-01");assert.equal(v.updated,42);
+      calls.push(v.action);
+      return v.request?{preview:{source:"Excel"},excel:"Excel 已核對",sheet:"GSheet 已核對"}:{pending:true,request:"a"};
+    }};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("async function refreshPreviewSources"),src.indexOf("function renderDutySummary(")),ctx);
+  await ctx.refreshPreviewSources();
+  assert.deepEqual(calls,["previewSources","previewSources"]);
+  assert.equal(shown.at(-1).sourceStatus,"Excel 已核對 · GSheet 已核對");
+  ctx.api=async()=>{ctx.month=()=>"115-12";return {preview:{source:"old"}};};
+  await ctx.refreshPreviewSources();
+  assert.equal(shown.some(r=>r.source==="old"),false);
+  ctx.document.body.dataset.otRole="viewer";
+  ctx.api=()=>assert.fail();
+  const count=shown.length;
+  await ctx.refreshPreviewSources();
+  assert.equal(shown.length,count);
+});
+
 test("智慧校正按日及番號數字排序，排除已核對分段，保留衝突與未核對列",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const ctx={};

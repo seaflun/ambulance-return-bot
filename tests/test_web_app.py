@@ -4701,6 +4701,21 @@ process.stdout.write(JSON.stringify(states));
         self.assertEqual(report["people"][0]["top"][0],"○")
         self.assertFalse(report["people"][0]["differences"])
         self.assertNotIn("result",preview_month().json)
+        def sources(**kw):
+            return preview_month("previewSources",updated=report["updated"],**kw)
+        check=sources()
+        self.assertEqual(check.status_code,200)
+        self.assertEqual(sources().json["request"],check.json["request"])
+        job=check.json["request"]
+        task=agent(**caps,sheetPreview=True).json["task"]
+        self.assertEqual((task["mode"],task["action"],task["job"]),("sheet","preview",job))
+        self.assertEqual(agent("team_result",job=job,lease="old",ready=False,outcome="read").status_code,409)
+        self.assertEqual(agent("team_result",job=job,lease=task["lease"],ready=False,outcome="read",
+                               reference=[[23,"甲",["補"]+[""]*30]]).status_code,200)
+        live=sources(request=job).json
+        self.assertEqual(live["preview"]["people"][0]["differences"],{"1":"補"})
+        self.assertEqual(live["preview"]["source"],"GSheet")
+        self.assertEqual(preview_month().json["dutyPreview"],report)
         self.assertEqual(preview_month("previewExcel",book="missing",updated=report["updated"]).status_code,409)
         self.assertEqual(report,preview_month().json["dutyPreview"])
         import openpyxl
@@ -4726,6 +4741,9 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(preview_month().json["dutyPreview"],report)
             sheet["E6"]="請"
             self.assertEqual(reread().status_code,200)
+            live=sources(request=job).json
+            self.assertEqual(live["preview"]["source"],"Excel")
+            self.assertEqual(live["preview"]["people"][0]["sheetDifferences"]["1"],"補")
             switched=preview_month().json["dutyPreview"]
             self.assertEqual(switched["source"],"Excel")
             self.assertEqual(switched["people"][0]["number"],24)

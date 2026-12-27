@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.27.1120">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.27.1120') }}</p>
+          <h3>開啟超勤預排預覽時自動比對 Excel 與 GSheet</h3>
+        </div>
+        <span class="update-card__versions">2026.12.27.1120</span>
+      </header>
+      <ul>
+        <li>開啟已有勤務第一列的預排月份時，自動搜尋當月 Excel，並由超勤 Worker 唯讀查詢當月 GSheet。尚無 Excel 時先用 GSheet 暫排核對。</li>
+        <li>兩份班表都有時以 Excel 為準，標示 GSheet 的名冊及假別差異。切換月份後忽略前一個月的回覆，查詢未完成時標示上次資料。</li>
+        <li>自動比對不會登打勤務、同步差勤或改寫預排歷史，純檢視帳號仍只顯示已保存的結果。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.27.1055">
       <header class="update-card__header">
         <div>
