@@ -163,7 +163,7 @@ test("月初預排顯示兩個主操作，查看 GSheet 收在更多，切換來
   }
   nodes.teamMode={querySelectorAll:()=>[nodes.initialMode,nodes.dutyViewMode,nodes.sheetView]};
   nodes.teamDialog={showModal(){}};
-  const ctx={$:id=>nodes[id],sheetOnly:true,revisionRun:null,setTeamSection:()=>{},teamRequest:a=>calls.push(a)};
+  const ctx={$:id=>nodes[id],sheetOnly:true,activity:null,revisionRun:null,setTeamSection:()=>{},teamRequest:a=>calls.push(a)};
   require("node:vm").runInNewContext(src.slice(src.indexOf("function openTeam("),src.indexOf('$("teamMode").onclick=')),ctx);
   ctx.openTeam(false);
   assert.equal(nodes.initialMode.value,"sheetInitial");
@@ -224,7 +224,7 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
   const nodes={}, get=id=>nodes[id]??={append(){},replaceChildren(){this.textContent="";}};
   let formats=0;
   function DateTimeFormat(...args){formats++;return new Intl.DateTimeFormat(...args);}
-  const ctx={$:get,el:()=>({setAttribute(){}}),Intl:{DateTimeFormat}};
+  const ctx={$:get,el:()=>({setAttribute(){}}),Intl:{DateTimeFormat},monthActivity(){}};
   require("node:vm").runInNewContext(src.slice(src.indexOf("const liveSteps="),src.indexOf("function openMonth(")),ctx);
   for(const [code,stage] of [["syncBase","同步基準表差勤"],["statistics","停休統計"]]){
     ctx.liveProgress({state:"running",progress:{code,started:12,changed:12,now:14}});
@@ -284,7 +284,7 @@ test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>
   let draws=0, ticks=0, elapsed=0, count=0;
   const live={state:"running",job:"job",result:{people:[{personId:"1",name:"甲"}],queried:"2026-12-16T09:00"}};
   const read=async()=>({...live,progress:{count:++count}});
-  const ctx={sameBusyReport,version:0,timer:null,current:{},selected:0,restCache:null,
+  const ctx={sameBusyReport,activity:null,version:0,timer:null,current:{},selected:0,restCache:null,
     api:read,month:()=>"115-12",data:()=>ctx.current.result,
     $:()=>({classList:{toggle(){}},querySelector:()=>({})}),placeTools(){},queryState(){},
     renderDutySummary(report){assert.equal(report,undefined);},overview(){draws++;},liveProgress(){ticks++;},error(message){errors.push(message);},
@@ -1596,4 +1596,26 @@ test("休息異動只回查指定本人，重讀來源後比對，舊工作或�
     await assert.rejects(ctx.revisionPreview(target,book,{...note,...patch}),/重新比對/);
   }
   assert.equal(calls.length,3);
+});
+
+test("作業進度分辨核對、登打與回查，不用人員順序冒充完成筆數",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function activityPhase("),src.indexOf("let activity=")),ctx);
+  const entry={number:"17",day:2,status:"處理中"};
+  assert.equal(ctx.activityPhase("同步基準表差勤","writing"),"sync");
+  assert.equal(ctx.activityPhase("重新讀取勤務基準表第一列…","writing"),"readback");
+  assert.equal(ctx.activityRow(entry,"核對 2／3　17 番"),"核對中");
+  assert.equal(ctx.activityRow(entry,"校正 17 番 2日"),"登打中");
+  assert.equal(ctx.activityRow(entry,"校正 17 番 12日"),"等待中");
+  assert.equal(ctx.activityRow(entry,"校正 117 番 2日"),"等待中");
+  assert.equal(ctx.activityRow({...entry,status:"已確認"},"校正 17 番 2日"),"已確認");
+  assert.equal(ctx.activityRow({...entry,status:"未確認"},""),"未確認");
+  assert.equal(ctx.activityWarning(29,5,false),"");
+  assert.match(ctx.activityWarning(30,5,false),/等候/);
+  assert.match(ctx.activityWarning(90,5,false),/重複/);
+  assert.match(ctx.activityWarning(10,91,false),/連線/);
+  assert.equal(ctx.activityWarning(95,95,true),"");
+  assert.match(ctx.activityWarning(91,4,false,true),/待命/);
+  assert.equal(ctx.activityRow({...entry,status:"回查不符"},""),"回查不符");
 });

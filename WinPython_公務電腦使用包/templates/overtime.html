@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-2026.12.28.2244') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-2026.12.29.0002') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-2026.12.28.2244') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-2026.12.28.2304') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-2026.12.29.0002') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -38,7 +38,19 @@
 <circle cx="442" cy="51" r="41" fill="none" stroke="#5aeaff" stroke-width="27"/>
 </g><path transform="translate(5.8 12.15) scale(.71)" fill="#5aeaff" stroke="none" d="M20 7c3 8-6 10-5 16 3-1 5-3 6-6 0 4 6 5 4 11 4-1 5-7 4-10 7 12-5 17-9 19 4-8-2-9-1-13-3 4-5 6-2 11C1 24 19 19 20 7"/></svg>
 <div>Sinpo<span>Smart</span></div></a><i class="divider"></i><div class="station">新坡分隊</div>
-  <button id="workerBadge" hidden></button><time id="taipei"></time>
+  <div id="automation" hidden>
+      <details id="schedule">
+        <summary><svg aria-hidden="true"><use href="#ot-clock"/></svg>每日更新 <span id="dailyBadge"></span></summary>
+        <div class="panel">
+          <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span>{% if not console %}<button type="button" id="restartWorker" disabled>重啟超勤</button>{% endif %}</div>
+          <small id="workerFault" hidden></small>
+          <div id="dailyState" role="status"></div>
+          <small>台灣時間每日 02:00 起 · 每次先同步差勤再讀取基準表。另同步本月 1 日至當日的停補休時數，每月 1 至 5 日加查上月整月。公務機忙碌時當日補跑</small>
+          <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
+        </div>
+      </details>
+      <button id="workerBadge" type="button" aria-controls="schedule" hidden></button>
+  </div><time id="taipei"></time>
   <button id="operationOpen" type="button" hidden><svg aria-hidden="true"><use href="#ot-clock"/></svg>操作紀錄</button>
   <button id="accountButton" hidden>帳號設定</button>
   <button id="logout" hidden><svg><use href="#lock"/></svg>登出</button></nav></header>
@@ -55,17 +67,33 @@
     {% if not console %}<button type="button" class="plain" id="switch">重設承辦密碼</button>{% endif %}
   </form>
   <div id="workspace" hidden>
+    <button type="button" id="taskDock" hidden aria-controls="taskPanel" aria-label="展開作業進度">
+      <i class="taskSignal" aria-hidden="true"></i><strong id="dockName"></strong><span id="dockStep"></span>
+      <span id="dockTime"></span><span id="dockAction">展開</span>
+    </button>
+    <dialog id="taskPanel" aria-labelledby="taskName" aria-describedby="taskStep">
+      <div class="taskHeading">
+        <i class="taskSignal" aria-hidden="true"></i>
+        <div><small id="taskPeriod"></small><h2 id="taskName"></h2></div>
+        <button type="button" id="taskFold" class="plain">縮小</button>
+      </div>
+      <div class="taskLine"><strong id="taskStep" role="status"></strong><span id="taskCount"></span></div>
+      <progress id="taskMeter" max="1" aria-label="目前階段進度"></progress>
+      <div class="taskLine taskStats"><span id="taskClock"></span><span id="taskPulse"></span></div>
+      <p id="taskAlert" hidden role="alert"></p>
+      <section id="taskDetails" hidden>
+        <div class="taskLine"><h3>逐筆登打明細</h3><span id="taskTally"></span></div>
+        <div class="taskScroll" tabindex="0" aria-label="逐筆登打與回查紀錄">
+          <table><thead><tr><th>番號</th><th>日期</th><th>原始內容</th><th>登打目標</th><th>回查結果</th></tr></thead>
+            <tbody id="taskRows"></tbody></table>
+        </div>
+      </section>
+      <div class="taskLine taskFooter"><span id="taskHint"></span><button type="button" id="taskResult" hidden>查看結果</button></div>
+    </dialog>
     <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
       <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><select aria-label="民國年" id="year"></select><select aria-label="月份" id="month"></select></div>
-        <label class="picker officer"><svg aria-hidden="true"><use href="#ot-user"/></svg>查詢幹部<select id="leader" disabled></select></label>
-        <button disabled id="query" class="primary" title="同步所選月份的差勤後查詢全隊，符合日期時另同步停補休時數"><svg aria-hidden="true"><use href="#ot-refresh"/></svg><span id="queryLabel">查詢全隊</span></button>
-        <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
-      </div>
-    </div>
-    <div id="toolHome"></div>
-    <div class="dutyTools" id="tools">
       <details id="bookMenu"><summary><svg aria-hidden="true"><use href="#ot-server"/></svg>NAS 勤務表</summary>
       <section class="panel" id="bookCard">
         <label for="bookPick"><strong>NAS 勤務表</strong></label>
@@ -74,19 +102,22 @@
         <button id="bookRefresh">重新搜尋</button><button id="bookPreview" disabled>預覽名冊</button></div>
         <small>只更新班表比對，沿用上次查詢的勤務、差勤與 GSheet 資料。</small>
       </section></details>
-      <details id="schedule">
-        <summary><svg aria-hidden="true"><use href="#ot-clock"/></svg>每日更新 <span id="dailyBadge"></span></summary>
-        <div class="panel">
-          <div class="worker-row"><span id="workerState" role="status">等待超勤 Worker</span>{% if not console %}<button type="button" id="restartWorker" disabled>重啟超勤</button>{% endif %}</div>
-          <small id="workerFault" hidden></small>
-          <div id="dailyState" role="status"></div>
-          <small>台灣時間 · 每次先同步差勤再讀取基準表。另同步本月 1 日至當日的停補休時數，每月 1 至 5 日加查上月整月。公務機忙碌時當日補跑</small>
-          <div class="row"><button id="enableDaily" disabled>啟用每日更新</button><button hidden id="disableDaily">停用</button></div>
+        <label class="picker officer"><svg aria-hidden="true"><use href="#ot-user"/></svg>查詢幹部<select id="leader" disabled></select></label>
+        <div class="queryGroup">
+          <button disabled id="query" class="primary" title="同步所選月份的差勤後查詢全隊，符合日期時另同步停補休時數"><svg aria-hidden="true"><use href="#ot-refresh"/></svg><span id="queryLabel">查詢全隊</span></button>
+          <details id="moreQuery">
+            <summary title="更多查詢" aria-label="更多查詢"></summary>
+            <div class="panel"><button id="missing">全隊輔助補查缺漏</button><small>使用本人帳號查詢待補資料</small></div>
+          </details>
         </div>
-      </details>
       <section id="teamCard">
         <button id="teamOpen" title="全隊勤務基準表"><svg aria-hidden="true"><use href="#ot-edit"/></svg>預排與校正</button>
       </section>
+        <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
+      </div>
+    </div>
+    <div id="toolHome"></div>
+    <div class="dutyTools" id="tools">
       <button id="noticeOpen" type="button">公假與訓練管理</button>
     </div>
     <div id="officerIssue" class="opWarn" role="status" hidden></div>
@@ -169,16 +200,14 @@
       <section class="completion" aria-label="全隊完成進度">
         <strong id="resultCaption">全隊檢核完成度</strong><span id="progressCount"></span>
         <progress id="progressBar" aria-label="已完成人數"></progress><strong id="percent"></strong>
-        <span id="cutoff"></span><button id="onlyIssues" aria-pressed="false">只看異常</button>
-        <button id="futureFilter" aria-pressed="false">待勤務日確認</button>
-        <button id="missing">全隊輔助補查缺漏</button>
+        <span id="cutoff"></span>
       </section>
       <section class="split">
         <aside class="panel">
           <div class="row"><h2><svg aria-hidden="true"><use href="#ot-group"/></svg>人員名單</h2><button id="resetFilter" class="plain" type="button">清除篩選</button></div>
           <input type="search" id="search" placeholder="搜尋番號或姓名" aria-label="搜尋番號或姓名">
           <label class="kind"><select id="business" aria-label="依業務篩選"></select></label>
-          <div class="rosterCount"><span id="resultCount" role="status"></span></div>
+          <div class="rosterCount"><span id="resultCount" role="status"></span><button id="onlyIssues" aria-pressed="false">只看異常</button></div>
           <div id="list"></div>
         </aside>
         <div class="workspacePane panel">

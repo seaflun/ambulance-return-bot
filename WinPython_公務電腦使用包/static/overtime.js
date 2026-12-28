@@ -73,16 +73,21 @@ async function books(action="books"){
 }
 $("bookRefresh").onclick=()=>books();
 $("excelOnly").onclick=async()=>{
+  if(activity&&!activity.finished)return expandActivity();
   if($("excelOnly").disabled)return;
   $("bookMenu").open=false;
   $("bookState").textContent="";
   if(current.dutyPreview&&!data()){
     const period=month();
     $("excelOnly").disabled=true;
+    const task=beginActivity("excelOnly");
+    setActivity(task,"核對 Excel 月份與名冊","read");
     try{
       await api("month",{month:period,action:"previewExcel",book:$("bookPick").value,updated:current.dutyPreview.updated});
       if(period===month())await reload();
+      endActivity(task,true,"已更新 Excel 預覽");
     }catch{
+      endActivity(task,false,"勤務表核對失敗，保留原預覽");
       if(period===month())error("未能核對勤務表月份、姓名或假別，保留原預覽。請重新整理後再試。");
     }finally{queryState();}
     return;
@@ -94,10 +99,15 @@ $("bookPreview").onclick=()=>books("roster");
 $("bookClose").onclick=()=>$("bookDialog").close();
 let assigned="",savingDaily=false;
 document.addEventListener("click",event=>{
+  if(!event.target.closest("#moreQuery")||event.target.closest("#missing"))$("moreQuery").open=false;
   if(!event.target.closest("#bookMenu"))$("bookMenu").open=false;
   if(!event.target.closest("#schedule,#workerBadge")||event.target.closest("#rules"))$("schedule").open=false;
 });
 document.addEventListener("keydown",event=>{
+  if(event.key==="Escape"&&$("moreQuery").open){
+    $("moreQuery").open=false;
+    $("moreQuery").querySelector("summary").focus();
+  }
   if(event.key==="Escape"&&$("bookMenu").open){
     $("bookMenu").open=false;
     $("bookMenu").querySelector("summary").focus();
@@ -108,7 +118,7 @@ document.addEventListener("keydown",event=>{
   }
 });
 function dailyState(){
-  $("dailyBadge").textContent=assigned?"已啟用":"未啟用";
+  $("dailyBadge").textContent=assigned?"02:00 起":"未啟用";
   const chosen=$("leader").value;
   $("dailyState").textContent=assigned?"已啟用 · "+assigned+
     ([...$("leader").options].some(x=>x.value===assigned)?"":" · 等待公務機回報幹部"):"尚未啟用";
@@ -178,6 +188,15 @@ function tick(){ $("taipei").textContent=taipeiTime.format(new Date()); }
 tick();
 setInterval(tick,1000);
 $("workerBadge").onclick=()=>{
+  if(activity&&!activity.finished)return expandActivity();
+  if(["queued","running"].includes(current.state)){
+    const a=beginActivity(current.progress?.scheduled?"scheduled":"running");
+    a.job=current.job;a.accepted=true;
+    monthActivity(current);
+    return;
+  }
+  if(liveTeam&&liveTeam.month===month()&&["queued","previewing","confirmed","writing"].includes(liveTeam.state))
+    return openTeam(false,liveTeam.mode);
   $("schedule").open=true;
   $("schedule").querySelector("summary").focus();
 };
@@ -189,11 +208,11 @@ placeTools();
 let workerPaused=false;
 function showWorker(w){
   workerPaused=w?.state==="paused";
-  const label={paused:"連續 3 次異常，已暫停接單",idle:"待命",busy:"執行中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
+  const label={unconfirmed:"進度待確認",paused:"連續 3 次異常，已暫停接單",idle:"待命",busy:"執行中",waiting:"等待值班條件",offline:"離線",failed:"更新或重啟失敗，稍後重試",updating:"更新中"};
   const badge=$("workerBadge");
-  badge.hidden=$("workspace").hidden;
+  $("automation").hidden=badge.hidden=$("workspace").hidden;
   badge.className=w?.state==="idle"?"done":w?.state==="busy"?"future":"review";
-  badge.textContent="超勤 Worker "+(w?.state==="idle"?"線上":label[w?.state]||"等待連線");
+  badge.textContent="超勤 Worker "+(w?.state==="idle"?"待命":label[w?.state]||"等待連線");
   $("workerState").textContent=w?"超勤 "+w.version+" · "+label[w.state]+
     (w.target>w.version?(w.blocked>=w.target?" · 已回退，停用 "+w.target:" · 待更新至 "+w.target):"")+
     (w.pending?(w.state==="busy"?" · 查完後重啟":" · 等待重啟"):""):"等待公務機啟動超勤 Worker";
@@ -394,7 +413,9 @@ function teamLabel(r){
   return [r.month,mode,r.count?r.count+" 筆":"",state,time].filter(Boolean).join(" · ");
 }
 let pendingFirstRow="";
+let liveTeam=null;
 function showTeamLive(r){
+  liveTeam=r;
   if(r&&r.month===month()&&["initial","sheetInitial","sheet","dutyView","revision"].includes(r.mode)){
     if(["queued","previewing","confirmed","writing"].includes(r.state))pendingFirstRow=r.ref;
     if(["done","failed"].includes(r.state)&&pendingFirstRow&&pendingFirstRow===r.ref){
@@ -425,19 +446,23 @@ function showTeamLive(r){
     read.onclick=async()=>{
       if(!confirm(r.month+" · 僅回查原勾選的 "+r.count+" 筆，更新總表，不重新登打。"))return;
       read.disabled=true;
-      try{
-        await api("month",{action:"selectedRest",month:r.month,job:current.job,ref:r.ref,count:r.count,confirmed:true});
-        await reload();
-      }catch{error("回查狀態未確認，請重新整理並核對總表，勿重送校正。");}
+      await submit("selectedRest",{ref:r.ref,count:r.count,confirmed:true});
     };
     box.append(read);
+  }
+  if(r.recovered){
+    box.classList.add("warn");
+    box.append(el("strong","原登打中斷 · 已回查 "+r.count+" 筆"),
+               el("div","已更新勾選日期的勤務明細，未重送登打。請核對總表與原校正目標。"));
+    return;
   }
   if(r.mode==="revision"&&r.state==="failed"&&r.count&&!r.canReadback)
     box.append(el("div","請勿重送。"+(sheetOnly?"請先用「查詢勤務系統」核對第一列，時段另查勤務明細。":"請重新查詢全隊，核對原勾選日期。")));
   const waiting=r.state==="confirmed";
   const warn=r.state==="failed"||/中斷|失敗|逾時|未確認|已停止|未執行/.test(r.info||"");
   box.classList.toggle("warn",warn);
-  const info=waiting?"尚未登打，請勿重送。等候超過 10 分鐘會自動逾時。":r.info||"";
+  const info=waiting?"尚未登打，請勿重送。等候超過 10 分鐘會自動逾時。":
+    r.info==="公務機正在逐人登打"?"公務機已接單，等候首筆登打進度，請勿重送。":r.info||"";
   box.append(el("strong",teamLabel(r)+(warn?" · 請核對":"")));
   if(info)box.append(el("div",info.length>220?info.slice(0,220)+"… 請開啟預排與校正查看完整內容。":info));
 }
@@ -446,7 +471,7 @@ let revisionRun=null;
 function sameRevision(target,book){
   return revisionRun&&revisionRun.month===target.month&&revisionRun.leader===target.leader&&revisionRun.book===book;
 }
-async function revisionPreview(target,book,recheck){
+async function revisionPreview(target,book,recheck,notify){
   if(!target.leader)throw new Error("請先選擇查詢幹部");
   if(sameRevision(target,book)){
     $("teamSending").textContent=revisionRun.message;
@@ -460,6 +485,7 @@ async function revisionPreview(target,book,recheck){
   function status(message){
     checkTarget();
     run.message=message;
+    notify?.(message);
     if($("teamDialog").open&&teamTarget().mode==="revision")$("teamSending").textContent=message;
   }
   const read=()=>api("month",{month:target.month,action:"read"});
@@ -472,6 +498,7 @@ async function revisionPreview(target,book,recheck){
       const report=await read();
       checkTarget();
       if(report.job!==job)throw new Error("有另一筆作業取代這次查核，請確認最新總表");
+      if(report.progress)notify?.(run.message,report.progress);
       if(report.state==="done")return report;
       if(!["queued","running"].includes(report.state)||Date.now()>until)
         throw new Error(report.info||"未能確認查核結果，已停止比對");
@@ -520,6 +547,9 @@ async function teamRequest(action,recheck){
   const selected=selectedIds();
   const selectable=target.mode==="revision";
   if(action==="confirm"&&selectable&&!selected.length)return;
+  if(activity&&!activity.finished&&action!=="read")return expandActivity();
+  let task=action==="read"?null:beginActivity(target.mode,true,action==="confirm");
+  let ticket=job;
   clearChoices();
   reviewed=null;teamBusy=true;
   $("teamConfirm").disabled=$("teamPreview").disabled=$("teamMode").disabled=true;
@@ -529,18 +559,25 @@ async function teamRequest(action,recheck){
   try{
     const book=sheetOnly?"":$("bookPick").value;
     if(selectable&&book&&(action==="preview"||action==="read"&&sameRevision(target,book))){
-      await revisionPreview(target,book,recheck);
-      if(seq!==teamSeq||!$("teamDialog").open)return;
+      const preview=await revisionPreview(target,book,recheck,(message,p)=>readActivity(task,p,message));
+      ticket=preview.job;
     }else if(action!=="read"){
       const result=await api("team",{...target,action,job,selected,smart:selectable,book});
+      ticket=result.job||job;
       if(result.overBudget){
+        if(activity===task)resetActivity();
         await teamRequest("read");
         $("teamError").textContent=result.overBudget+" 番合併校正後低於本月應休時數，未送出。請減少勾選筆數。";
         return;
       }
     }
-    const r=await api("team",{action:"read"});
-    if(seq!==teamSeq||!$("teamDialog").open)return;
+    let r=task?await followTeam(task,target,ticket):await api("team",{action:"read",activity:true});
+    if(!task&&r.activity&&r.month===target.month&&seq===teamSeq&&$("teamDialog").open&&
+       (["queued","previewing","confirmed","writing"].includes(r.state)||["queued","running"].includes(r.activity.follow?.state))){
+      task=beginActivity(r.mode,true,["confirmed","writing","done","failed"].includes(r.state));
+      r=await followTeam(task,r,r.job);
+    }
+    if(!r||seq!==teamSeq||!$("teamDialog").open)return;
     const busy=["queued","previewing","confirmed","writing"].includes(r.state);
     const same=r.month===target.month&&r.leader===target.leader&&r.mode===target.mode;
     showTeamLive(r);
@@ -581,6 +618,7 @@ async function teamRequest(action,recheck){
        (selectable||["initial","sheetInitial","sheet","dutyView"].includes(r.mode)))reload();
     if(busy)teamTimer=setTimeout(()=>teamRequest("read"),3000);
   }catch(e){
+    endActivity(task,false,e.message);
     if(seq===teamSeq){
       $("teamSending").textContent="";
       $("teamError").textContent=e.bookProblem?bookProblem:selectable&&action!=="confirm"?e.message:
@@ -827,15 +865,17 @@ $("planHistory").ontoggle=async()=>{
     }
   }catch{if(period===month())list.textContent="快照讀取失敗，請重新展開。";}
 };
-function openTeam(dutyView){
+function openTeam(dutyView,restore){
+  if(activity&&!activity.finished)return expandActivity();
   const modes=$("teamMode"),initial=$("initialMode");
   initial.value=sheetOnly?"sheetInitial":"initial";
   $("planSource").textContent=sheetOnly?"GSheet":"Excel";
   $("planSource").title=$("planSource").textContent+" 輪休基準表";
   $("planMore").hidden=!sheetOnly;
   const resume=!dutyView&&revisionRun&&sameRevision({month:month(),leader:$("leader").value},$("bookPick").value);
-  setTeamSection(resume?"adjust":"plan");
-  const active=resume?modes.querySelector('[value="revision"]'):dutyView?$("dutyViewMode"):initial;
+  setTeamSection(resume||restore==="revision"?"adjust":"plan");
+  const active=restore?Array.from(modes.querySelectorAll("button")).find(b=>b.value===restore)||initial:
+    resume?modes.querySelector('[value="revision"]'):dutyView?$("dutyViewMode"):initial;
   for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===active));
   $("teamDialog").showModal();
   teamRequest(dutyView?"preview":"read");
@@ -885,6 +925,7 @@ $("teamConfirm").onclick=()=>{
   teamRequest("confirm");
 };
 function gate(initial) {
+  resetActivity();
   $("otViewport").content="width=device-width, initial-scale=1";
   account=null;delete document.body.dataset.otRole;
   $("operationOpen").hidden=true;
@@ -909,7 +950,7 @@ function gate(initial) {
   $("preview").replaceChildren();$("destination").textContent="";
   clearLive();
   renderDutySummary(null);
-  current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;$("workerBadge").hidden=true;$("bookMenu").open=$("schedule").open=false;
+  current={}; $("editor").close(); $("workspace").hidden=true; $("logout").hidden=true;$("automation").hidden=$("workerBadge").hidden=true;$("moreQuery").open=$("bookMenu").open=$("schedule").open=false;
   for(const id of ["list","days","warnings","progressCount","percent","cutoff","name","role","summary","status","pairs","candidates","metrics","resultCount","reportTitle","time","editTitle"]) $(id).replaceChildren();
   audits=[];$("business").replaceChildren();$("progressBar").value=0;
   $("search").value=""; tab="1"; $("gate").reset();
@@ -1141,6 +1182,7 @@ function clearLive(){
   $("resultCaption").textContent="全隊檢核完成度";
 }
 function liveProgress(row){
+  monthActivity(row);
   clearLive();
   const p=row.progress;
   if(!p||!["queued","running","failed"].includes(row.state))return;
@@ -1167,6 +1209,7 @@ function liveProgress(row){
     "已有 "+Math.max(0,p.now-p.changed)+" 秒沒有新進度。系統仍在等候，請勿重複送出。";
 }
 function openMonth(){
+  resetActivity();
   clearLive();showTeamLive(null);
   $("business").value="all";audits=[];exportText="";
   clearStopReport();
@@ -1359,10 +1402,17 @@ async function reload(poll=false){
     }
     if(busy)timer=setTimeout(()=>reload(true),2500);
   }catch(e){if(seq===version){error(e.message);$("query").disabled=true;$("status").textContent="讀取失敗，進度暫停更新";
-    if(["running","queued"].includes(current.state))timer=setTimeout(reload,5000);}}
+    if(activity&&!activity.team&&!activity.finished&&activity.accepted){
+      activity.network="進度暫時無法讀取，正在重新連線，請勿重複送出。";
+      tickActivity();timer=setTimeout(reload,5000);
+    }else if(["running","queued"].includes(current.state))timer=setTimeout(reload,5000);}}
 }
 async function submit(action,fields={}){
   if(working)return;
+  if(activity&&!activity.finished&&(activity.team||action!=="cancel"))return expandActivity();
+  if(action==="cancel"&&activity&&!activity.team)resetActivity();
+  const task=taskTitles[action]?beginActivity(action):null;
+  if(task)task.previous=current.job;
   working=true;queryState();error();clearTimeout(timer);
   const seq=++version;
   $("year").disabled=$("month").disabled=true;
@@ -1371,10 +1421,11 @@ async function submit(action,fields={}){
     const identity=["verify","duty","review","signed","travelReview"].includes(action)?
       {index,personId:data().people[index].personId}:{};
     const response=await api("month",{action,month:month(),...identity,job:current.job,...(action==="query"?{leader:$("leader").value}:{}),...fields});
+    if(task){task.job=response.job;task.accepted=true;}
     if(seq===version){$("editor").close();await reload();
       if(response.saved)$("status").textContent="已儲存全隊查核規則。";}
-  }catch(e){error(e.message);if(seq===version&&!$("editor").open)await reload();}
-  finally{working=false;queryState();$("year").disabled=$("month").disabled=false;}
+  }catch(e){endActivity(task,false,e.message);error(e.message);if(seq===version&&!$("editor").open)await reload();}
+  finally{working=false;queryState();$("year").disabled=$("month").disabled=!!activity&&!activity.finished;}
 }
 for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
   const period=$("year").value+" 年 "+Number($("month").value)+" 月";
@@ -1591,7 +1642,6 @@ function personLink(r,side=false){
 }
 function list(){
   mark("metrics","filter",filter);
-  $("futureFilter").setAttribute("aria-pressed",String(filter==="future"));
   $("onlyIssues").setAttribute("aria-pressed",String(filter==="issues"));
   const needle=$("search").value.trim().normalize("NFKC");
   const numeric=/^\d+番?$/.test(needle);
@@ -1608,7 +1658,6 @@ function list(){
 }
 function applyFilter(){tab=lastReport;showPage();}
 $("search").oninput=$("business").onchange=applyFilter;
-$("futureFilter").onclick=()=>{filter=filter==="future"?"all":"future";applyFilter();};
 $("onlyIssues").onclick=()=>{filter=filter==="issues"?"all":"issues";applyFilter();};
 $("resetFilter").onclick=()=>{filter="all";$("search").value="";$("business").value="all";applyFilter();};
 $("tabs").onclick=e=>{const page=e.target.closest("button")?.dataset.page;if(page){tab=lastReport=page;showPage();}};
@@ -3224,3 +3273,226 @@ $("opMonth").onchange=$("opRefresh").onclick=()=>loadOperations();
 $("opExport").onclick=()=>loadOperations(true);
 for(const k of opFields)$("op"+k).oninput=renderOperations;
 $("opReset").onclick=()=>{for(const k of opFields)$("op"+k).value="";renderOperations();};
+
+// A reported person or stage is progress, never a receipt for an individual date.
+function activityPhase(text,state){
+  if(/回查|回讀|重新讀取勤務基準表/.test(text))return "readback";
+  if(/同步/.test(text))return "sync";
+  if(/等待|排隊/.test(text))return "wait";
+  if(/登入|瀏覽器|下載|取得|讀取/.test(text))return "read";
+  return state==="writing"?"write":"read";
+}
+function activityRow(entry,text){
+  if(entry.status!=="處理中")return entry.status;
+  const person=text.match(/(\d+)\s*番(.*)/);
+  if(!person||+person[1]!==+entry.number)return "等待中";
+  const days=person[2].match(/\d+/g);
+  if(days&&!days.some(d=>+d===entry.day))return "等待中";
+  return /校正|登打|送出/.test(text)?"登打中":"核對中";
+}
+function activityWarning(quiet,age,finished,idle=false){
+  if(finished)return "";
+  if(age>=90)return "公務機連線尚未確認，請勿重複送出。";
+  if(quiet>=90&&idle)return "公務機已回報待命，尚未收到登打結果。請勿重送，等候回查。";
+  if(quiet>=90)return "已超過 90 秒沒有新進度，請檢查公務機狀態，勿重複送出。";
+  return quiet>=30?"這個步驟已超過 30 秒，仍在等候回報。":"";
+}
+let activity=null;
+const taskTitles={scheduled:"每日更新",running:"勤務查詢",selectedRest:"回查原勾選日期",query:"全隊勤務查詢",duty:"個人勤務查詢",verify:"本人差勤輔助查詢",missing:"補查缺漏",
+  excelOnly:"重新讀取 Excel",initial:"月初預排",sheetInitial:"GSheet 預排",sheet:"GSheet 預覽",
+  dutyView:"查詢勤務",revision:"智慧校正",rest:"休息校正",rotation:"輪休校正",schedule:"班表校正"};
+function resetActivity(){
+  if(!activity)return;
+  clearInterval(activity.clock);
+  $("year").disabled=$("month").disabled=working;
+  activity=null;
+  $("taskPanel").close();
+  $("taskDock").hidden=true;
+  $("taskRows").replaceChildren();
+  for(const id of ["taskName","taskStep","taskHint","taskPulse","taskAlert","dockName","dockStep"])$(id).textContent="";
+}
+function expandActivity(){
+  if(!activity)return;
+  $("taskDock").hidden=true;
+  if(!$("taskPanel").open)$("taskPanel").showModal();
+}
+function foldActivity(){
+  if(!activity)return;
+  if(activity.finished){resetActivity();return;}
+  $("taskPanel").close();
+  if(activity.team&&$("teamDialog").open)$("teamDialog").close();
+  $("taskDock").hidden=false;
+}
+$("taskDock").onclick=expandActivity;
+$("taskPanel").oncancel=e=>{e.preventDefault();foldActivity();};
+$("taskFold").onclick=foldActivity;
+$("taskResult").onclick=()=>{
+  const mode=activity?.mode;
+  resetActivity();
+  if(mode&&!$("teamDialog").open)openTeam(false,mode);
+};
+function beginActivity(mode,team=false,writing=false){
+  resetActivity();
+  const start=Date.now();
+  $("year").disabled=$("month").disabled=true;
+  const a=activity={mode,team,writing,start,changed:start,seen:new Set(),phase:"wait"};
+  $("taskDetails").hidden=$("taskResult").hidden=true;
+  $("taskFold").textContent="縮小";
+  $("taskPeriod").textContent=month().replace("-"," 年 ")+" 月";
+  $("taskName").textContent=$("dockName").textContent=(taskTitles[mode]||"勤務作業")+(writing?" · 正式登打":"");
+  $("taskHint").textContent=writing?"確認回查結果前請勿重複送出。縮小後仍會繼續執行。":"縮小後可以繼續查看其他資料。";
+  a.clock=setInterval(tickActivity,1000);
+  setActivity(a,"正在送出要求…","wait");
+  expandActivity();
+  return a;
+}
+function tickActivity(){
+  const a=activity;
+  if(!a)return;
+  const now=a.ended||Date.now(),secs=Math.max(0,Math.floor((now-a.start)/1000));
+  const duration=String(Math.floor(secs/60)).padStart(2,"0")+":"+String(secs%60).padStart(2,"0");
+  $("taskClock").textContent=(a.finished?"耗時 ":"已經過 ")+duration;
+  $("dockTime").textContent=duration;
+  const age=a.beat?Math.max(0,Math.floor((now-a.beat)/1000)):null;
+  $("taskPulse").textContent=a.finished?"作業結束":age===null?"等候公務機回報":"公務機最後回報 · "+age+" 秒前";
+  const warning=a.network||activityWarning((now-a.changed)/1000,age,a.finished,a.idle);
+  $("dockStep").textContent=warning||$("taskStep").textContent;
+  $("taskAlert").hidden=!warning;
+  $("taskAlert").textContent=warning;
+  for(const id of ["taskPanel","taskDock"]){
+    $(id).dataset.phase=warning?"slow":a.phase;
+    $(id).dataset.complete=String(!!a.finished);
+  }
+}
+function setActivity(a,text,phase,count="",fraction=null,pulse=null){
+  if(!a||activity!==a||a.finished)return;
+  const key=[text,count,phase].join("|");
+  if(a.key!==key){a.changed=Date.now();a.key=key;}
+  if(pulse?.now){
+    const since=t=>Date.now()-Math.max(0,pulse.now-t)*1000;
+    a.idle=a.writing&&pulse.worker==="idle"&&phase!=="readback";
+    if(pulse.reported)a.beat=since(pulse.reported);
+    if(pulse.changed&&(pulse.code||!a.changedAt||a.changedAt!==text)){
+      a.changed=since(pulse.changed);a.changedAt=text;
+    }
+    if(pulse.started)a.start=Math.min(a.start,since(pulse.started));
+  }
+  a.network="";
+  a.phase=phase;
+  $("taskStep").textContent=$("dockStep").textContent=text;
+  $("taskCount").textContent=count;
+  if(fraction==null)$("taskMeter").removeAttribute("value");
+  else $("taskMeter").value=fraction;
+  tickActivity();
+}
+function endActivity(a,ok,text,preview=false){
+  if(!a||activity!==a||a.finished)return;
+  setActivity(a,text,ok?"ok":"problem","",ok?1:0);
+  a.finished=true;a.ended=Date.now();
+  clearInterval(a.clock);
+  $("year").disabled=$("month").disabled=working;
+  $("taskFold").textContent="關閉";
+  $("taskHint").textContent=ok?(preview?"預覽完成，請核對結果。":"已完成本次作業。"):
+    a.writing?"有未確認的登打，請先核對結果，勿重複送出。":"請核對作業狀態。";
+  $("taskResult").hidden=!a.team||$("teamDialog").open;
+  tickActivity();
+  if(preview&&ok&&$("teamDialog").open)resetActivity();
+}
+function activityValue(raw){
+  if(!raw)return "—";
+  if(!raw.startsWith("{"))return raw;
+  try{
+    return Object.entries(JSON.parse(raw)).filter(([,v])=>v&&v!=="空白").map(([k,v])=>k+" "+v).join(" · ")||"空白";
+  }catch{return raw;}
+}
+function activityDetails(a,entries,text){
+  if(!entries?.length)return;
+  $("taskDetails").hidden=false;
+  const list=$("taskRows"),rows=[];
+  let verified=0,uncertain=0;
+  for(const e of entries){
+    const key=e.number+"-"+e.day;
+    let state=activityRow(e,text);
+    if(state==="已確認")verified++;
+    const problem=state==="未確認"||state==="回查不符";
+    if(problem)uncertain++;
+    if(state==="核對中"||state==="登打中")a.seen.add(key);
+    else if(state==="等待中"&&a.seen.has(key))state="等待回查";
+    const tr=el("tr");
+    tr.dataset.status=state==="已確認"?"ok":problem?"problem":state.endsWith("中")&&state!=="等待中"?"active":"";
+    const receipt=activityValue(e.actual);
+    const result=(state==="已確認"||state==="回查不符")&&e.actual&&!receipt.startsWith("逐筆回查相符")?state+" · "+receipt:state;
+    for(const v of [e.number+" 番",e.day+" 日",activityValue(e.prior),e.target||"空白",result])tr.append(el("td",v));
+    rows.push(tr);
+  }
+  list.replaceChildren(...rows);
+  $("taskTally").textContent="已確認 "+verified+"／"+entries.length+" 筆"+(uncertain?" · 未確認 "+uncertain+" 筆":"");
+}
+
+function readActivity(a,p,text,phase){
+  const count=p?.total?p.count+"／"+p.total+(p.code==="notice"?" 個月":" 人"):"";
+  const step=p?.code==="syncBase"?"同步基準表差勤":liveSteps.find(s=>s[0]===p?.code)?.[1];
+  const label=step&&p.code!=="finish"?text+" · "+step:text;
+  setActivity(a,label+(p?.number?" · "+p.number+" 番":""),phase||activityPhase(label),count,
+              p?.total?p.count/p.total:null,p);
+}
+function monthActivity(row){
+  const a=activity;
+  if(!a||a.team||a.finished||!a.accepted)return;
+  if(a.job&&a.job!==row.job)return endActivity(a,false,"已切換查核作業，請查看最新總表");
+  if(!row.job||row.job===a.previous)return;
+  a.job=row.job;
+  if(["queued","running"].includes(row.state)){
+    const label=row.state==="queued"?"等待公務機接單":a.mode==="excelOnly"?"重新讀取 Excel":"正在查詢";
+    readActivity(a,row.progress,label);
+  }else endActivity(a,row.state==="done",row.state==="done"?"查詢完成，已更新總表":row.info||"查詢未完成");
+}
+async function followTeam(a,target,job){
+  let misses=0;
+  while(a===activity){
+    let r;
+    try{
+      r=await api("team",{action:"read",activity:true});
+      misses=0;
+    }catch(e){
+      if(a!==activity)return;
+      if(++misses>3)throw e;
+      a.network="暫時無法讀取進度，正在重新連線，請勿重複送出。";
+      tickActivity();
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      continue;
+    }
+    if(a!==activity)return;
+    if(!r.job||(job&&r.job!==job)||r.month!==target.month||r.mode!==target.mode||r.leader!==target.leader)
+      throw new Error("作業已變更，請核對最新結果。");
+    job=r.job;
+    const pulse=r.activity,entries=pulse?.entries||[],follow=pulse?.follow;
+    const pending=["queued","running"].includes(follow?.state);
+    const busy=["queued","previewing","confirmed","writing"].includes(r.state);
+    const text=r.state==="confirmed"?"等待公務機接單":r.info==="公務機正在逐人登打"?
+      "等待公務機回報首筆登打進度":r.info||teamLabel(r);
+    const signature=[r.state,r.updated,follow?.state,entries.length,text].join("|");
+    if(signature!==a.last){
+      activityDetails(a,entries,busy?text:"");
+      a.last=signature;
+    }
+    if(!busy&&!pending){
+      const ok=["ready","done"].includes(r.state)&&(!follow||follow.state==="done")&&
+               entries.every(e=>e.status==="已確認");
+      const label=follow&&follow.state!=="done"?"明細回查未完成，請核對總表":
+        entries.some(e=>e.status==="回查不符")?"回查與登打目標不符，請核對明細":
+        !ok?"作業未完成，請核對結果":a.writing?"登打及回查完成":r.state==="ready"?"預覽完成，等待確認":"比對完成";
+      endActivity(a,ok,label,!a.writing);
+      if(!$("teamDialog").open){showTeamLive(r);reload();}
+      return r;
+    }
+    if(pending){
+      readActivity(a,follow.progress,follow.state==="queued"?"等待回查勾選日期":"正在回查勤務明細","readback");
+    }else{
+      const current=text.match(/(?:預覽|核對)\s*(\d+)[／/](\d+)/);
+      const count=current?"第 "+current[1]+"／"+current[2]+" 人":entries.length?"共 "+entries.length+" 筆":"";
+      setActivity(a,text,activityPhase(text,r.state),count,null,pulse);
+    }
+    await new Promise(resolve=>setTimeout(resolve,2500));
+  }
+}

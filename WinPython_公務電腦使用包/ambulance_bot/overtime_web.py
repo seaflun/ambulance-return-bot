@@ -442,14 +442,81 @@ def maintain_audit(root):
     marker.rename(folder/f"verified-{count}.done")
 
 
-def _month_progress(db,month,row,now):
+def worker_reported(db):
+    row=db.execute("SELECT updated FROM query_worker WHERE id=1").fetchone()
+    return row[0] if row else None
+
+
+def _activity_readback(db,month,job,state,entries):
+    """A Worker receipt and the subsequent duty-system observation are separate checks."""
+    observed={}
+    if state=="done":
+        for row in db.execute("SELECT number,name,day,actual FROM ot_operations "
+                              "WHERE month=? AND job=? AND kind='勤務明細回查' AND status='已讀取'",(month,job)):
+            key=row["number"],row["name"],row["day"]
+            observed[key]=json.loads(row["actual"]) if key not in observed else None
+    for item in entries:
+        if item["status"]!="已確認":
+            continue
+        actual=observed.get((item["number"],item["name"],item["day"]))
+        item["actual"]=""
+        if not actual:
+            item["status"]="等待回查" if state in ("queued","running") else "未確認"
+            continue
+        target=item["target"]
+        top=actual.get("勤務","")
+        if target.startswith(("休息 ","上班，休息 ")):
+            day=item["day"]
+            hours=rest_signature(dict(top=[""]*(day-1)+[top],details={str(day):actual.get("明細",[])}),day)
+            if not isinstance(hours,list):
+                item["status"]="未確認"
+                continue
+            value="休息 "+hour_spans(hours)
+            matches=value==target.removeprefix("上班，") and bool(re.fullmatch(r"(休\d+)+","".join(top.split())))
+        else:
+            value=top
+            matches="".join(top.split())=="".join(target.split())
+        item.update(actual=value,status="已確認" if matches else "回查不符")
+
+
+def team_activity(db,team,now,owned):
+    """Expose only this session's approved dates and verified receipts."""
+    if not owned:
+        return None
+    job,month=team["job"],team["month"]
+    entries=[dict(row) for row in db.execute(
+        "SELECT stamp,number,name,day,kind,prior,target,actual,status FROM ot_operations "
+        "WHERE job=? AND month=? AND day>0 ORDER BY id",(job,month))]
+    start=entries[0]["stamp"] if entries else db.execute(
+        "SELECT MIN(stamp) FROM ot_operations WHERE job=? AND month=?",(job,month)).fetchone()[0]
+    worker=db.execute("SELECT updated,state FROM query_worker WHERE id=1").fetchone()
+    progress=dict(now=now,started=start or team["updated"],changed=team["updated"],entries=entries,
+                  reported=worker["updated"] if worker else None,worker=worker["state"] if worker else "")
+    if team["mode"]=="revision" and team["state"] in ("done","failed"):
+        review=db.execute("SELECT items FROM team_review WHERE job=?",(job,)).fetchone()
+        follow=json.loads(review[0]).get("readbackJob") if review else None
+        if follow:
+            row=db.execute("SELECT state,job,updated,info FROM months WHERE month=? AND job=?",(month,follow)).fetchone()
+            progress["follow"]=dict(state=row["state"],info=row["info"],updated=row["updated"],
+                                    progress=_month_progress(db,month,row,now,progress["reported"])) if row else dict(state="replaced")
+            _activity_readback(db,month,follow,progress["follow"]["state"],entries)
+    for entry in entries:
+        if entry["status"]=="處理中" and team["state"] in ("failed","done"):
+            entry["status"]="未確認"
+        del entry["name"]
+    return progress
+
+
+def _month_progress(db,month,row,now,reported=None):
     if row["state"] not in ("running","queued","failed"):
         return None
     step = db.execute("SELECT started,changed,code,count,total,number FROM query_progress "
                       "WHERE month=? AND job=?", (month,row["job"])).fetchone()
     progress = dict(step) if step else dict(started=row["updated"],changed=row["updated"],
         code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
-    progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90)
+    if "command" in row.keys() and row["command"] and "scheduled" in row["command"]:
+        progress["scheduled"]=json.loads(row["command"]).get("scheduled") is True
+    progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90,reported=reported)
     return progress
 
 
@@ -787,12 +854,12 @@ def _make_month_reader(storage, logger, response):
                 pass  # Fall back to the normal reader if a reference file cannot be read.
             if snapshot is not None and previous_report == (snapshot, known):
                 return response(progressOnly=True, reportTag=known, job=row["job"], state=row["state"],
-                                progress=_month_progress(db, month, row, now))
+                                progress=_month_progress(db, month, row, now, worker_reported(db)))
         result = safe_result(row)
         if row["state"] == "done" and not result:
             return response(state="invalid", job=visible_job(row), result=None, limits=hour_limits(db, month), annual=annual_rule(db, month),
                             info="舊查詢資料異常，已隱藏。值班台更新後請重新查詢全隊。")
-        progress = _month_progress(db,month,row,now)
+        progress = _month_progress(db,month,row,now,worker_reported(db))
         public_reasons = {}
         if result:
             public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
@@ -878,10 +945,16 @@ def month_schedule(db, row, data, action, now, *, team_row, worker_release, resp
         if fault:
             worker["diagnostic"] = dict(json.loads(fault["detail"]),at=fault["updated"])
     active = team_row(db, now)
-    if worker and active and active["state"] in ("previewing","writing"):
-        worker["state"] = "busy"
+    if worker and active and active["state"] in ("previewing","writing") and worker["state"]!="offline":
+        worker["state"] = ("unconfirmed" if worker["state"]=="idle" and now-active["updated"]>=90 else "busy")
+    status=team_status(db)
+    if (status and status["state"]=="failed" and row and row["state"]=="done"
+            and row["month"]==status["month"] and row["command"]):
+        command=json.loads(row["command"])
+        if command.get("recoveryRef")==status["ref"] and len(command.get("teamDays",[]))==status["count"]:
+            status.update(recovered=True,canReadback=False)
     return response(leaders=names, daily=config[0] if config else "",worker=worker,
-                    current_job=visible_job(row), teamStatus=team_status(db))
+                    current_job=visible_job(row), teamStatus=status)
 
 
 def read_worker_book(db, data, team, job, lease, *, response):
@@ -1502,6 +1575,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if review:
                         change_ids = [k for k,v in json.loads(review[0]).items() if k in choices and v.get("changes")]
                 status=team_status(db)
+                if payload.get("activity") is True:
+                    status["activity"]=team_activity(db,row,now,row["owner"]==owner)
                 if row["mode"] in ("initial","sheetInitial") and can_confirm:
                     plan=db.execute("SELECT items FROM team_review WHERE job=?",(row["job"],)).fetchone()
                     if plan:

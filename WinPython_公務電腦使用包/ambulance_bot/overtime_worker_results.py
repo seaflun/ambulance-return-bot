@@ -446,7 +446,9 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 names=sorted({i["name"] for i in chosen if i.get("byName")})
                 if names:
                     refresh["restNames"]=names
-                enqueue(db,refresh,now,secrets.token_hex(16))
+                bundle["readbackJob"]=secrets.token_hex(16)
+                enqueue(db,refresh,now,bundle["readbackJob"])
+                db.execute("UPDATE team_review SET items=? WHERE job=?",(json.dumps(bundle,ensure_ascii=False),job))
                 text+="\n已安排回查勾選日期。"
         if team["state"]=="writing" and team["mode"] in ("rest","rotation","schedule"):
             review = db.execute("SELECT * FROM team_review WHERE job=?",(job,)).fetchone()

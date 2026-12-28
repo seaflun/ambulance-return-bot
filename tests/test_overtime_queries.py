@@ -604,6 +604,45 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT count(*) FROM preplan_history WHERE job='job'").fetchone()[0],1)
         self.assertEqual(db.execute("SELECT count(*) FROM rest_corrections WHERE job='job' AND mode='schedule'").fetchone()[0],1)
 
+    def test_activity_links_only_own_batch_and_readback(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web, overtime_corrections as log
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        web._ensure_schema(db)
+        month="115-12"
+        db.execute("INSERT INTO team VALUES(1,'job','writing',?,'幹部','revision',NULL,'lease',102,'校正 17 番 2日')",(month,))
+        team=db.execute("SELECT * FROM team").fetchone()
+        for job,number in (("other",5),("job",17)):
+            log.operation(db,month,100,"測試","休息校正","Excel",job=job,name="甲",number=number,day=2,
+                          before={"勤務":"休3","休息":"13–16"},target="休息 14–16",status="處理中")
+        self.assertIsNone(web.team_activity(db,team,110,False))
+        progress=web.team_activity(db,team,110,True)
+        self.assertEqual(progress["started"],100)
+        self.assertEqual(progress["changed"],102)
+        self.assertIsNone(progress["reported"])
+        entry,=progress["entries"]
+        self.assertEqual((entry["number"],entry["day"],entry["status"]),("17",2,"處理中"))
+        self.assertNotIn("name",entry)
+        self.assertIn("13–16",entry["prior"])
+        db.execute("UPDATE team SET state='done'")
+        team=db.execute("SELECT * FROM team").fetchone()
+        db.execute("INSERT INTO team_review VALUES(1,'job','','',?)",(json.dumps(dict(readbackJob="follow")),))
+        db.execute("INSERT INTO months VALUES(?,'follow','queued','',110,'{}','null',0,'等待')",(month,))
+        self.assertEqual(web.team_activity(db,team,112,True)["follow"]["state"],"queued")
+        self.assertEqual(web.team_activity(db,team,112,True)["entries"][0]["status"],"未確認")
+        db.execute("UPDATE ot_operations SET status='已確認' WHERE job='job'")
+        self.assertEqual(web.team_activity(db,team,112,True)["entries"][0]["status"],"等待回查")
+        db.execute("UPDATE months SET state='done'")
+        log.operation(db,month,113,"系統","勤務明細回查","勤務系統",job="follow",name="甲",number=17,day=2,
+                      after={"勤務":"休2","明細":[["休息","14–16","2",""]]},status="已讀取")
+        self.assertEqual(web.team_activity(db,team,114,True)["entries"][0]["status"],"已確認")
+        db.execute("UPDATE ot_operations SET actual=replace(actual,'14–16','13–15') WHERE job='follow'")
+        self.assertEqual(web.team_activity(db,team,115,True)["entries"][0]["status"],"回查不符")
+        db.execute("UPDATE months SET job='unrelated'")
+        self.assertEqual(web.team_activity(db,team,112,True)["follow"]["state"],"replaced")
+
     def test_partial_preplan_retains_only_verified_receipts(self):
         import sqlite3
         from ambulance_bot import overtime_web as web, overtime_worker_results as result, overtime_corrections as log
@@ -624,6 +663,9 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         self.assertEqual(db.execute("SELECT state FROM team").fetchone()[0],"failed")
         self.assertEqual({r["day"]:r["status"] for r in log.operation_rows(db,month,{})},{1:"已確認",2:"未確認"})
         self.assertEqual(result.preplan_baseline(db,month),{"甲":{"1":["○","○",[]]}})
+        rows=web.team_activity(db,db.execute("SELECT * FROM team").fetchone(),210,True)["entries"]
+        self.assertEqual([r["status"] for r in rows],["已確認","未確認"])
+        self.assertIn("○",rows[0]["actual"])
 
     def test_initial_readback_uses_authorized_cells(self):
         import sqlite3
