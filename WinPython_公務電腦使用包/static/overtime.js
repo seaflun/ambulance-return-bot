@@ -337,7 +337,7 @@ function showTeamTarget(){
   if(target.mode==="dutyView"){
     $("teamConfirm").hidden=true;
     $("teamPreview").textContent="查詢勤務系統";
-    $("teamHelp").textContent="先同步差勤，再讀取勤務基準表第一列，依姓名對應當月 GSheet 番號。未核對 Excel，不同步停休，也不會登打。";
+    $("teamHelp").textContent="先同步差勤，再核對勤務第一列及 08:00 請假時段，依姓名對應當月 GSheet 番號。不同步停休，也不會登打。";
     return;
   }
   if(target.mode==="sheetInitial"){
@@ -1106,7 +1106,12 @@ function renderDutySummary(report){
       if(p.sheetDifferences?.[i+1])note("與 Excel 不同，GSheet 排 "+p.sheetDifferences[i+1],i+1);
       if(p.differences[i+1])note(basis+" 排 "+p.differences[i+1],i+1);
     });
-    return {p,notes,days};
+    const reminders=new Map();
+    for(const [key,leave] of Object.entries(p.resubmit||{})){
+      const day=Number(key),prior=day===1?"上月末日":(day-1)+" 日";
+      reminders.set(day,"停休需重送假表｜"+prior+"上班 → "+day+" 日"+leave);
+    }
+    return {p,notes,days,reminders};
   });
   for(const name of missing){
     const no=report.missingNumbers?.[name];
@@ -1116,12 +1121,16 @@ function renderDutySummary(report){
   const flagged=records.filter(v=>v.notes.size),head=el("div",undefined,"dutyHeader");
   const intro=el("div"),title=el("h2",year+" 年 "+m+" 月　預排預覽");
   title.append(el("span",source==="Excel"?basis+" 正式班表":source?basis+" 暫排":"尚無基準表","sourcePill"));
-  intro.append(title,el("small","勤務第一列 · "+stamp+" 回查　｜　僅供比對，未查核實際差勤與工時"));
+  intro.append(title,el("small","勤務第一列 · "+stamp+" 回查　｜　前一天上班、當天 08:00 起請假時提醒，不列入待核對"));
   if(report.sourceStatus)intro.append(el("div",report.sourceStatus,"dutySources"));
   if(report.sheetExtra?.length)intro.append(el("div","僅 GSheet 名冊列出 "+report.sheetExtra.join("、"),"opWarn"));
   const controls=el("div",undefined,"dutySegment");
   const all=el("button","全隊 "+records.length),alert=el("button","待核對 "+flagged.length);
-  controls.append(all,alert);head.append(intro,controls);box.append(head);
+  const reminded=records.filter(v=>v.reminders?.size),unchecked=people.filter(p=>p.resubmit==null||p.leaveIncomplete);
+  const stop=el("button","停休重送 "+(unchecked.length&&!reminded.length?"待查":reminded.length+" 人"),"dutyStop");
+  controls.append(all,alert,stop);head.append(intro,controls);box.append(head);
+  if(unchecked.length)box.append(el("p",unchecked.length+" 人缺少請假時段，請重新「查詢勤務系統」以核對停休重送提醒。","dutyHint"));
+  if(people.some(p=>p.previousUnknown))box.append(el("p","缺少上月末日勤務，部分 1 日請假無法判斷是否需重送。","dutyHint"));
   if(!red)box.append(el("p","缺少辦公日曆，內勤連假待核。","opWarn"));
   if(referenceStale){
     const when=referenceAt?new Date(referenceAt*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"時間未知";
@@ -1140,15 +1149,17 @@ function renderDutySummary(report){
   }
   thead.append(tr);table.append(thead,body);scroll.append(table);box.append(scroll);
   const legend=el("div",undefined,"dutyLegend");
-  for(const [key,text] of [["work","休息"],["off","輪休"],["leave","請假"],["check","需核對"]])
+  for(const [key,text] of [["work","休息"],["off","輪休"],["leave","請假"],["check","需核對"],["resubmit","停休需重送假表"]])
     legend.append(el("span",text,key));
   legend.append(el("small","點選姓名或標示日期查看原因"));
   box.append(legend);
-  function populate(only){
-    all.setAttribute("aria-pressed",String(!only));alert.setAttribute("aria-pressed",String(only));
+  function populate(active){
+    for(const button of [all,alert,stop])button.setAttribute("aria-pressed",String(button===active));
     body.replaceChildren();
-    for(const {p,notes,days,missing:absent} of only?flagged:records){
-      const row=el("tr"),name=el("th"),label=el(notes.size&&!absent?"button":"span",undefined,"dutyName");
+    const visible=active===stop?reminded:active===alert?flagged:records;
+    for(const {p,notes,days,reminders,missing:absent} of visible){
+      const expandable=!absent&&(notes.size||reminders.size);
+      const row=el("tr"),name=el("th"),label=el(expandable?"button":"span",undefined,"dutyName");
       name.scope="row";
       label.append(el("small",String(p.number??"？").padStart(2,"0")),el("strong",p.name));
       name.append(label);row.append(name);body.append(row);
@@ -1158,31 +1169,35 @@ function renderDutySummary(report){
         row.append(cell);
         continue;
       }
-      if(notes.size){
+      if(expandable){
         const extra=el("tr"),td=el("td"),content=el("div",undefined,"dutyReasons");
         td.colSpan=length+1;td.append(content);extra.append(td);body.append(extra);
         for(const [text,dates] of notes)content.append(el("span",(dates.length?dates.join("、")+" 日　":"")+text));
-        label.append(el("i",String(days.size||"!")));
+        for(const text of reminders.values())content.append(el("span",text,"resubmit"));
+        if(!notes.size)content.classList.add("stopOnly");
+        if(notes.size)label.append(el("i",String(days.size||"!")));
         const expand=open=>{extra.hidden=!open;label.setAttribute("aria-expanded",String(open));};
         label.onclick=()=>expand(extra.hidden);
-        expand(only);
+        expand(active!==all);
       }
       p.top.forEach((v,i)=>{
-        const d=i+1,cell=el("td"),problem=days.has(d);
-        const pill=el(problem?"button":"span",v||"·",problem?"check":/^[○⊙]|^連○/.test(v)?"off":/^休/.test(v)?"work":"leave");
-        pill.title=[p.name+" "+d+" 日",v||"空白",p.warnings[d],p.sheetDifferences?.[d]?"GSheet 排 "+p.sheetDifferences[d]:"",p.differences[d]?basis+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
-        if(problem){pill.setAttribute("aria-label",pill.title);pill.onclick=()=>label.click();}
+        const d=i+1,cell=el("td"),problem=days.has(d),reminder=reminders.get(d);
+        const pill=el(problem||reminder?"button":"span",v||"·",problem?"check":/^[○⊙]|^連○/.test(v)?"off":/^休/.test(v)?"work":"leave");
+        if(reminder)pill.classList.add("resubmit");
+        pill.title=[p.name+" "+d+" 日",v||"空白",reminder,p.warnings[d],p.sheetDifferences?.[d]?"GSheet 排 "+p.sheetDifferences[d]:"",p.differences[d]?basis+" 排 "+p.differences[d]:""].filter(Boolean).join(" · ");
+        if(problem||reminder){pill.setAttribute("aria-label",pill.title);pill.onclick=()=>label.click();}
         if(v.length>2)pill.classList.add("longCode");
         cell.append(pill);row.append(cell);
       });
     }
     if(!body.childElementCount){
-      const row=el("tr"),cell=el("td",only?"目前無待核對項目":"沒有可顯示的勤務資料");
+      const empty=unchecked.length||people.some(p=>p.previousUnknown)?"資料尚未齊全，目前沒有已確認的提醒":"目前無停休重送提醒";
+      const row=el("tr"),cell=el("td",active===stop?empty:active===alert?"目前無待核對項目":"沒有可顯示的勤務資料");
       cell.colSpan=length+1;row.append(cell);body.append(row);
     }
   }
-  all.onclick=()=>populate(false);alert.onclick=()=>populate(true);
-  populate(false);
+  for(const button of [all,alert,stop])button.onclick=()=>populate(button);
+  populate(all);
 }
 
 async function reload(poll=false){
@@ -1252,7 +1267,7 @@ for(const id of ["query","missing","duty","verify"])$(id).onclick=()=>{
   const period=$("year").value+" 年 "+Number($("month").value)+" 月";
   let target="全隊 · 會使用本人帳號補查缺漏資料";
   if(id==="query"&&sheetOnly){
-    if(confirm(period+" · "+$("leader").value+"\n先同步差勤，再查詢全隊勤務基準表。不同步停休，不登打。確定查詢？"))openTeam(true);
+    if(confirm(period+" · "+$("leader").value+"\n先同步差勤，再查詢全隊勤務基準表與請假時段。不同步停休，不登打。確定查詢？"))openTeam(true);
     return;
   }
   if(id==="query"){

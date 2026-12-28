@@ -579,6 +579,12 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #dutySummary .dutyName i { margin-left:auto; border-radius:50%; width:21px; font:600 13px/21px sans-serif; background:var(--warn); color:var(--wait); }
 .dutyScroll td>:is(span,button) { display:grid; place-items:center; width:100%; min-height:33px; border:0; padding:0; border-radius:8px; font-weight:550; }
 #dutySummary .work { color:var(--ink); }
+#dutySummary { --stop-accent:#ff9f43; }
+#dutySummary .resubmit,#dutySummary .dutyStop:not([aria-pressed=true]):not(:hover) { color:var(--stop-accent); }
+#dutySummary button.resubmit { outline:2px solid var(--stop-accent); outline-offset:-2px; }
+#dutySummary button.resubmit.check { text-decoration:underline; text-underline-offset:3px; }
+#dutySummary .stopOnly { background:color-mix(in srgb,var(--stop-accent) 9%,var(--panel)); }
+#dutySummary .dutyHint { color:var(--muted); font-size:14px; margin:8px 0; }
 #dutySummary .off { color:var(--good); }
 #dutySummary .leave { color:var(--violet); }
 #dutySummary .check { color:var(--wait); }

@@ -10,6 +10,39 @@ from unittest import mock
 
 
 class OvertimePreviewTests(unittest.TestCase):
+    def test_resubmit_advisory_is_separate_and_crosses_year(self):
+        import sqlite3
+        from ambulance_bot import overtime_web as web, overtime_worker_results as results
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        web._ensure_schema(db)
+        month="116-01"
+        team=dict(mode="dutyView",month=month,state="previewing",job="test")
+        cells=["補","事","休0","△","休2","公","休4","○","休2","⊙","休2","消","休2","連○"]+["休2"]*17
+        first=[[1,"甲",cells]]
+        payload=dict(firstRows=first,leaveAtEight={"甲":[[1,"補休","12"],[2,"事假","17"],[4,"請休","08"],
+            [8,"輪休","20"],[10,"月輪休","20"],[12,"消防節","20"],[14,"連休(輪休)","20"]]})
+        results.save_preview(db,"115-12",dict(updated=10,firstRows=[[9,"甲",["休2"]*31]]))
+        results.capture_preview(db,team,payload,100)
+        saved=results.saved_preview(db,month)
+        def person(neighbors):
+            return results.preview_report(month,saved,None,{},neighbors)["people"][0]
+        p=person(results.adjacent_rows(db,month))
+        self.assertEqual(p["resubmit"],{1:"補休 08–12",4:"請休 08–翌08"})
+        self.assertFalse(p["warnings"] or p["differences"])
+        self.assertEqual(person({})["resubmit"],{4:"請休 08–翌08"})
+        self.assertTrue(person({})["previousUnknown"])
+        payload["leaveAtEight"]["甲"]=[[1,"補休","08:30"],[4]]
+        results.capture_preview(db,team,payload,150)
+        saved=results.saved_preview(db,month)
+        partial=person(results.adjacent_rows(db,month))
+        self.assertTrue(partial["leaveIncomplete"])
+        self.assertEqual(partial["resubmit"],{1:"補休 08–08:30"})
+        results.capture_preview(db,team,dict(firstRows=first),200)
+        saved=results.saved_preview(db,month)
+        self.assertIsNone(person({})["resubmit"])
+
     def test_preview_reference_survives_read_error(self):
         import sqlite3
         from ambulance_bot import overtime_web as web, overtime_worker_results as results

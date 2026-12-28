@@ -862,6 +862,38 @@ def archive_preplan(db,team,saved,confirmed,*,future_swaps=None):
                    (team["job"],month,saved["updated"],saved["source"],json.dumps(payload,ensure_ascii=False)))
 
 
+def preview_windows(first,windows):
+    """Keep only time and leave type for the same verified roster and readback."""
+    result = {}
+    if not isinstance(windows,dict):
+        return result
+    for _,name,cells in first:
+        rows = windows.get(name)
+        if not isinstance(rows,list) or len(rows)>len(cells):
+            continue
+        valid = {}
+        for row in rows:
+            if (not isinstance(row,list) or len(row) not in (1,3) or type(row[0])!=int
+                    or not 1<=row[0]<=len(cells) or str(row[0]) in valid):
+                break
+            if len(row)==1:
+                valid[str(row[0])]=None
+                continue
+            day,kind,end = row
+            if (not isinstance(kind,str) or not re.fullmatch(r"[\u3400-\u9fff()（）]{1,24}",kind)
+                    or not isinstance(end,str) or not re.fullmatch(r"(?:[01]\d|2[0-3])(?::[0-5]\d)?|24",end)):
+                break
+            cell=cells[day-1].strip()
+            if (not cell or re.match(r"連?[○⊙消]|月補|消防節",cell) or re.fullmatch(r"(?:休\d+|停\d+|\s)+",cell)
+                    or re.search("輪休|月補|消防節|停休|休息",kind)):
+                continue
+            suffix="翌" if int(end[:2])<8 or end=="08" else ""
+            valid[str(day)]=f"{kind} 08–{suffix}{end}"
+        else:
+            result[name]=valid
+    return result
+
+
 def capture_preview(db,team,data,now,*,future_swaps=None):
     mode,month = team["mode"],team["month"]
     if mode=="sheet":
@@ -896,6 +928,8 @@ def capture_preview(db,team,data,now,*,future_swaps=None):
         if saved.get("source")=="GSheet":
             saved.setdefault("referenceAt",saved["updated"])
         saved["referenceStale"]=True
+    if mode!="sheet":
+        saved["leaveAtEight"]=preview_windows(first,data.get("leaveAtEight"))
     save_preview(db,month,saved)
 
 
@@ -984,7 +1018,22 @@ def preview_report(month,saved,red,limits,adjacent=None):
                 continue
             if expected!=actual and not (not expected and re.fullmatch(r"休\d+",actual)):
                 differences[i] = expected or "未排假"
+        windows=saved.get("leaveAtEight",{}).get(name)
+        resubmit={} if windows is not None else None
+        previous_unknown=False
+        incomplete=windows is None
+        for key,label in (windows or {}).items():
+            day=int(key)
+            prior=top[day-2] if day>1 else (neighbors.get("previous") or [""])[-1]
+            if re.fullmatch(r"休\d+",prior.strip()):
+                if label is None:
+                    incomplete=True
+                else:
+                    resubmit[day]=label
+            elif day==1 and not prior.strip():
+                previous_unknown=True
         people.append(dict(number=no,name=name,top=top,warnings=warnings,differences=differences,
+                           resubmit=resubmit,previousUnknown=previous_unknown,leaveIncomplete=incomplete,
                            matched=plan is not None))
     return dict(people=sorted(people,key=lambda p:p["number"] or 1000),red=red,updated=saved["updated"],
                 source=saved.get("source",""),missing=list(lookup),
