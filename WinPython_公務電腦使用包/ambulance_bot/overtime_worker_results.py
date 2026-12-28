@@ -102,6 +102,27 @@ def future_swap_matches(item,observed,month):
         ("○","",[],hours),(f"休{len(hours)}","○",hours,[]))
 
 
+def rest_rechecks(people,observed):
+    """Flag changed rest days even if the saved detail previously needed no correction."""
+    pending={}
+    for p in people:
+        name=p["name"]
+        row=observed.get(name)
+        if (not p.get("personId") or p["role"]=="分隊長" or not isinstance(row,list) or len(row)!=5
+                or type(row[0])!=int or str(row[0])!=str(p["number"]) or row[1]!=p["role"]
+                or not all(isinstance(c,list) and len(c)==len(p["top"]) for c in row[2:])):
+            continue
+        for day,*_ in p.get("rest_changes",[]):
+            i=day-1
+            if not all(isinstance(c[i],str) for c in row[2:]):
+                continue
+            live=["".join(c[i].split()) for c in row[2:4]]
+            saved=["".join(p[k][i].split()) for k in ("top","lower")]
+            if live!=saved:
+                pending[name,day]=row[0]
+    return pending
+
+
 def smart_preview(db,review,data,month,now):
     bundle=json.loads(review["items"])
     items=bundle.pop("direct")
@@ -113,8 +134,20 @@ def smart_preview(db,review,data,month,now):
     observed=data.get("smartObserved",{})
     if not isinstance(observed,dict):
         abort(400)
+    if review["source"]:
+        prior=db.execute("SELECT * FROM months WHERE month=? AND job=?",(month,review["source"])).fetchone()
+        if not correction_source(prior) or not (saved:=safe_result(prior)):
+            return None
+        rechecks=rest_rechecks(saved["people"],observed)
+    else:
+        rechecks={}
+    for (name,day),no in rechecks.items():
+        bundle["blocked"].append(dict(name=name,day=day,recheckNo=no,source=review["source"],
+                                      reason="休息異動日的勤務或差勤與總表不同，請回查本人後重新比對"))
     baseline=None
     for item in items.values():
+        if (item["name"],item["day"]) in rechecks:
+            continue
         reason=smart_direct_issue(item,observed)
         if reason:
             bundle["blocked"].append(dict(name=item["name"],day=item["day"],reason=reason))

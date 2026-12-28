@@ -465,6 +465,32 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         self.assertEqual(run("revision",outcome="unchanged",checkedPeople=1,smartDigest="wrong",
                              smartRows={},smartObserved={})[:2],("failed","失敗"))
 
+    def test_cross_month_rest_changed_after_saved_query(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        from ambulance_bot.overtime_worker_results import rest_rechecks, smart_direct_issue
+        person=dict(name="甲",number="17",personId="a"*32,role="隊員",moves=[],warnings=[],
+                    top=["休2","休2"],lower=["",""],workdays=2,rest_total=4,
+                    details={"2":[["休息","14–16","2",""]]},
+                    rest_changes=[[2,[13],"return","救護出勤","2026-11-24","2026-12-02"]])
+        def live(top,no=17):
+            return {"甲":[no,"隊員",["休2",top],["",""],["",""]]}
+        def candidates():
+            return list(correction_items([person],[(17,"甲",{2:[13,14,15]})],"rest",115,
+                                         dict(member=2,extra=0),open_month=True,expanded=True).values())
+        self.assertFalse(candidates())
+        self.assertFalse(rest_rechecks([person],live("休2")))
+        self.assertFalse(rest_rechecks([person],live("休3",18)))
+        self.assertEqual(rest_rechecks([person],live("休3")),{("甲",2):17})
+        person.update(top=["休2","休3"],rest_total=5,details={"2":[["休息","13–16","3",""]]})
+        item,=candidates()
+        self.assertEqual(item["hours"],[14,15])
+        self.assertFalse(rest_rechecks([person],live("休3")))
+        self.assertFalse(smart_direct_issue(dict(item,kind="rest"),live("休3")))
+        self.assertTrue(smart_direct_issue(dict(item,kind="rest"),live("休2")))
+        self.assertEqual(rest_rechecks([person],live("休2")),{("甲",2):17})
+        person["details"]["2"][0][3]="另有事由"
+        self.assertFalse(candidates())
+
     def test_smart_routing_matrix(self):
         from ambulance_bot.overtime_worker_results import smart_direct_issue
         from ambulance_bot.overtime_corrections import correction_items

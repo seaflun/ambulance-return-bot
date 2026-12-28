@@ -77,7 +77,7 @@ for(const mode of ["schedule","revision"])test(mode+" 校正須勾選並確認�
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],prompts=[],boxes=[];
   const ctx={$:id=>nodes[id]??={classList:{toggle(){}},querySelectorAll:()=>boxes},reviewed:"job",
-    teamTarget:()=>({mode,month:"115-12",leader:"甲"}),restSelection:null,
+    teamTarget:()=>({mode,month:"115-12",leader:"甲"}),restSelection:null,sheetOnly:false,
     selectedIds:()=>boxes.map(b=>b.value),teamRequest:action=>calls.push(action),
     confirm:msg=>{prompts.push(msg);return prompts.length===2;}};
   const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
@@ -1512,43 +1512,50 @@ test("下午小時假接休12，單一假別簡記及連續核准分段均以勤
     assert.ok(!check("補","補5補3",times));
 });
 
-test("智慧校正關閉後重開接回同一比對，依完成的查詢編號與版本讀取異動表",async()=>{
+test("智慧校正沿用有效當月總表，關閉後接續同一筆異動表查核，不發出全隊查詢",async()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const target={month:"115-12",leader:"甲",mode:"revision"},book="勤務.xlsm";
   const calls=[],nodes={leader:{value:"甲"},bookPick:{value:book},teamDialog:{open:true}};
-  let report={job:"previous",state:"done"},release;
+  const saved={job:"previous",stamp:3,state:"done",result:{month:target.month,queried:"2026-12-01T12:30:00",people:[{}]}};
+  let report=saved,release;
   const ctx={$:id=>nodes[id]??={},month:()=>target.month,teamTarget:()=>target,sheetOnly:false,
     current:{job:"stale"},reload:async()=>{},setTimeout:f=>f(),api:async(path,p)=>{
       calls.push(path+"/"+p.action);
       if(p.action==="read")return report;
-      if(p.action==="query"){
-        assert.equal(p.job,"previous");
-        report={job:"q",stamp:3,state:"done",result:{}};
-        await new Promise(resolve=>release=resolve);
-        return {job:"q"};
-      }
+      if(p.action==="query")return {job:"unexpected"};
       if(p.action==="restSheet"){
-        assert.equal(p.job,"q");assert.equal(p.stamp,3);
-        report={job:"r",state:"done"};
+        assert.equal(p.job,"previous");assert.equal(p.stamp,3);
+        report={...saved,job:"r"};
+        await new Promise(resolve=>release=resolve);
         return {job:"r"};
       }
       assert.equal(p.restJob,"r");return {job:"team"};
     }};
   require("node:vm").runInNewContext(src.slice(src.indexOf("let revisionRun="),src.indexOf("async function teamRequest(")),ctx);
   const first=ctx.revisionPreview(target,book);
-  await Promise.resolve();
   await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(calls,["month/read","month/restSheet"]);
   nodes.teamDialog.open=false;
   nodes.teamDialog.open=true;
   const again=ctx.revisionPreview(target,book);
   release();
   await Promise.all([first,again]);
-  assert.deepEqual(calls.filter(x=>!x.endsWith("/read")),["month/query","month/restSheet","team/preview"]);
+  assert.deepEqual(calls.filter(x=>!x.endsWith("/read")),["month/restSheet","team/preview"]);
   report={state:"running",job:"other"};
   await assert.rejects(ctx.revisionPreview(target,book),/進行中/);
-  assert.equal(calls.filter(x=>x==="month/query").length,1);
+  for(const patch of [{state:"cancelled"},{state:"failed"},{state:"empty"},{result:null},{job:null},{stamp:null},
+      {result:{...saved.result,month:"116-01"}},{result:{...saved.result,people:[]}}]){
+    report={...saved,...patch};
+    await assert.rejects(ctx.revisionPreview(target,book),/查詢全隊/);
+  }
+  assert.equal(calls.filter(x=>x==="month/restSheet").length,1);
+  report={...saved,state:"cancelled",canPreviewSaved:true};
+  const allowed=ctx.revisionPreview(target,book);
+  await new Promise(resolve=>setImmediate(resolve));
+  release();
+  await allowed;
   for(const scenario of ["replaced","changed"]){
-    report={job:"previous",state:"done"};
+    report=saved;
     const pending=ctx.revisionPreview(target,book);
     await new Promise(resolve=>setImmediate(resolve));
     if(scenario==="changed")nodes.bookPick.value="other.xlsm";
@@ -1556,6 +1563,37 @@ test("智慧校正關閉後重開接回同一比對，依完成的查詢編號�
     release();
     await assert.rejects(pending,scenario==="changed"?/勤務表已變更/:/另一筆作業/);
   }
-  assert.equal(calls.filter(x=>x==="month/restSheet").length,1);
-  assert.equal(calls.filter(x=>x==="team/preview").length,1);
+  assert.equal(calls.filter(x=>x==="month/query").length,0);
+  assert.equal(calls.filter(x=>x==="team/preview").length,2);
+});
+
+test("休息異動只回查指定本人，重讀來源後比對，舊工作或身分不符時停止",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const target={month:"115-12",leader:"甲",mode:"revision"},book="勤務.xlsm";
+  const person={name:"乙",number:"17",role:"隊員",personId:"b".repeat(32),rest_changes:[[2,[13],"return"]]};
+  const saved={job:"old",stamp:7,state:"done",result:{month:target.month,queried:"2026-12-28T22:53:26",people:[{},person]}};
+  const note={name:"乙",day:2,recheckNo:17,source:"old"};
+  const calls=[],nodes={leader:{value:"甲"},bookPick:{value:book},teamDialog:{open:true}};
+  let report=saved;
+  const ctx={$:id=>nodes[id]??={},month:()=>target.month,teamTarget:()=>target,sheetOnly:false,
+    reload:async()=>{},setTimeout:f=>f(),api:async(path,p)=>{
+      if(p.action==="read")return report;
+      calls.push(p.action);
+      if(p.action==="duty"){
+        assert.equal(p.job,"old");assert.equal(p.index,1);assert.equal(p.personId,person.personId);
+        assert.equal(p.syncLeader,"甲");report={...saved,job:"new",stamp:8};return {job:"new"};
+      }
+      if(p.action==="restSheet"){
+        assert.equal(p.job,"new");assert.equal(p.stamp,8);report={...saved,job:"rest"};return {job:"rest"};
+      }
+      assert.equal(p.restJob,"rest");return {job:"team"};
+    }};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("let revisionRun="),src.indexOf("async function teamRequest(")),ctx);
+  await ctx.revisionPreview(target,book,note);
+  assert.deepEqual(calls,["duty","restSheet","preview"]);
+  for(const patch of [{source:"stale"},{name:"甲"},{recheckNo:18},{day:3}]){
+    report=saved;
+    await assert.rejects(ctx.revisionPreview(target,book,{...note,...patch}),/重新比對/);
+  }
+  assert.equal(calls.length,3);
 });

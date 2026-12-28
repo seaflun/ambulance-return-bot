@@ -334,7 +334,10 @@ function showTeamTarget(){
     $("teamPreview").textContent="比對全部異常";
     $("teamConfirm").textContent="確認校正 0 筆";
     $("teamConfirm").classList.toggle("destructive",true);
-    $("teamHelp").textContent="開啟時顯示上次結果。按下比對才同步差勤並核對預排快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
+    const source=!sheetOnly&&$("bookPick").value?
+      "沿用當月勤務總表，重新讀取 Excel 和休息時間異動表。需要更新全隊明細時，請先按「查詢全隊」。":
+      "目前僅比對預排，正式班表與休息校正需要 Excel 及全隊查核。";
+    $("teamHelp").textContent=source+"比對時同步差勤。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，確認送出後逐日回查。公假、差勤衝突與停休用途不明只提示。";
     return;
   }
   if(target.mode==="dutyView"){
@@ -443,7 +446,7 @@ let revisionRun=null;
 function sameRevision(target,book){
   return revisionRun&&revisionRun.month===target.month&&revisionRun.leader===target.leader&&revisionRun.book===book;
 }
-async function revisionPreview(target,book){
+async function revisionPreview(target,book,recheck){
   if(!target.leader)throw new Error("請先選擇查詢幹部");
   if(sameRevision(target,book)){
     $("teamSending").textContent=revisionRun.message;
@@ -460,11 +463,11 @@ async function revisionPreview(target,book){
     if($("teamDialog").open&&teamTarget().mode==="revision")$("teamSending").textContent=message;
   }
   const read=()=>api("month",{month:target.month,action:"read"});
-  async function completed(job,delay,timeout){
+  async function completed(job,timeout){
     if(!job)throw new Error("未取得查核編號");
     const until=Date.now()+timeout;
     for(;;){
-      await new Promise(resolve=>setTimeout(resolve,delay));
+      await new Promise(resolve=>setTimeout(resolve,2000));
       checkTarget();
       const report=await read();
       checkTarget();
@@ -475,18 +478,33 @@ async function revisionPreview(target,book){
     }
   }
   async function compare(){
-    status("正在確認目前查詢進度…");
-    const latest=await read();
+    status("正在確認當月總表…");
+    let report=await read();
     checkTarget();
-    if(["queued","running"].includes(latest.state))throw new Error("已有月份查核進行中，請等候完成");
-    status("正在同步差勤並重新查詢全隊勤務，完成後自動比對…");
-    const query=await api("month",{month:target.month,action:"query",leader:target.leader,job:latest.job});
-    const report=await completed(query.job,2500,900000);
-    if(!report.result)throw new Error("查無全隊勤務結果，已停止比對");
-    status("正在重新讀取休息時間異動表及 Excel…");
+    if(["queued","running"].includes(report.state))throw new Error("已有月份查核進行中，請等候完成");
+    const saved=report.result;
+    if(!(report.state==="done"||report.state==="cancelled"&&report.canPreviewSaved)||
+        !report.job||report.stamp==null||saved?.month!==target.month||!saved.queried||!saved.people?.length)
+      throw new Error("當月沒有可用的勤務總表，請先按「查詢全隊」，完成後再比對。");
+    if(recheck){
+      const matches=saved.people.filter(p=>p.name===recheck.name&&+p.number===recheck.recheckNo);
+      const [person]=matches;
+      if(report.job!==recheck.source||matches.length!==1||!person.personId||person.role==="分隊長"||
+          !person.rest_changes?.some(r=>r[0]===recheck.day))
+        throw new Error("總表或人員已變更，請重新比對。");
+      status("正在回查 "+person.number+" 番勤務明細…");
+      const check=await api("month",{month:target.month,action:"duty",job:report.job,index:saved.people.indexOf(person),
+        personId:person.personId,syncLeader:target.leader});
+      report=await completed(check.job,900000);
+      checkTarget();
+      if(report.result?.month!==target.month||report.stamp==null||
+          !report.result.people?.some(p=>p.personId===person.personId&&p.name===person.name&&p.number===person.number))
+        throw new Error("本人明細未能核對，請重新比對。");
+    }
+    status("沿用 "+saved.queried.replace("T"," ")+" 的勤務總表，正在讀取休息時間異動表與 Excel…");
     const fresh=await api("month",{month:target.month,action:"restSheet",job:report.job,stamp:report.stamp,book});
-    await completed(fresh.job,2000,180000);
-    status("已核對休息異動表與 Excel，正在比對勤務…");
+    await completed(fresh.job,180000);
+    status("已核對休息異動表與 Excel，正在同步差勤並比對勤務…");
     return api("team",{...target,action:"preview",selected:[],smart:true,book,restJob:fresh.job});
   }
   run.promise=compare().finally(async()=>{
@@ -495,7 +513,7 @@ async function revisionPreview(target,book){
   });
   return run.promise;
 }
-async function teamRequest(action){
+async function teamRequest(action,recheck){
   if((teamBusy||$("teamActions").disabled)&&action!=="read")return;
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
   clearTimeout(teamTimer);
@@ -511,7 +529,7 @@ async function teamRequest(action){
   try{
     const book=sheetOnly?"":$("bookPick").value;
     if(selectable&&book&&(action==="preview"||action==="read"&&sameRevision(target,book))){
-      await revisionPreview(target,book);
+      await revisionPreview(target,book,recheck);
       if(seq!==teamSeq||!$("teamDialog").open)return;
     }else if(action!=="read"){
       const result=await api("team",{...target,action,job,selected,smart:selectable,book});
@@ -541,7 +559,21 @@ async function teamRequest(action){
       $("teamPreview").textContent="重新比對";
       if(r.state==="ready"&&!r.can_confirm)
         $("teamOutput").prepend(el("div","這份比對由其他登入工作階段建立。請回原視窗操作，或按「重新比對」建立自己的預覽。"));
-      else revisionTools(r);
+      else{
+        revisionTools(r);
+        const seen=new Set();
+        for(const note of r.notes||[]){
+          if(!book||!note.recheckNo||!note.source||seen.has(note.name))continue;
+          seen.add(note.name);
+          const button=el("button","回查 "+note.recheckNo+" 番並比對");
+          button.type="button";
+          button.onclick=()=>{
+            if(confirm(target.month+" · "+note.recheckNo+" 番 "+note.name+"\n由幹部同步差勤，再用本人帳號回查明細。重新比對會清除勾選，不會登打。"))
+              teamRequest("preview",note);
+          };
+          $("teamOutput").prepend(button);
+        }
+      }
     }
     $("teamPreview").disabled=busy||!target.leader;
     $("teamMode").disabled=busy;
@@ -551,7 +583,8 @@ async function teamRequest(action){
   }catch(e){
     if(seq===teamSeq){
       $("teamSending").textContent="";
-      $("teamError").textContent=e.bookProblem?bookProblem:e.message+" 請關閉後重新查看狀態，勿重複送出。";
+      $("teamError").textContent=e.bookProblem?bookProblem:selectable&&action!=="confirm"?e.message:
+        e.message+" 請關閉後重新查看狀態，勿重複送出。";
       $("teamMode").disabled=false;
       if(selectable&&action!=="confirm")$("teamPreview").disabled=!target.leader;
     }
