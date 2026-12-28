@@ -97,7 +97,7 @@ def bind_legacy(db, result, ids):
 
 def bind_current(db, data, now):
     # Only bootstrap the active month. Never guess identities in retired rosters.
-    date = datetime.fromtimestamp(now,timezone(timedelta(hours=8)))
+    date = datetime.fromtimestamp(now,timezone(timedelta(hours=8))) - timedelta(hours=8)
     month = f"{date.year-1911:03}-{date.month:02}"
     row = db.execute("SELECT * FROM months WHERE month=? AND state='done'",(month,)).fetchone()
     result = safe_result(row)
@@ -149,6 +149,22 @@ def stop_settings(db,month,people):
             valid = (sum(map(int,re.findall(r"停(\d+)",upper)))==total and
                      (not detail or (all(len(r)==3 and str(r[2]).isdecimal() and int(r[2])>0 for r in detail)
                                      and sum(int(r[2]) for r in detail)==total)))
+            if len(detail)>1 and valid:
+                slots=[stop_slots(r[1],int(r[2])) for r in detail]
+                if not all(slots) or len({h for piece in slots for h in piece})!=total:
+                    continue
+                for index,entry in enumerate(detail):
+                    case_ref=hashlib.sha256(json.dumps([identity,index,entry]).encode()).hexdigest()
+                    case_use,rev=saved.get(case_ref,("",0))
+                    if (stats or approvals) and not case_use:
+                        continue
+                    matched=[a[1] for a in approvals if len(a)>2 and stop_slots(a[2],a[0])==slots[index]]
+                    official=stop_paid(stats,total)
+                    conflict=bool(case_use and ((approvals and matched!=[case_use]) or
+                        (stats and official!=(total if case_use=="超勤加班費" else 0) and not matched)))
+                    yield person,key,dict(ref=case_ref,revision=rev,hours=int(entry[2]),use=case_use,span=entry[1],
+                                          index=index,conflict=conflict,fallback=not stats and not approvals)
+                continue
             if not use and (stats or approvals or not valid):
                 continue
             paid = total if use=="超勤加班費" else 0
@@ -236,7 +252,7 @@ def valid_result(result, month):
                        for k in ("duty_hours","overtime_hours"))
                and (p.get("basic_hours") is None or (type(p["basic_hours"]) is int and 0<=p["basic_hours"]<=744))
                and isinstance(p.get("historyCodes",{}),dict)
-               and all(d in day_keys and code in ("","○","⊙","△","補","公","消","喪","❤")
+               and all(d in day_keys and code in ("","○","⊙","△","補","公","消","喪","病","❤")
                        for d,code in p.get("historyCodes",{}).items())
                and valid_notices(p.get("notices",{}),days)
                and isinstance(p.get("duty_slots",{}),dict)
@@ -369,11 +385,25 @@ def stop_balance(p, limits):
                 return None
             paid = approved
         if paid is not None:
+            if not approvals and paid not in (0,total):
+                if len(entries)<2 or not unique_uses([int(e[2]) for e in entries],total-paid):
+                    return None
             known += total-paid
         elif choice.get("fallback") and choice.get("use"):
             known += total if choice["use"]=="補休" else 0
         else:
-            missing[key] = total
+            cases=p.get("stopCases",{}).get(key,[])
+            if any(c.get("conflict") for c in cases):
+                return None
+            known_cases={c["index"]:c["use"] for c in cases if c["fallback"] and c["use"]}
+            if not entries:
+                missing[key]=total
+            for index,entry in enumerate(entries):
+                h=int(entry[2])
+                if index not in known_cases:
+                    missing[key,index]=h
+                elif known_cases[index]=="補休":
+                    known+=h
     if (not stopped or worked!=p.get("workdays") or p.get("rest_total") not in (None,rest)
             or worked*24-rest-deducted+extra+stopped!=duty):
         return None
@@ -382,6 +412,21 @@ def stop_balance(p, limits):
     if not 0<=remaining<=sum(missing.values()) or int(comp)!=comp:
         return None
     return int(comp),stopped,int(remaining),missing
+
+
+def unique_uses(hours, target):
+    """Subset sums with a single witness. Equal-hour cases remain distinct."""
+    ways={0:0}
+    for i,h in enumerate(hours):
+        if h<=0:
+            return None
+        for amount,mask in sorted(ways.items(),reverse=True):
+            step=amount+h
+            if step<=target:
+                ways[step]=None if step in ways or mask is None else mask | (1<<i)
+    mask=ways.get(target)
+    if mask is not None:
+        return ["補休" if mask & (1<<i) else "超勤加班費" for i in range(len(hours))]
 
 
 def estimate_stops(p, limits, *, pending=None):
@@ -398,18 +443,34 @@ def estimate_stops(p, limits, *, pending=None):
                 pending.discard(int(day))
     if not missing:
         return None
-    # Even a single filing may be split. Only the two endpoints fix every missing hour.
-    days = {}
-    if remaining in (0,sum(missing.values())):
-        days = dict.fromkeys(missing,"補休" if remaining else "超勤加班費")
-    return dict(comp=comp,paid=stopped-comp,days=days)
+    days,cases={},{}
+    uses=unique_uses(list(missing.values()),remaining)
+    # Historical totals without individual evidence are indivisible only at the endpoints.
+    if uses and (remaining in (0,sum(missing.values())) or all(isinstance(k,tuple) for k in missing)):
+        for k,use in zip(missing,uses):
+            if isinstance(k,str):
+                days[k]=use
+                continue
+            day,index=k
+            size=sum(r[0]=="停休" for r in p["details"][day])
+            if size==1:
+                days[day]=use
+            else:
+                cases.setdefault(day,[""]*size)[index]=use
+    result=dict(comp=comp,paid=stopped-comp,days=days)
+    if cases:
+        result["cases"]=cases
+    return result
 
 
 def project_stops(db, month, people, limits):
     """Use current rules and manual choices without storing deductions as official evidence."""
     copies = [dict(p) for p in people]
     for person,key,choice in stop_settings(db,month,copies):
-        person.setdefault("stopChoices",{})[key] = choice
+        if "index" in choice:
+            person.setdefault("stopCases",{}).setdefault(key,[]).append(choice)
+        else:
+            person.setdefault("stopChoices",{})[key] = choice
     for person in copies:
         pending = set(person["pending"])
         for key,choice in person.get("stopChoices",{}).items():
@@ -422,6 +483,34 @@ def project_stops(db, month, people, limits):
         if estimate:
             person["stopEstimate"] = estimate
             pending.difference_update(map(int,estimate["days"]))
+        for key,rows in person["details"].items():
+            entries=[r for r in rows if r[0]=="停休"]
+            if len(entries)<2 or person["approvals"].get(key) or any(
+                    len(r)<3 or not str(r[2]).isdigit() for r in entries):
+                continue
+            hours=[int(r[2]) for r in entries]
+            total=sum(hours)
+            if not total or any(sum(int(h) for h in re.findall(r"停(\d+)",person[k][int(key)-1]))!=total
+                                 for k in ("top","lower")):
+                continue
+            slots=[stop_slots(r[1],h) for r,h in zip(entries,hours)]
+            if not all(slots) or len({s for group in slots for s in group})!=total:
+                continue
+            stats=person["stats"].get(key,[])
+            paid=stop_paid(stats,total)
+            uses=(unique_uses(hours,total-paid) if paid is not None else None) if stats else (
+                estimate or {}).get("cases",{}).get(key,[""]*len(entries)).copy()
+            for item in person.get("stopCases",{}).get(key,[]):
+                if item["conflict"]:
+                    uses=None
+                    break
+                if uses and item["fallback"] and item["use"]:
+                    uses[item["index"]]=item["use"]
+            if uses and all(uses) and not any("停休審核狀態待核" in w for w in person.get("warnings",[])):
+                person.setdefault("caseUses",{})[key]=uses
+                pending.discard(int(key))
+            else:
+                pending.add(int(key))
         person["pending"] = sorted(pending)
     return copies
 
@@ -478,10 +567,11 @@ def stop_entries(p, day, plan):
         use = p.get("stopEstimate",{}).get("days",{}).get(k,unknown)
     if day in p.get("pending",[]) and not choice.get("fallback") and (approvals or not details or p["role"]=="分隊長"):
         conflict = True
-    for span,h,reason in parsed:
+    for index,(span,h,reason) in enumerate(parsed):
         warn = flags.copy()
         slots = stop_slots(span,h)
-        purpose = use
+        cases=p.get("caseUses",{}).get(k,[])
+        purpose = cases[index] if len(cases)==len(parsed) else use
         if approvals and purpose==unknown and slots:
             match = [a[1] for a in approvals if stop_slots(a[2],a[0])==slots]
             if len(match)==1:
@@ -498,7 +588,8 @@ def stop_entries(p, day, plan):
         elif not re.search("[○⊙]",p["top"][day-1]) and not isinstance(plan,list):
             warn.append("原排時段待核")
         source = "勤務明細" if details else "基準表日計"
-        if purpose!=unknown and k in p.get("stopEstimate",{}).get("days",{}):
+        if purpose!=unknown and (k in p.get("stopEstimate",{}).get("days",{}) or
+                                 (p.get("stopEstimate",{}).get("cases",{}).get(k) or [""]*len(parsed))[index]):
             source += "（用途依工時推算）"
         yield dict(span=span,raw=h,hours=0 if invalid else h,reason=reason,use=purpose,
                    slots=slots,warning="、".join(dict.fromkeys(warn)),source=source)
@@ -524,7 +615,8 @@ def stop_report(months, overrides):
                 identities.setdefault(key,set()).add(p["personId"])
     for data, roster, red, plans in months:
         month = data["month"]
-        date = data["queried"][:10]
+        stamp = datetime.fromisoformat(data["queried"])
+        date = (stamp-timedelta(hours=8) if len(data["queried"])>10 else stamp).date().isoformat()
         prefix = str(int(month[:3])+1911)+"-"+month[-2:]
         end = len(data["people"][0]["top"])
         limit = min(end,int(date[-2:])) if date[:7]==prefix else end if date[:7]>prefix else 0

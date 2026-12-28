@@ -10,6 +10,68 @@ from unittest import mock
 
 
 class OvertimePreviewTests(unittest.TestCase):
+    def test_safe_expanded_rest_and_partial_payments(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        p=dict(name="甲",number="23",personId="a"*32,role="隊員",top=["休2","休2","休2"],lower=[""]*3,
+               workdays=3,rest_total=6,moves=[],warnings=[],details={str(d):[["休息","10–12","2",""]] for d in (1,2,3)})
+        plan={1:[10,11],2:[10,11,12],3:[10,11,12]}
+        def review():
+            return list(correction_items([p],[(23,"甲",plan)],"rest",115,open_month=True,expanded=True).values())
+        self.assertTrue(all(x["exact"] for x in review()))
+        p["rest_sheet"]=[[1,1,"勤務",2],[1,1,"勤務",3]]
+        p["rest_changes"]=[]
+        for d in (2,3):
+            why=["勤務","2026-12-01",f"2026-12-0{d}"]
+            p["rest_changes"].extend([[1,[8+d],"missed",*why],[d,[12],"paid",*why]])
+        self.assertEqual([v["partners"] for v in review()],[[2,3],[1,3],[1,2]])
+        p["details"]["2"][0][3]="人工註記"
+        self.assertFalse(review())
+
+    def test_custom_note_changes_keep_manual_text(self):
+        from ambulance_bot.overtime_web import public_note_choices
+        p=dict(top=["公8"],lower=["公"],details={"1":[["公假","08–16","8","訓練"]]})
+        def note(data):
+            return public_note_choices(p,"115-12",("甲","id"),data,{})["1"][0]
+        old=note({})
+        p["details"]["1"][0][3]="新訓練"
+        new=note({old["ref"]:("人工內容",1),old["anchor"]:(old["ref"],1)})
+        self.assertEqual(new["text"],"人工內容")
+        self.assertEqual(p["noteChanges"],[1])
+        self.assertNotEqual(old["ref"],new["ref"])
+
+    def test_review_case_overnight(self):
+        from ambulance_bot.overtime_web import case_evidence
+        with tempfile.TemporaryDirectory() as tmp:
+            tasks=Path(tmp)/"tasks"
+            tasks.mkdir()
+            row={"overall_status":"desktop_fast_completed","task":dict(personnel=["甲"],case_id="1",
+                 case_date="2026/12/31",case_time="2350",return_date="2027/01/01",return_time="0930")}
+            (tasks/"case.json").write_text(json.dumps(row),encoding="utf8")
+            p=dict(name="甲",gaps={},details={"1":[["停休","08-10","2",""]]},approvals={})
+            case_evidence(Path(tmp),"116-01",[p])
+            self.assertEqual(p["details"]["1"][0][3],"救護出勤")
+            self.assertEqual(p["details"]["1"][0][1],"08-10")
+
+    def test_review_case_inference(self):
+        from ambulance_bot.overtime_rules import estimate_stops
+        p=dict(top=["○停2停4","○停8"],lower=["停6","停8"],stats={},approvals={},details={
+            "1":[["停休","08-10","2",""],["停休","10-14","4",""]],"2":[["停休","08-16","8",""]]},
+            workdays=0,rest_total=0,basic_hours=0,duty_hours=14,overtime_hours=4)
+        self.assertEqual(estimate_stops(p,{})["cases"]["1"],["補休","超勤加班費"])
+        self.assertEqual(estimate_stops(p,{})["days"],{"2":"補休"})
+        self.assertFalse(estimate_stops(dict(p,overtime_hours=3),{})["days"])
+
+    def test_review_fire_month_and_mixed_duty(self):
+        from ambulance_bot.overtime_queue import due_months
+        from ambulance_bot.overtime_worker_results import preview_report
+        now=datetime(2027,1,1,2,tzinfo=timezone(timedelta(hours=8)))
+        self.assertEqual([m for _,m in due_months(now.timestamp())],["115-12"])
+        self.assertEqual(due_months(now.timestamp()),due_months((now+timedelta(hours=6)).timestamp()))
+        self.assertEqual([m for _,m in due_months((now+timedelta(days=1)).timestamp())],["116-01","115-12"])
+        for code,alert in [("休1休1",True),("休1公7休2",True),("○停8",False),("公",False),("休2補8",False)]:
+            saved=dict(firstRows=[[1,"甲",[code,"補"]+["休2"]*29]],updated=10,leaveAtEight={"甲":{"2":"補休 08–12"}})
+            self.assertEqual(bool(preview_report("116-01",saved,None,{}, {})["people"][0]["resubmit"]),alert,code)
+
     def test_resubmit_advisory_is_separate_and_crosses_year(self):
         import sqlite3
         from ambulance_bot import overtime_web as web, overtime_worker_results as results
@@ -208,7 +270,8 @@ class FutureSwapTests(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT status FROM ot_operations ORDER BY id DESC LIMIT 1").fetchone()[0],
                              "未確認")
 
-    def test_future_swap_expires_at_taiwan_midnight(self):
+    def test_future_swap_expires_at_fire_day_boundary(self):
+        self.now+=8*3600
         self.preview()
         self.select(2)
         self.assertIsNone(self.claim(self.now+1))
@@ -1473,6 +1536,19 @@ class OvertimeRuleTests(unittest.TestCase):
                     read(b"invalid","115-12")
             self.assertEqual(parse.call_count,6)
 
+    def test_confirmed_cross_month_travel_requires_leave_overlap(self):
+        from ambulance_bot.overtime_attendance import adjacent_travel
+        ref=dict(source="a",state="符合",hours=["09-12","13-17"],leave="07-18")
+        p=dict(top=["休2"],lower=["公1"],details={"1":[["休息","06–08","2",""]]},
+               public_leave={"1":["翌日 07-翌日 08"]})
+        adjacent_travel(p,None,None)
+        self.assertNotIn("travel",p)
+        adjacent_travel(p,None,dict(notices={"1":[ref]}))
+        self.assertEqual(p["travel"],{"1":"auto"})
+        r=dict(top=["○"],lower=["公2"],details={},public_leave={"1":["08-10"]})
+        adjacent_travel(r,dict(top=["公"],notices={"1":[dict(ref,excerpt="返程公假次日8時至10時")]}),None)
+        self.assertEqual(r["travel"],{"1":"auto"})
+
     def test_travel_with_separate_rest(self):
         from ambulance_bot.overtime_web import travel_duty_matches
         ordinary=["休息","08–10","2",""]
@@ -1585,6 +1661,20 @@ class OvertimeRuleTests(unittest.TestCase):
             return list(correction_items([p],[(23,"甲",{22:[10,11],28:[16,17,18]})],"rest",115).values())
         self.assertEqual([(v["day"],v["hours"],v["partner"]) for v in preview()],[(22,[11],28),(28,[16,17,18],22)])
         p["details"]["28"][0][1]="15–17"
+        self.assertFalse(preview())
+
+    def test_mixed_repayment_and_new_missed_hour(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        pair=["勤務","2026-12-22","2026-12-28"]
+        p=dict(name="甲",number="23",role="隊員",top=["○"]*31,lower=[""]*31,workdays=2,rest_total=4,
+               details={"22":[["休息","11–12","1"]],"28":[["休息","16–19","3"]]},
+               moves=[],rest_changes=[[22,[10],"missed",*pair],[28,[18],"paid",*pair],
+               [28,[16],"missed","救護",pair[2],""]],rest_sheet=[[22,1,"勤務",28],[28,1,"救護",0]],warnings=[])
+        p["top"][21],p["top"][27]="休1","休3"
+        def preview():
+            return list(correction_items([p],[(23,"甲",{22:[10,11],28:[16,17,18]})],"rest",115,open_month=True).values())
+        self.assertEqual([(v["day"],v["hours"]) for v in preview()],[(28,[17,18])])
+        p["rest_changes"][-1][1]=[18]
         self.assertFalse(preview())
 
     def test_rest_preview_settled_and_name(self):

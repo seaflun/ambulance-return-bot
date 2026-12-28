@@ -199,6 +199,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                                        adjacent=adjacent_rows(db,period))
             if revision and smart:
                 extra["officeRule"]["allowFutureSwap"]=True
+                if bundle.get("publicConversions"):
+                    extra["officeRule"]["publicConversions"]={name:list(days) for name,days in bundle["publicConversions"].items()}
         if team["mode"]=="sheet":
             year,month = map(int,team["month"].split("-"))
             previous = f"{year-1}-12" if month==1 else f"{year}-{month-1:02d}"
@@ -243,6 +245,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                         extra["revisionDays"].append([v["no"],v["name"],v["day"]])
                         if v.get("schedule"):
                             extra.setdefault("review",[]).append(v["schedule"])
+                        if v.get("target")=="連公":
+                            extra.setdefault("review",[]).append(bundle["publicConversions"][v["name"]][str(v["day"])])
                     else:
                         batches.setdefault(v["kind"],[]).append(v)
                 extra["batches"]=batches
@@ -350,6 +354,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if previous and command["action"] in ("query","missing","verify"):
         people = previous["people"]
         for p,day,choice in stop_settings(db,row["month"],people):
+            if "index" in choice:
+                continue  # Partial case choices must never suppress a whole-day lookup.
             p.setdefault("stopChoices",{})[day] = choice
             if choice["use"] and choice["fallback"]:
                 p.setdefault("manualStops",[]).append(int(day))
@@ -358,7 +364,11 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             if limits is not None:
                 balance = stop_balance(p,limits)
                 if balance and (balance[3] or not p["details"]):
-                    p["stopBalance"] = dict(comp=balance[2],hours=balance[3])
+                    hours={}
+                    for key,h in balance[3].items():
+                        day=key[0] if isinstance(key,tuple) else key
+                        hours[day]=hours.get(day,0)+h
+                    p["stopBalance"] = dict(comp=balance[2],hours=hours)
             p.pop("stopChoices",None)
     return response(task=dict(command, job=row["job"], lease=lease, nasBook=mounted,
                               previous=previous))

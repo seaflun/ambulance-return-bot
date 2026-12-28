@@ -80,7 +80,7 @@ def future_swap_current(db,month,item,now,*,baseline=None):
     """A new baseline may only start on a still-unowned day after today in Taiwan."""
     year,m=map(int,month.split("-"))
     d=item["day"]
-    today=datetime.fromtimestamp(now,timezone(timedelta(hours=8))).date()
+    today=(datetime.fromtimestamp(now,timezone(timedelta(hours=8)))-timedelta(hours=8)).date()
     if not 1<=d<=month_length(month) or date(1911+year,m,d)<=today:
         return False
     if baseline is None:
@@ -121,7 +121,7 @@ def smart_preview(db,review,data,month,now):
     for token,v in rows.items():
         if (not isinstance(v,dict) or not isinstance(v.get("name"),str) or type(v.get("no"))!=int
                 or type(v.get("day"))!=int or not 1<=v["day"]<=31
-                or not isinstance(v.get("top"),str) or v.get("target") not in ("","○","△","⊙","連△","連○")):
+                or not isinstance(v.get("top"),str) or v.get("target") not in ("","○","△","⊙","連△","連○","連公")):
             abort(400)
         for field in ("before","hours"):
             slots=v.get(field,[])
@@ -129,6 +129,12 @@ def smart_preview(db,review,data,month,now):
                 abort(400)
         item=dict(kind="revision",label=data["choices"][token],before=v.get("before",[]),hours=v.get("hours",[]),
                   **{k:v[k] for k in ("no","name","day","top","target")})
+        if v["target"]=="連公":
+            proof=bundle.get("publicConversions",{}).get(v["name"],{}).get(str(v["day"]))
+            if (not proof or v["no"]!=proof["no"] or v["top"]!="連補" or item["hours"] or item["before"]
+                    or v.get("futureSwap") or smart_direct_issue(dict(proof,kind="revision"),observed)):
+                abort(400)
+            item["category"]="公假轉換"
         if type(v.get("futureSwap",False))!=bool:
             abort(400)
         if v.get("futureSwap"):
@@ -147,9 +153,9 @@ def smart_preview(db,review,data,month,now):
             abort(400)
         bundle["blocked"].append(r)
     merged,notes=merge_smart(items,bundle["blocked"])
-    partners={(v["name"],v["day"]):v.get("partner") for v in merged.values()}
+    partners={(v["name"],v["day"]):v.get("partners",[v.get("partner")]) for v in merged.values()}
     for token,v in list(merged.items()):
-        if v.get("partner") and partners.get((v["name"],v["partner"]))!=v["day"]:
+        if any(v["day"] not in partners.get((v["name"],d),[]) for d in partners[v["name"],v["day"]] if d):
             del merged[token]
             notes.append(dict(name=v["name"],day=v["day"],reason="未休及補回另一日有衝突，請人工核對"))
     bundle.update(items=merged,blocked=notes)
@@ -200,7 +206,7 @@ def smart_readback(chosen,data,month):
         if actual[item["no"],name][day-1]!=(target or f"休{len(hours)}"):
             return False
         code=reference[item["no"],name][day-1]
-        if code!=target and not (code in ("△","○") and target in ("連△","連○")):
+        if code!=target and not (converted_leave(code,target)):
             return False
     return not revisions
 
@@ -240,7 +246,7 @@ def initial_receipts(db,team,data):
         if hours:
             if planned or top!=f"休{len(hours)}":
                 continue
-        elif not top or (planned!=top and not (planned in ("△","○") and top in ("連△","連○"))):
+        elif not top or (planned!=top and not (converted_leave(planned,top))):
             continue
         if initial_label(d,"" if hours else top,hours)==label:
             accepted.append([name,d,hours])
@@ -841,7 +847,7 @@ def archive_preplan(db,team,saved,confirmed,*,future_swaps=None):
             return
         code,actual = plans[name][1][day-1],live[name][1][day-1]
         if (not actual or (not code and (not hours or len(set(hours))!=len(hours) or actual!=f"休{len(hours)}"))
-                or (code and (hours or (actual!=code and not (code in ("○","△") and actual in ("連△","連○")))))):
+                or (code and (hours or (actual!=code and not (converted_leave(code,actual)))))):
             continue
         if team["mode"]=="revision":
             prior = baseline.get(name,{}).get(str(day))
@@ -860,6 +866,12 @@ def archive_preplan(db,team,saved,confirmed,*,future_swaps=None):
         payload = dict(saved,baseline=baseline,changed=changed,previous=previous,mode=team["mode"])
         db.execute("INSERT INTO preplan_history VALUES(?,?,?,?,?)",
                    (team["job"],month,saved["updated"],saved["source"],json.dumps(payload,ensure_ascii=False)))
+
+
+def converted_leave(code,target):
+    return code in ("○","△","公","補","病","喪","❤") and (
+        target=="連○" or target=="連"+code or
+        (code=="○" and target in ("連△","連公","連補","連病","連喪","連❤")))
 
 
 def preview_windows(first,windows):
@@ -953,6 +965,13 @@ def adjacent_rows(db,month):
         for name,cells in rows:
             if names.count(name)==1:
                 result.setdefault(name,{})[side]=cells
+                if side=="previous" and report and (not preview or (row["stamp"] or 0)>=preview["updated"]):
+                    person=next(p for p in report["people"] if p["name"]==name)
+                    details=person.get("details",{}).get(str(len(cells)),[])
+                    if details and "休" in cells[-1] and not re.search("[○⊙消]",cells[-1]):
+                        result[name]["lastActive"]=not any(
+                            d[0] not in ("休息","停休") and re.search(r"(?:翌日\s*)?(?:08(?::00)?|07:59)$",d[1])
+                            for d in details if len(d)>=2)
     return result
 
 
@@ -966,7 +985,7 @@ def edge_warnings(top,neighbors,converted):
         uncertain=not edge
         for raw in (reversed(edge) if step==1 else edge):
             code="".join(raw.split()).replace("請","△")
-            if code not in ("△","連△","○","連○"):
+            if code.removeprefix("連") not in ("△","○","公","補","病","喪","❤"):
                 if not re.fullmatch(r"(休\d+)+",code):
                     uncertain=True
                 break
@@ -1007,14 +1026,14 @@ def preview_report(month,saved,red,limits,adjacent=None):
                     warnings.setdefault(day,reason)
         differences = {}
         converted = set()
-        if plan and red is not None and any(v in ("連△","連○") for v in top):
+        if plan and red is not None and any(v.startswith("連") for v in top):
             source = office_leave(dict(top=plan,lower=[""]*len(plan),details={}),month,set(red),previous,following,
                                   limits.get("leaveDays",7),limits.get("publicMin",8))
             converted = set(source["days"])
         for i,expected in enumerate(plan or [],1):
             actual = top[i-1].strip()
-            if (i in converted and expected in ("△","○")
-                    and actual==("連○" if i in red else "連△")):
+            if (i in converted and converted_leave(expected,actual)
+                    and (actual=="連○")==(i in red)):
                 continue
             if expected!=actual and not (not expected and re.fullmatch(r"休\d+",actual)):
                 differences[i] = expected or "未排假"
@@ -1025,7 +1044,16 @@ def preview_report(month,saved,red,limits,adjacent=None):
         for key,label in (windows or {}).items():
             day=int(key)
             prior=top[day-2] if day>1 else (neighbors.get("previous") or [""])[-1]
-            if re.fullmatch(r"休\d+",prior.strip()):
+            code="".join(prior.split())
+            active=bool(re.fullmatch(r"(?:休\d+)+",code))
+            if "休" in code and not re.search("[○⊙消]",code) and not active:
+                if day>1:
+                    active=code.endswith(tuple("0123456789")) and not re.search(r"(?:補|△|請)\d+$",code)
+                else:
+                    active=neighbors.get("lastActive")
+                    if active is None:
+                        previous_unknown=True
+            if active:
                 if label is None:
                     incomplete=True
                 else:

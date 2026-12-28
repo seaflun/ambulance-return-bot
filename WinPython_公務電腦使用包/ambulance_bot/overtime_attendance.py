@@ -144,6 +144,66 @@ def travel_status(p, day, month):
     return "auto" if explicit and "公假" in text and following[0]["state"]=="符合" else "manual"
 
 
+def adjacent_travel(p,previous,following):
+    """Confirm only covered travel outside the course, keeping the course itself."""
+    count=len(p["top"])
+    def approved(person,d):
+        if not person:
+            return
+        refs=person.get("notices",{}).get(str(d),[])
+        if len(refs)==1 and approved_public_hours(refs) and not refs[0].get("linkedDay"):
+            return refs[0]
+    for key,periods in p.get("public_leave",{}).items():
+        d=int(key)
+        if not 1<=d<=count or len(periods)!=1 or p.get("travel",{}).get(key) in ("confirmed","auto","mismatch"):
+            continue
+        clock=re.sub(r"[:：]00|\s","",periods[0]).replace("–","-")
+        span=notice_span(clock.replace("翌日",""))
+        if not span:
+            continue
+        start,end=span
+        upper,lower=("".join(p[field][d-1].split()) for field in ("top","lower"))
+        details=p["details"].get(key,[])
+        here=approved(p,d)
+        if here:
+            finish=max(notice_span(s)[1] for s in here["hours"])
+            if (finish<end and notice_span(here.get("leave"))==span and lower=="公"+str(end-start)
+                    and re.search("路程|往返|返程",here.get("excerpt","")+here.get("title",""))
+                    and sorted(r[1].replace("–","-").replace(":00","") for r in details if "公假" in r[0])==sorted(here["hours"])):
+                p.setdefault("returnTravel",{})[key]=f"{finish:02}-{end:02}"
+            continue
+        if lower!="公"+str(end-start) or p.get("training",{}).get(key):
+            continue
+        refs=p.get("notices",{}).get(key,[])
+        if any(n.get("manual") or n.get("state") not in ("查無通報","尚未查閱","路程待確認") for n in refs):
+            continue
+        if end==8 and start<8 and clock.startswith("翌日"):
+            ref=approved(following,1) if d==count else approved(p,d+1)
+            if not ref or min(notice_span(s)[0] for s in ref["hours"])<8:
+                continue
+            permit=notice_span(ref.get("leave"))
+            explicit=re.search(rf"(?:每日|上午|公假(?:時段)?)[自從]?0?{start}時(?:起|至)",ref.get("excerpt",""))
+            if not (permit and permit[0]==start and permit[1]>=max(notice_span(s)[1] for s in ref["hours"])
+                    or explicit and "公假" in ref["excerpt"]):
+                continue
+            valid=travel_duty_matches(upper,details,start,end-start)
+            linked=1 if d==count else d+1
+        elif start==8 and "翌日" not in clock:
+            linked=d-1 if d>1 else len(previous["top"]) if previous else 0
+            ref=approved(previous,linked) if d==1 else approved(p,linked)
+            if not ref or not re.search(rf"(?:返程|回程|路程)[^。]{{0,18}}(?:次日|翌日|隔日)(?:上午)?0?8時至(?:上午)?0?{end}時",ref.get("excerpt","")):
+                continue
+            valid=travel_duty_matches(upper,details,start,end-start) if upper.startswith(("○","⊙")) else False
+            if not valid:
+                continue
+        else:
+            continue
+        if any(n.get("source") and n["source"]!=ref["source"] for n in refs):
+            continue
+        p.setdefault("travel",{})[key]="auto" if valid else "mismatch"
+        p.setdefault("notices",{})[key]=[dict(ref,hours=[],linkedDay=linked,state="符合" if valid else "路程待確認")]
+
+
 def signed_hours(p,month,records):
     for day,refs in p.get("notices",{}).items():
         if len(refs)!=1 or refs[0]["state"]!="工時待確認":
@@ -565,7 +625,12 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                 if len(refs)==1 and refs[0].get("manual"):
                     approved = sum(b-a for a,b in map(notice_span,refs[0]["hours"]))
                 training = p.get("training",{}).get(str(i+1),{})
-                if not training.get("public") and (approved if approved is not None else recognized) < max(8,public_min):
+                credited=approved if approved is not None else training.get("hours")
+                if credited is None:
+                    credited=recognized
+                continued=bool(re.fullmatch(r"公\d+(?:[補請△病事]\d+)+",raw)
+                               and sum(map(int,re.findall(r"\d+",raw)))>=8)
+                if credited < max(8,public_min) and not continued:
                     finish()
                     continue
                 kind = "公"
@@ -609,7 +674,9 @@ def office_leave(person, month, red, previous, following, minimum=7, public_min=
                     or d in person.get("calendarConflicts",()) or person["top"][d-1].strip()!="連○"
                     or person.get("historyCodes",{}).get(key,"○")!="○" or person.get("travel",{}).get(key)
                     or len(details)!=1 or len(details[0])<3 or details[0][0]!="連休(輪休)" or str(details[0][2])!="8"
-                    or any(n.get("source") or n.get("state") not in ("尚未查閱","查無通報") for n in refs)):
+                    or any(n.get("state") not in ("尚未查閱","查無通報") and not (
+                        n.get("state")=="符合" and not n.get("hours") and n.get("title")==period[2])
+                           for n in refs)):
                 continue
             out.setdefault("coveredRests",[]).append(d)
     for day,top in enumerate(person["top"],1):

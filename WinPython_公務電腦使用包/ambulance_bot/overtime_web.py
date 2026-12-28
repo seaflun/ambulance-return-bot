@@ -25,6 +25,7 @@ from .overtime_attendance import (
     day_reasons,
     travel_duty_matches,
     travel_status,
+    adjacent_travel,
     signed_hours,
     travel_review,
     approved_public_hours,
@@ -323,8 +324,9 @@ def preview_rotation(raw,month):
     if (not title or tuple(map(int,title.groups()))!=(year,num) or len(headers)!=5+days
             or any(str(row[2]).strip()!=str(i) for i,row in enumerate(headers[5:],1))):
         raise ValueError
-    symbols = {"":"","休":"○","月":"⊙","請":"△","補":"補","超":"補","公":"公","消":"消","喪":"喪","心":"❤"}
+    symbols = {"":"","休":"○","月":"⊙","請":"△","補":"補","超":"補","公":"公","消":"消","喪":"喪","心":"❤","病":"病"}
     reference = []
+    confirmed=set()
     for col,name in enumerate(headers[4][4:],4):
         if name=="番號":
             break
@@ -332,10 +334,15 @@ def preview_rotation(raw,month):
         if not name and not no:
             continue
         name = "".join(str(name).split())
+        # Non-roster summary columns between the last member and the lookup table.
+        if no in (None,"") and name not in {person for _,person in roster} and not any(
+                str(n or "").strip().isdigit() for n in headers[3][col:headers[4].index("番號") if "番號" in headers[4] else None]):
+            break
         if not str(no).isdigit() or (int(no),name) not in roster:
             raise ValueError
         reference.append([int(no),name,[symbols[str(r[col]).strip() if r[col] is not None else ""] for r in rows[5:]]])
-    if not valid_rows(reference,month,reference=True):
+        confirmed.add((int(no),name))
+    if not roster.issubset(confirmed) or not valid_rows(reference,month,reference=True):
         raise ValueError
     return reference
 
@@ -497,6 +504,124 @@ def confirmed_stop(person,day):
             and all(sum(map(int,re.findall(r"停(\d+)",person[k][day-1])))==total for k in ("top","lower")))
 
 
+def case_evidence(root,month,people):
+    """Derive only a category for an identified responder and overlapping duty hours."""
+    year,number=map(int,month.split("-"))
+    begin=datetime(year+1911,number,1,8)
+    end=(begin+timedelta(days=31)).replace(day=1)
+    records={}
+    names={p["name"] for p in people if p.get("gaps") or any(
+        r[0]=="停休" and len(r)>=4 and not r[3] for rows in p.get("details",{}).values() for r in rows)}
+    if not names:
+        return
+    def stamp(value,hhmm):
+        day=re.sub(r"\D","",str(value))
+        if len(day)==7:
+            day=str(int(day[:3])+1911)+day[3:]
+        clock=str(hhmm).replace(":","")
+        if len(day)!=8 or not re.fullmatch(r"\d{4}",clock):
+            raise ValueError
+        return datetime.strptime(day+clock,"%Y%m%d%H%M")
+    def register(row,depart,back,label):
+        if not label or back<=depart or back<=begin or depart>=end or not row.get("case_id"):
+            return
+        if not isinstance(row.get("personnel"),list) or row.get("two_vehicle"):
+            return
+        for member in row["personnel"]:
+            if not isinstance(member,str):
+                continue
+            name="".join(member.split())
+            if name in names:
+                records.setdefault((name,str(row["case_id"])),set()).add((depart,back,label))
+    try:
+        files=list((root/"tasks").glob("*.json"))
+    except OSError:
+        return
+    for path in files:
+        try:
+            if path.is_symlink() or path.stat().st_size>4000000:
+                continue
+            data=json.loads(path.read_bytes())
+            if data.get("overall_status")!="desktop_fast_completed":
+                continue
+            row=data["task"]
+            register(row,stamp(row["case_date"],row["case_time"]),
+                     stamp(row["return_date"],row["return_time"]),"救護出勤")
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):
+            continue
+    try:
+        for row in json.loads((root/"cases"/"latest.json").read_bytes()).get("cases",[]):
+            try:
+                category=row.get("category","")
+                label="火警出勤" if "火警" in category else "救護出勤" if "救護" in category else ""
+                register(row,stamp(row["case_date"],row["case_time_hhmm"]),
+                         datetime.fromisoformat(row["return_time"].replace("/","-")),label)
+            except (ValueError,KeyError,TypeError,AttributeError):
+                continue
+    except (OSError,ValueError,TypeError,AttributeError):
+        pass
+    for p in people:
+        if p["name"] not in names or sum(a["name"]==p["name"] for a in people)!=1:
+            continue
+        mine=[next(iter(values)) for (name,_),values in records.items() if name==p["name"] and len(values)==1]
+        def reason(day,slots):
+            types=set()
+            for h in slots:
+                at=begin+timedelta(days=int(day)-1,hours=(h-8)%24)
+                types.update(label for start,finish,label in mine if start<at+timedelta(hours=1) and finish>at)
+            return types.pop() if len(types)==1 else ""
+        from .overtime_rules import stop_slots
+        for day,rows in p.get("details",{}).items():
+            for row in rows:
+                if len(row)>=4 and row[0]=="停休" and not row[3] and str(row[2]).isdigit():
+                    why=reason(day,stop_slots(row[1],int(row[2])))
+                    if why:
+                        row[3]=why
+                        p.setdefault("stopReasonEvidence",{}).setdefault(day,[]).append(row[1])
+        for day in p.get("gaps",{}):
+            if any(str(r[0])==day for r in p.get("rest_sheet",[])):
+                continue
+            for h in range(8,32):
+                why=reason(day,[h])
+                if why:
+                    p.setdefault("dispatchHours",{}).setdefault(day,{})[str(h)]=why
+
+
+def review_metadata(db,month,row,result,now):
+    """Keep a human acknowledgement tied to one person and the evidence reviewed."""
+    if not result or row["state"]!="done":
+        return
+    team=db.execute("SELECT r.items,r.digest FROM team_review r JOIN team t ON r.job=t.job "
+                    "WHERE r.source=? AND t.month=? AND t.mode='revision' AND t.state='ready'",
+                    (row["job"],month)).fetchone()
+    choices={}
+    selected,files,folder=book_list(db,month)
+    book=None
+    if selected in files:
+        try:
+            path=folder/selected
+            stat=path.stat()
+            book=(selected,stat.st_size,stat.st_mtime_ns)
+            if team and hashlib.sha256(path.read_bytes()).hexdigest()==team[1]:
+                for item in json.loads(team[0]).get("items",{}).values():
+                    choices.setdefault((str(item["no"]),item["name"]),[]).append(item["day"])
+        except OSError:
+            book=None
+    reasons=day_reasons(db,month,result)
+    limits=hour_limits(db,month)
+    for i,p in enumerate(result["people"]):
+        days=choices.get((str(p["number"]),p["name"]))
+        if days:
+            p["correctableDays"]=sorted(set(days))
+        if not book or not p.get("personId"):
+            continue
+        sources=[month,fire_month(now),book,p,result.get("rule"),result.get("redDays"),limits,reasons.get(str(i))]
+        ref="verified:"+hashlib.sha256(json.dumps(sources,default=str).encode()).hexdigest()
+        prior=db.execute("SELECT text,revision FROM monthly_annotations WHERE month=? AND ref=?",(month,ref)).fetchone()
+        p["verification"]=dict(ref=ref,revision=prior[1] if prior else 0,
+                               record=json.loads(prior[0]) if prior and prior[0] else None)
+
+
 def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
     """Enrich the response copy only, without persisting display-only changes."""
     if month < fire_month(now):
@@ -519,6 +644,7 @@ def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
         history = histories.get((person["name"],person.get("personId")))
         if history:
             person["corrections"] = history
+    case_evidence(folder.parent,month,result["people"])
     result["people"] = project_stops(db,month,result["people"],hour_limits(db,month))
     leave_settings(db,month,result)
     travel_review(db,month,result)
@@ -669,6 +795,7 @@ def _make_month_reader(storage, logger, response):
         public_reasons = {}
         if result:
             public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
+            review_metadata(db,month,row,result,now)
         info = row["info"]
         if result and info and not any(p["pending"] for p in result["people"]):
             info = info.removesuffix("，仍有停休待查")
@@ -816,6 +943,7 @@ def stop_summary(saved, month, annual, folder, overrides):
     samples, notes, previous = [], [], None
     for data,state,book in saved:
         key = data["month"]
+        case_evidence(folder.parent,key,data["people"])
         if not annual and key!=month:
             previous = stop_report([(data,[],None,{})],{})["months"][0]
             previous["state"] = state
@@ -1383,7 +1511,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         bundle=json.loads(review[0])
                         if "items" in bundle:
                             status.update(notes=bundle["blocked"],basis=bundle["basis"],smart={
-                                k:{field:v.get(field) for field in ("kind","no","day","name","category","partner")}
+                                k:{field:v.get(field) for field in ("kind","no","day","name","category","partner","partners","hours","old","before","target","top")}
                                 for k,v in bundle["items"].items() if k in choices})
                 if row["mode"]=="rest" and row["state"] in ("ready","done"):
                     info,_,excluded=status["info"].partition("\n\n無法校正\n")
@@ -1455,7 +1583,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         def candidates(kind):
                             return correction_items(saved["people"],plans,kind,int(month[:3]),saved.get("rule"),
                                                     open_month=current_duty_month(month,now),closed=month<fire_month(now),
-                                                    blocked=excluded if kind=="rest" and action=="preview" else None)
+                                                    expanded=smart,blocked=excluded if kind=="rest" and action=="preview" else None)
                         if action=="counts":
                             return response(counts={kind:len(candidates(kind)) for kind in ("rest","schedule","rotation")})
                         if smart:
@@ -1505,7 +1633,22 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             if v["kind"]=="rest":
                                 v["category"]=("休息異動及補回" if v.get("changes") else
                                                "休息時數" if v["old"]!=len(v["hours"]) else "休息時間")
-                        bundle=dict(book=book,basis=f"{filename} · 全隊查核 {saved['queried']}",direct=items,blocked=notes)
+                        conversions={}
+                        for p in saved["people"]:
+                            for d,top in enumerate(p["top"],1):
+                                if top!="連補" or not p.get("personId") or p["lower"][d-1]!="公8":
+                                    continue
+                                rows=p["details"].get(str(d),[])
+                                refs=p.get("notices",{}).get(str(d),[])
+                                if (approved_public_hours(refs)!=8 or len(rows)!=1 or len(rows[0])!=4
+                                        or rows[0][0]!="連休(補休)" or rows[0][1:]!=["08–20","8",""]
+                                        or any(d in r[:2] for r in p["moves"]) or any(d==r[0] for r in p.get("rest_changes",[]))
+                                        or p.get("hourly_leave",{}).get(str(d))):
+                                    continue
+                                conversions.setdefault(p["name"],{})[str(d)]=dict(no=int(p["number"]),name=p["name"],
+                                    day=d,role=p["role"],personId=p["personId"],lower="公8",top=top,target="連公")
+                        bundle=dict(book=book,basis=f"{filename} · 全隊查核 {saved['queried']}",direct=items,blocked=notes,
+                                    publicConversions=conversions)
                         db.execute("INSERT OR REPLACE INTO team_review VALUES(1,?,?,?,?)",
                                    (job,prior["job"],hashlib.sha256(raw).hexdigest(),json.dumps(bundle,ensure_ascii=False)))
                         db.execute("INSERT OR REPLACE INTO team VALUES(1,?,'queued',?,?,?,?,'',?,'等待智慧比對')",
@@ -1561,8 +1704,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if not smart:
                         items = json.loads(review["items"])
                     linked={(items[k]["name"],items[k]["day"]):items[k] for k in ids}
-                    if any(v.get("partner") and linked.get((v["name"],v["partner"]),{}).get("partner")!=v["day"]
-                           for v in linked.values()):
+                    if any(v["day"] not in other.get("partners",[other.get("partner")])
+                           for v in linked.values() for d in v.get("partners",[v.get("partner")]) if d
+                           for other in [linked.get((v["name"],d),{})]):
                         abort(409)
                     if any(bool(items[k].get("restore")) != (month<fire_month(now))
                            for k in ids for r in items[k].get("changes",[]) if r[2]=="missed" and not r[5]):
@@ -1817,9 +1961,31 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","officeNote","publicNote","stopUse","leaveTimes",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
+            if action=="acknowledge":
+                saved=safe_result(row)
+                index,reason=data.get("index"),data.get("reason")
+                if (not saved or row["state"]!="done" or row["job"]!=data.get("job")
+                        or row["stamp"]!=data.get("stamp") or type(index)!=int or not 0<=index<len(saved["people"])):
+                    abort(409)
+                if not isinstance(reason,str) or not reason.strip() or not reason.isprintable() or len(reason)>160:
+                    abort(400)
+                _enrich_month_result(db,month,now,saved,storage()/"overtime",app.logger)
+                review_metadata(db,month,row,saved,now)
+                person=saved["people"][index]
+                meta=person.get("verification")
+                if (not meta or meta["ref"]!=data.get("ref") or meta["revision"]!=data.get("revision")
+                        or person.get("correctableDays") or person.get("pending")):
+                    abort(409)
+                actor=actor_name(db)
+                record=dict(actor=actor,at=now,reason=reason.strip())
+                db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                           (month,meta["ref"],json.dumps(record,ensure_ascii=False),meta["revision"]+1))
+                operation(db,month,now,actor,"查核確認","確認無誤",number=person["number"],name=person["name"],
+                          before="待確認",target=reason.strip(),after=reason.strip())
+                return response()
             if action=="publicNote":
                 saved=safe_result(row)
                 if (not saved or row["job"]!=data.get("job") or row["stamp"]!=data.get("stamp")
@@ -1887,6 +2053,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                             text = ""
                     db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
                                (month,"dates:"+data["ref"],dates,data["revision"]+1))
+                    if label.get("anchor"):
+                        db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                                   (month,label["anchor"],label["ref"] if text or dates else "",data["revision"]+1))
                 db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
                            (month,data["ref"],text,data["revision"]+1))
                 stored=db.execute("SELECT text FROM monthly_annotations WHERE month=? AND ref=?",(month,data["ref"])).fetchone()[0]
@@ -2094,6 +2263,18 @@ def normalize_leave_times(text,hours):
     return "、".join(f"{a%24:02}-{b%24:02}" for a,b in sorted(spans))
 
 
+def note_anchor(month,member,day,kind):
+    return "note:"+hashlib.sha256(json.dumps([month,member,day,kind]).encode()).hexdigest()
+
+
+def note_override(wording,ref,anchor):
+    previous=wording.get(anchor,("",0))[0]
+    text,revision=wording.get(ref,("",0))
+    if previous and previous!=ref and not revision:
+        return wording.get(previous,("",0))[0],revision,previous
+    return text,revision,""
+
+
 def public_note_choices(person,month,member,wording,reasons):
     """Use the same unedited groups as monthlyEvents, including split duty intervals."""
     if not member:
@@ -2120,7 +2301,9 @@ def public_note_choices(person,month,member,wording,reasons):
         titles="、".join(dict.fromkeys(clean(n.get("title")) for n in sources if clean(n.get("title"))))
         for (kind,why),intervals in groups.items():
             label=kind.strip()
-            reason=entered or clean(why) or titles or "事由待補"
+            confirmed="、".join(dict.fromkeys(clean(n.get("title")) for n in sources
+                                            if (n.get("state")=="符合" or n.get("manual")) and clean(n.get("title"))))
+            reason=entered or confirmed or clean(why) or titles or "事由待補"
             if kind and "●" in upper and re.search("健康檢查|健檢",why):
                 original="不算服勤時數公假 健康檢查"
             elif label in ("連休(公假)","連休（公假）","連休公假"):
@@ -2138,8 +2321,12 @@ def public_note_choices(person,month,member,wording,reasons):
                 original=f"{clean(kind)}{hours if hours!='0' else '待核'}小時({times})   "+(entered or clean(why) or "事由待補")
             identity=["publicNote",month,member,day,kind,why,intervals,original]
             ref=hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-            text,revision=wording.get(ref,("",0))
+            anchor=note_anchor(month,member,day,["public",kind]) if sum(k==kind for k,_ in groups)==1 else ""
+            text,revision,prior=note_override(wording,ref,anchor)
+            if prior:
+                person.setdefault("noteChanges",[]).append(day)
             notes.setdefault(d,[]).append(dict(kind=kind,why=why,day=day,ref=ref,revision=revision,
+                                                anchor=anchor,sourceChanged=bool(prior),
                                                 original=original,text=text,custom=bool(text)))
     return notes
 
@@ -2169,6 +2356,9 @@ def save_public_notes(db,month,now,actor,saved,data):
     for ref,(_,v) in chosen.items():
         db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
                    (month,ref,custom,v["revision"]+1))
+        if v.get("anchor"):
+            db.execute("INSERT OR REPLACE INTO monthly_annotations VALUES(?,?,?,?)",
+                       (month,v["anchor"],ref if custom else "",v["revision"]+1))
         after=custom or v["original"]
         operation(db,month,now,actor,"公假備註","手動設定" if custom else "還原原文",
                   job=batch,number=person["number"],name=person["name"],day=v["day"],
@@ -2184,13 +2374,13 @@ def leave_settings(db,month,result):
     choices=[]
     for member,p in unit_month_members(db,result,month).items():
         for day,(top,low) in enumerate(zip(p["top"],p["lower"]),1):
-            hourly=re.fullmatch(r"\s*[補△請](\d+)\s*休[1-9]\d*\s*",top)
+            hourly=re.findall(r"[補△請](\d+)",top) if re.fullmatch(r"(?:[休補△請]\d+\s*)+",top.strip()) else []
             if not hourly and "公" not in low+top:
                 continue
             key=str(day)
             field="hourly_leave" if hourly else "public_leave"
             amounts=re.findall(r"公假?(\d+)",low)
-            hours=int(hourly[1]) if hourly else sum(map(int,amounts)) if amounts else None
+            hours=sum(map(int,hourly)) if hourly else sum(map(int,amounts)) if amounts else None
             rows=[r[:3] for r in p.get("details",{}).get(key,[])]
             identity=json.dumps(["leave",month,member,p["name"],day,top,low,rows])
             ref=hashlib.sha256(identity.encode()).hexdigest()
@@ -2314,6 +2504,8 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
         "SELECT ref,text,revision FROM monthly_annotations WHERE month=?",(month,))}
     for index,p in enumerate(result["people"]):
         key = report_key(p)
+        if p.get("personId"):
+            adjacent_travel(p,before.get(key),after.get(key))
         person = dict(p,publicReasons=reasons.get(str(index),{}),calendarConflicts=conflicts)
         public_notes=public_note_choices(p,month,key,wording,person["publicReasons"])
         if public_notes:
@@ -2327,11 +2519,14 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
                 identity = json.dumps([month,key,span,body])
                 ref = hashlib.sha256(identity.encode()).hexdigest() if key else ""
                 # Keep the original wording in the identity so existing date and text overrides still resolve.
-                text,revision = wording.get(ref,("",0))
+                anchor=note_anchor(month,key,day,["office",training]) if key else ""
+                text,revision,prior=note_override(wording,ref,anchor)
+                if prior:
+                    p.setdefault("noteChanges",[]).append(day)
                 body = body.replace("接續","接著")
                 text = text.replace("接續","接著")
                 original = [left.date().isoformat(),right.date().isoformat()]
-                dates = wording.get("dates:"+ref,("",0))[0]
+                dates = wording.get("dates:"+(prior or ref),("",0))[0]
                 start,end = dates.split("/") if dates else original
                 display = start[5:].replace("-","/")+"-"+end[5:].replace("-","/")
                 if dates and not text:
@@ -2340,7 +2535,7 @@ def attach_office(db, result, month, calendar_file, *, now=None, sources=None):
                         body += "（跨月）"
                 labels.append(dict(day=day,span=display,text=text or body,default=body,training=training,
                                    start=start,end=end,original=original,custom=bool(text or dates),
-                                   ref=ref,revision=revision))
+                                   ref=ref,revision=revision,anchor=anchor,sourceChanged=bool(prior)))
             info["labels"] = labels
             info["approvedHours"] = {day:approved_public_hours(refs)
                                      for day,refs in p.get("notices",{}).items() if int(day) in info["days"]}

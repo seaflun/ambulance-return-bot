@@ -26,6 +26,8 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
         elif kind in ("missed","return"):
             cut.update(slots)
     hours = sorted(set(plan)-cut)
+    if len(plan)-sum(len(r[1]) for r in changes if r[2]=="paid")<base:
+        return
     if len(hours)+sum(len(r[1]) for r in changes if r[2]=="missed")<base:
         return
     restore = bool(carry)
@@ -47,9 +49,9 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
         if not int(row[2]) and (not restore or len(rows)!=1 or start not in plan or top!="休0"):
             return
         actual.extend(range(start,start+int(row[2])))
-    repayment = len(changes)==1 and changes[0][2]=="paid"
+    repayment = bool(changes) and all(r[2]=="paid" for r in changes)
     if repayment:
-        if not changes[0][5] or not actual or len(plan)-len(seen)<base:
+        if not all(r[5] for r in changes) or not actual or len(plan)-len(seen)<base:
             return
         carry=seen
     expected = sorted(set(plan)-carry)
@@ -67,7 +69,7 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
     why = "、".join(("跨月補回 "+r[5] if r[2]=="return" else "未休 "+r[4])+" "+r[3]
                    for r in changes if r[2] in ("missed","return"))
     if repayment:
-        why = "補回 "+changes[0][4]+" "+changes[0][3]
+        why = "補回 "+"、".join(r[4]+" "+r[3] for r in changes)
     if restore:
         why = "跨月待補，恢復原排" if any(not r[5] for r in changes) else "跨月補回，恢復原排"
     label = f"{fmt(expected)} → {fmt(hours)}（{why}，校正後 {total+len(hours)-len(actual)}／應休 {floor}）"
@@ -114,39 +116,60 @@ def schedule_items(p,no,plan,protected):
 
 
 def link_repayments(p,plan,items):
-    """Require both edits, or verify that the other day already matches."""
+    """Validate all related dates together, including one debt paid in installments."""
     records=p.get("rest_changes",[])
     candidates={v["day"]:(k,v) for k,v in items.items() if v["name"]==p["name"] and v.get("changes")}
+    graph={}
+    invalid=set()
     for paid in records:
         if paid[2]!="paid":
             continue
-        matches=[r for r in records if r[2]=="missed" and r[3:]==paid[3:]]
         dest=paid[0]
+        graph.setdefault(dest,set())
+        matches=[r for r in records if r[2]=="missed" and r[3:]==paid[3:]]
         if len(matches)!=1:
-            if dest in candidates:
-                items.pop(candidates[dest][0],None)
-            continue
-        missed=matches[0]
-        src=missed[0]
-        edits=[candidates[d] for d in (src,dest) if d in candidates]
-        if not edits:
-            continue
-        valid=(src<dest and len(missed[1])==len(paid[1]) and
-               [src,len(missed[1]),paid[3],dest] in p.get("rest_sheet",[]) and
-               all(sum(r[0]==d for r in records)==1 and isinstance(plan.get(d),list)
-                   and set(slots)<=set(plan[d]) and not p["lower"][d-1].strip()
-                   and not any(d in move[:2] for move in p["moves"])
-                   for d,slots in ((src,missed[1]),(dest,paid[1]))))
-        if valid:
-            targets={src:sorted(set(plan[src])-set(missed[1])),dest:plan[dest]}
-            valid=all((candidates[d][1]["hours"] if d in candidates else rest_signature(p,d))==hours
-                      for d,hours in targets.items())
-        for key,item in edits:
+            invalid.add(dest)
+        for missed in matches:
+            src=missed[0]
+            graph.setdefault(src,set()).add(dest)
+            graph[dest].add(src)
+            if (src>=dest or len(missed[1])!=len(paid[1]) or
+                    [src,len(missed[1]),paid[3],dest] not in p.get("rest_sheet",[])):
+                invalid.add(src)
+    pending=set(graph)
+    while pending:
+        group={pending.pop()}
+        queue=list(group)
+        while queue:
+            new=graph[queue.pop()]-group
+            group.update(new)
+            queue.extend(new)
+        pending-=group
+        valid=not group.intersection(invalid)
+        for d in group:
+            parts=[r for r in records if r[0]==d]
+            spans=[h for r in parts for h in r[1]]
+            if (not isinstance(plan.get(d),list) or not 1<=d<=len(p["top"]) or p["lower"][d-1].strip()
+                    or any(d in m[:2] for m in p["moves"]) or len(spans)!=len(set(spans))
+                    or not set(spans)<=set(plan[d]) or any(r[2] not in ("paid","missed") for r in parts)):
+                valid=False
+                break
+            if any(r[2]=="missed" and r[5] and sum(t[2]=="paid" and t[3:]==r[3:] for t in records)!=1 for r in parts):
+                valid=False
+            target=sorted(set(plan[d])-{h for r in parts if r[2]=="missed" for h in r[1]})
+            if (candidates[d][1]["hours"] if d in candidates else rest_signature(p,d))!=target:
+                valid=False
+        edits=group.intersection(candidates)
+        for d in edits:
+            key,item=candidates[d]
             if not valid:
                 items.pop(key,None)
-            elif len(edits)==2:
-                item["partner"]=dest if item["day"]==src else src
-                item["label"]+=f"（與 {item['partner']} 日連動）"
+            elif len(edits)>1:
+                peers=sorted(edits-{d})
+                item["partner"]=peers[0]
+                item["partners"]=peers
+                item["label"]+="（與 "+"、".join(map(str,peers))+" 日連動）"
+
 
 
 def settled_zero(p,day,plan,base):
@@ -218,7 +241,7 @@ def rest_exclusions(p,plan,items,blocked,reason,unresolved):
         blocked.append(f"{no} 番　{'、'.join(public)} 日　公假分段休息，無一般休息原排，請由公假與訓練管理核對")
 
 
-def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False, blocked=None):
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False, blocked=None, expanded=False):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
@@ -279,6 +302,28 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                         item["byName"]=True
                     items[secrets.token_hex(16)] = item
                 continue
+            target=plan.get(day)
+            if (mode=="rest" and expanded and floor is not None and p.get("personId") and not lower
+                    and day not in protected and re.fullmatch(r"休0|(?:休[1-9]\d*)+",top)
+                    and isinstance(target,list) and target and target==sorted(set(target))
+                    and 8<=target[0]<=target[-1]<32 and not any(p.get(k,{}).get(str(day))
+                        for k in ("notices","public_leave","hourly_leave"))
+                    and all(r and r[0]=="休息" and not any(str(x).strip() for x in r[3:])
+                            for r in p["details"].get(str(day),[]))):
+                before=rest_signature(p,day)
+                if isinstance(before,list) and before!=target:
+                    delta=len(target)-len(before)
+                    if (len(target)<base or earlier_zero and len(target)>2 or (delta<0 and (not open_month and total+delta<floor
+                            or earlier_zero or any(int(k)<day and v for k,v in p.get("gaps",{}).items())))
+                            or (not before and (p.get("gaps",{}).get(str(day)) or p.get("notes",{}).get(str(day))))):
+                        continue
+                    def time_text(slots):
+                        return "、".join(f"{h%24:02}–{(h+1)%24:02}" for h in slots) or "休0"
+                    items[secrets.token_hex(16)]=dict(no=int(no),name=name,role=p["role"],personId=p["personId"],
+                        day=day,top=top,lower="",hours=target,original=target,old=len(before),beforeHours=before,
+                        exact=True,total=total,floor=floor,workdays=work,
+                        label=f"{no} 番 {name}　{day} 日　{time_text(before)} → {time_text(target)}（依 Excel）")
+                    continue
             rows = [r for r in p["details"].get(str(day),[]) if r[0]=="休息"]
             if len(rows)!=1 or not str(rows[0][2]).isdigit():
                 continue

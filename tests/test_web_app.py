@@ -4044,7 +4044,10 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(log[2][3],log[3][3])
             db.execute("UPDATE months SET result=?",(raw.replace("課程","改課"),))
             db.commit()
-            self.assertFalse(notes()[0]["18"][0]["custom"])
+            changed=notes()[0]["18"][0]
+            self.assertTrue(changed["custom"])
+            self.assertTrue(changed["sourceChanged"])
+            self.assertEqual(changed["text"],data["text"])
             self.assertEqual(post(**dict(data,items=[dict(batch[0],revision=1)])).status_code,409)
         finally:
             db.close()
@@ -4239,7 +4242,7 @@ process.stdout.write(JSON.stringify(states));
         self.assertIn(21,result["pending"])
         self.assertIn(3,check(["公"]*7,[3])["errors"])
         self.assertIn(1,check(["公"]*7)["errors"])
-        self.assertIn(1,check(["公4休20"]*7,training={str(d):{"public":True,"hours":None} for d in range(1,8)})["days"])
+        self.assertNotIn(1,check(["公4休20"]*7,training={str(d):{"public":True,"hours":None} for d in range(1,8)})["days"])
         self.assertIn(1,check(["公4休20"],training={"1":{"public":True,"hours":8}})["errors"])
         self.assertIn(1,check(["休2"],training={"1":{"rest":True}})["errors"])
         self.assertIn(1,check(["休2"],training={"1":{"during":True,"public":False}})["pending"])
@@ -5335,7 +5338,8 @@ process.stdout.write(JSON.stringify(states));
 
         self.assertEqual(due_months(stamp(1,1,59)), [])
         self.assertEqual([m for _,m in due_months(stamp(5,2))], ["116-01","115-12"])
-        self.assertEqual([m for _,m in due_months(stamp(6,2))], ["116-01"])
+        self.assertEqual([m for _,m in due_months(stamp(6,2))], ["116-01","115-12"])
+        self.assertEqual([m for _,m in due_months(stamp(7,2))], ["116-01"])
         os.environ["REMOTE_UPDATE_ADMIN_TOKEN"] = "admin-test"
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "gui-test"
         page = "/admin/overtime"
@@ -5360,14 +5364,15 @@ process.stdout.write(JSON.stringify(states));
             self.assertIsNone(worker()["task"])
             clock.time.return_value = stamp(1,2)
             self.assertIsNone(worker(names=("乙",))["task"])
-            for month in ("116-01","115-12"):
+            for day,month in [(1,"115-12"),(2,"116-01"),(2,"115-12")]:
+                clock.time.return_value = stamp(day,2)
                 task=worker()["task"]
                 self.assertTrue(task["syncStats"])
                 self.assertEqual((task["month"],task["leader"],task["scheduled"]),(month,"甲",True))
                 self.assertIsNone(worker()["task"])
                 worker("failed",job=task["job"],lease=task["lease"],code="unavailable")
             self.assertIsNone(worker()["task"])
-            clock.time.return_value = stamp(6,12)
+            clock.time.return_value = stamp(7,12)
             task=worker()["task"]
             self.assertEqual(task["month"],"116-01")
             worker("failed",job=task["job"],lease=task["lease"],code="closed")
@@ -5376,7 +5381,7 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(self.client.post(page+"/access",headers=browser,
                              json=dict(action="login",username="lead01",password="synthetic-test")).status_code,200)
             self.assertEqual(schedule("").status_code,200)
-            clock.time.return_value = stamp(7,2)
+            clock.time.return_value = stamp(8,2)
             self.assertIsNone(worker()["task"])
 
     def test_overtime_separate_password_and_job_lease(self):

@@ -178,17 +178,18 @@ test("月初預排顯示兩個主操作，查看 GSheet 收在更多，切換來
   assert.deepEqual(calls,["read","preview","read"]);
 });
 
-test("切換分類清除選擇，只讀取狀態，執行中禁止切換",()=>{
+test("切換至智慧校正自動重新查詢，執行中禁止切換",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],option={getAttribute:()=>"false",setAttribute:(k,v)=>calls.push(v)};
-  const ctx={$:id=>nodes[id]??={querySelectorAll:()=>[option]},teamBusy:false,
+  option.value="revision";
+  const ctx={$:id=>nodes[id]??={querySelectorAll:()=>[option]},teamBusy:false,sheetOnly:false,
     resetTeam:()=>calls.push("clear"),teamRequest:a=>calls.push(a)};
   require("node:vm").runInNewContext(src.slice(src.indexOf('$("teamMode").onclick='),src.indexOf('$("teamClose").onclick=')),ctx);
   const click=()=>nodes.teamMode.onclick({target:{closest:()=>option}});
   click();
   ctx.teamBusy=true;
   click();
-  assert.deepEqual(calls,["true","clear","read"]);
+  assert.deepEqual(calls,["true","clear","preview"]);
 });
 
 test("上方待勤務日確認卡沿用狀態篩選，查核結果的來源緊接日期",()=>{
@@ -417,9 +418,10 @@ test("同一訓練只改一日會拆分，整組改字或還原後合併，原�
         revision:2,text:day===1?a:b,custom:!!(day===1?a:b)}]]))});
     const r=check("新文字","新文字");
     assert.equal(notesText([r]),"甲\t12/01、03\t新文字");
-    assert.deepEqual(noteRows(r)[0][4].map(n=>[n.ref,n.original]),[["key1","輪休公假 "+title],["key3","輪休公假 "+title]]);
-    assert.equal(notesText([check("","新文字")]),"甲\t12/01\t輪休公假 "+title+"\n\t12/03\t新文字");
-    assert.equal(notesText([check("","")]),"甲\t12/01、03\t輪休公假 "+title);
+    const expected=registered?title:ref.title;
+    assert.deepEqual(noteRows(r)[0][4].map(n=>[n.ref,n.original]),[["key1","輪休公假 "+expected],["key3","輪休公假 "+expected]]);
+    assert.equal(notesText([check("","新文字")]),"甲\t12/01\t輪休公假 "+expected+"\n\t12/03\t新文字");
+    assert.equal(notesText([check("","")]),"甲\t12/01、03\t輪休公假 "+expected);
   }
 });
 test("編輯備註按鈕逐列對應內勤連休及一般公假，保留各自的日期欄位",async()=>{
@@ -619,19 +621,20 @@ test("個人查核只列一筆黃色待補登，保留原始時段，業務可�
     selected:0,through:2,audits:[audit],current:{},restCache:{},showLeaveError(){},loadRest(){}};
   const src=read("overtime");
   vm.runInNewContext(read("overtime_sheet")+"\n"+src.slice(src.indexOf("const states="),src.indexOf("const abnormal="))+
-    src.slice(src.indexOf("function render(){"),src.indexOf('$("copy").onclick'))+"\nrender();this.match=business.repayment[1](audits[0]);",ctx);
+    src.slice(src.indexOf("function render(){"),src.indexOf("async function copyNotes("))+"\nrender();this.match=business.repayment[1](audits[0]);",ctx);
   const day=nodes.days.cells[1];
   assert.ok(ctx.match);
   assert.equal(day.className,"warn");
   assert.equal(day.cells[5].textContent,audit.issues[0]);
   assert.match(day.cells[4].textContent,/10-12/);
 });
-test("settled carry stays internal even when an old move exists",()=>{
+test("unsettled cross-month rest retains cause and excludes obsolete transfer",()=>{
   const item={...p,top:["休2","休4","⊙"],rest_changes:[[1,[12],"away","火警","2026-12-01",""]],
     moves:[[1,2,1,"火警"]],details:{1:[["休息","12-14","2",""]]}};
   const row=auditRow(item,rule,12,3,{1:[12,13]});
-  assert.deepEqual(row.events,[]);
-  assert.doesNotMatch(notesText([row]),/火警|跨月/);
+  assert.equal(row.events.length,1);
+  assert.match(notesText([row]),/火警.*跨月待補/);
+  assert.doesNotMatch(notesText([row]),/補於12\/02/);
 });
 test("calendar cause and repayment across midnight use verified slots",()=>{
   const item={...p,top:["休0","休4","⊙"],rest_changes:[
@@ -668,7 +671,7 @@ test("sheet repayment closes daily gap independently of monthly extra and preser
   assert.equal(check({details:{2:[["休息","01-05","4",""]]}},2).unscheduled[1],2);
   assert.equal(check().unscheduled[1],0);
   assert.equal(require("../WinPython_公務電腦使用包/static/overtime_sheet.js").delayText(12,1,"火警",2,1),"12/01休息時間因火警延誤，預計補於12/02");
-  assert.deepEqual(check({},1).events,[]);
+  assert.match(notesText([check({},1)]),/預計補於12\/02/);
   assert.equal(check({details:{2:[["休息","01-05","4",""]]}}).gap,2);
   assert.deepEqual(suggestedMoves(member,2,plan),moves);
   assert.equal(moveError(member,moves,2,plan),"");
@@ -1318,7 +1321,7 @@ test("同一訓練通報或手動通報按假別合併日期，保留輪休公�
     1:[["公假","08-17","8",title]],2:[["輪休公假","08-17","8",title]],3:[["公假","08-17","8",title]]}};
   const check=(a,b=a)=>run({...item,notices:{1:[a],2:[a],3:[b]}});
   const r=check(ref);
-  assert.equal(notesText([r]),"甲\t12/01、03\t公假 "+title+"\n\t12/02\t輪休公假 "+title);
+  assert.equal(notesText([r]),"甲\t12/01、03\t公假 "+ref.title+"\n\t12/02\t輪休公假 "+ref.title);
   assert.equal(r.events.length,3);
   assert.equal(notesText([check(ref,{...ref,row:5})]).split("\n").length,3);
   assert.equal(notesText([check(ref,{...ref,state:"工時不符"})]).split("\n").length,3);
@@ -1389,4 +1392,42 @@ test("操作紀錄番號搜尋支援前導零、番和全形，無效番號不�
   assert.ok(ctx.operationMatches({...r,number:" ０１番 "},"1"));
   for(const query of ["","01","1","01番"," ０１ 番 ","試甲"])assert.ok(ctx.operationMatches(r,query),query);
   for(const query of ["02","10","0","  ","00番","測試乙"])assert.equal(ctx.operationMatches(r,query),false,query);
+});
+test("消防日於八時換月",()=>{
+  const {monthlyAudit}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
+  const v={month:"116-01",people:[{top:Array(31).fill("休2"),lower:Array(31).fill(""),details:{},stats:{},approvals:{},pending:[],notes:{},warnings:[],name:"甲",number:1,role:"隊員",summary:"",plan:{},gaps:{},workdays:31,rest_total:62,moves:[],deficits:[],rest_changes:[]}],rule,queried:"2027-01-01T07:59:59"};
+  assert.equal(monthlyAudit(v,[],{},{},{}).through,0);
+  v.queried="2027-01-01T08:00:00";
+  assert.equal(monthlyAudit(v,[],{},{},{}).through,1);
+});
+test("未休分次補回只列原日及各次時數，正式通報優先",()=>{
+ const r=run({moves:[[1,2,1,"救護"],[1,3,1,"救護"]],gaps:{1:2},capacity:{2:1,3:1}});
+ assert.equal(r.events.length,1);assert.match(r.events[0][1],/未休2小時.*12\/02.*1小時.*12\/03.*1小時/);
+ const c=run({details:{2:[["公假","08–12","4","受訓"]]},notices:{2:[{title:"常年訓練第1期",state:"符合",source:"a",hours:["08-12"]}]}});
+ assert.match(notesText([c]),/常年訓練第1期/);
+});
+test("一般小時假核對早上與分段，休12不當作加休",()=>{
+  const item={top:["請4休2請2","補8休12","○"],lower:["請6","補8",""],
+   details:{1:[["請休","08-12","4",""],["休息","12-14","2",""],["請休","14-16","2",""]],
+     2:[["補休","12-20","8",""],["休息","20-08","12",""]]},
+   hourly_leave:{1:["08-12","14-16"],2:["12-20"]},duty_slots:{1:Array.from({length:16},(_,i)=>16+i),2:[8,9,10,11]},
+   plan:{1:2},notes:{1:"空白或混合假別，待核"},workdays:2};
+  const r=auditRow({...p,...item},rule,12,3,{1:[12,13]});
+  assert.deepEqual([...r.restExempt],[1,2]);assert.doesNotMatch(notesText([r]),/上限/);
+});
+test("案例：唯一補回但缺原因保留待確認",()=>{
+  const r=auditRow({...p,top:["休1","休3","○"],gaps:{1:1},capacity:{2:1},details:{1:[["休息","08-09","1",""]],2:[["休息","08-11","3",""]]}},rule,12,3,{1:[8,9],2:[8,9,10]});
+  assert.equal(r.gap,0);assert.match(notesText([r]),/原因待補/);assert.ok(r.issues.includes("遞補事由待補"));
+});
+
+test("同日有新未休時仍計入另一筆已補回，只扣新未休",()=>{
+  const pair=["勤務","2026-12-22","2026-12-28"],top=Array(31).fill("○");
+  top[21]="休1";top[27]="休3";
+  const item={...p,top,lower:Array(31).fill(""),workdays:2,plan:{22:2,28:3},
+    rest_sheet:[[22,1,"勤務",28],[28,1,"救護",0]],rest_changes:[[22,[10],"missed",...pair],
+    [28,[18],"paid",...pair],[28,[16],"missed","救護",pair[2],""]],
+    details:{22:[["休息","11–12","1",""]],28:[["休息","16–19","3",""]]}};
+  const r=auditRow(item,rule,12,28,{22:[10,11],28:[16,17,18]});
+  assert.equal(r.repayments[22].label,"已補回");
+  assert.equal(r.repayments[28].label,"未休待校正");
 });

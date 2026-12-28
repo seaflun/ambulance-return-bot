@@ -18,10 +18,13 @@ def due_months(now):
     local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
     if local.hour < 2:
         return []
+    # A single civil-day dispatch, even when the service polls again at 08:00.
+    run_day = local.date().isoformat()
+    local = local.replace(hour=2)-timedelta(hours=8)
     dates = [local]
     if local.day <= 5:
         dates.append(local.replace(day=1)-timedelta(days=1))
-    return [(local.date().isoformat(), f"{d.year-1911:03}-{d.month:02}") for d in dates]
+    return [(run_day, f"{d.year-1911:03}-{d.month:02}") for d in dates]
 
 
 def stats_sync_info(report,month):

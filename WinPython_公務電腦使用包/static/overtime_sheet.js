@@ -35,6 +35,52 @@ function sheetMoves(p,plan,reasons={}){
   }
   return result;
 }
+function incidentCause(p,day,plan){
+  if(!Array.isArray(plan?.[day])||!p.details)return "";
+  const rest=actualRest(p,day);
+  if(!rest)return "";
+  const kinds=new Set(plan[day].filter(h=>!rest.includes(h)).map(h=>p.dispatchHours?.[day]?.[h]).filter(Boolean));
+  return kinds.size===1?[...kinds][0]:"";
+}
+function uniqueRepayments(p,plan,known,extra,reasons){
+  if(!p.gaps||!p.capacity||p.warnings.some(w=>w.startsWith("休息異動表")))return [];
+  const reserved=new Set([...(p.rest_changes||[]).map(r=>r[0]),...(p.rest_sheet||[]).map(r=>r[0]),...known.map(r=>r[0])]);
+  const gaps=Object.keys(p.gaps).map(Number).filter(d=>!reserved.has(d)&&p.gaps[d]>0&&!hourlyDay(p,d)&&
+    Array.isArray(plan[d])&&/^(休\d+)+$/.test(p.top[d-1]?.trim())&&actualRest(p,d)).sort((a,b)=>b-a);
+  if(!gaps.length)return [];
+  const free={...p.capacity};
+  for(const d of Object.keys(free)){
+    const actual=actualRest(p,+d);
+    if(!Array.isArray(plan[d])||carried(p,+d)||hourlyDay(p,+d)||actual?.join()!==plan[d].join()||
+       !/^(休\d+)+$/.test(p.top[d-1]?.trim())||p.details[d]?.some(x=>/達超勤/.test(x[3])))delete free[d];
+  }
+  for(const [,to,h] of known)free[to]=Math.max(0,(free[to]||0)-h);
+  if(Object.values(free).reduce((a,b)=>a+b,0)<gaps.reduce((a,d)=>a+p.gaps[d],extra))return [];
+  // Eligible destinations are nested by date. Compare both extreme allocations, latest debt first.
+  function assign(order){
+    const capacity={...free}, transfers=[];
+    for(const day of gaps){
+      let need=p.gaps[day];
+      for(const to of order){
+        if(to<=day||!capacity[to])continue;
+        const h=Math.min(need,capacity[to]);
+        transfers.push([day,to,h]);capacity[to]-=h;need-=h;
+        if(!need)break;
+      }
+      if(need)return null;
+    }
+    return transfers.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  }
+  const dates=Object.keys(free).map(Number),first=assign(dates);
+  if(!first||JSON.stringify(first)!==JSON.stringify(assign(dates.reverse())))return [];
+  return first.map(([from,to,h])=>{
+    const memo=(p.details[from]||[]).filter(x=>x[0]==="休息").map(x=>x[3]).join(" ");
+    const fire=/火警|火災/.test(memo),rescue=memo.includes("救護");
+    const cause=fire===rescue||/演練|訓練|宣導/.test(memo)?"":fire?"火警出勤":"救護出勤";
+    return [from,to,h,reasons[from]||incidentCause(p,from,plan)||cause||"原因待補"];
+  });
+}
+
 function autoMoves(p,plan,reasons){
   const left={...p.gaps}, spare={...p.capacity}, manual=new Set();
   for(const [from,to,h] of p.moves){
@@ -103,17 +149,43 @@ function suggestedMoves(p,extra,plan,reasons={}){
     const fire=/火警|火災/.test(memo), rescue=memo.includes("救護");
     const suggested=fire===rescue||/演練|訓練|宣導/.test(memo)?"":fire?"火警出勤":"救護出勤";
     for(const to of Object.keys(spare).map(Number)){
-      if(spare[to]>0)take(day,to,Math.min(left[day],spare[to]),reasons[day]||suggested);
+      if(spare[to]>0)take(day,to,Math.min(left[day],spare[to]),reasons[day]||incidentCause(p,day,plan)||suggested);
     }
   }
   return result;
 }
 
 function hourlyDay(p,d){
-  return /^\s*[補△請]\d+\s*休[1-9]\d*\s*$/.test(p.top[d-1]);
+  const code=p.top[d-1].replace(/\s/g,"");
+  return /^(?:[補△請休]\d+)+$/.test(code)&&/[補△請]/.test(code)&&code.includes("休");
 }
 function departureIssue(p,d){
   const note=p.notes[d];
+  const code=p.top[d-1].replace(/\s/g,"").replaceAll("請","△");
+  const timesheets=p.hourly_leave?.[d];
+  if(timesheets?.length&&p.details?.[d]?.length){
+    const kinds={"補休":"補","請休":"△","請假":"△","休息":"休"}, parts=[];
+    for(const [kind,time,h] of p.details[d]){
+      const span=dutyIntervals([time])?.[0];
+      if(!span||!kinds[kind]||span[1]-span[0]!==+h)return "小時假與登打明細待核";
+      parts.push([...span,kinds[kind]]);
+    }
+    parts.sort((a,b)=>a[0]-b[0]);
+    const work=Array.from({length:24},(_,i)=>i+8).filter(h=>!parts.some(([s,e])=>s<=h&&h<e));
+    const away=parts.filter(x=>x[2]!=="休"), low=p.lower[d-1].replace(/\s/g,"").replaceAll("請","△");
+    if(parts.some(([s],i)=>i&&s<parts[i-1][1])||parts.map(([s,e,k])=>k+(e-s)).join("")!==code)
+      return "小時假與登打明細待核";
+    if(!/^(?:[補△]\d+)+$/.test(low)||["補","△"].some(k=>
+      away.reduce((n,[s,e,t])=>n+(k===t?e-s:0),0)!==
+      [...low.matchAll(/([補△])(\d+)/g)].reduce((n,[,t,h])=>n+(k===t?+h:0),0)))return "小時假差勤時數不符";
+    const approved=dutyIntervals(timesheets);
+    if(!approved||approved.length!==away.length||approved.some(([s,e],i)=>s!==away[i][0]||e!==away[i][1]))
+      return "小時假核准時段不符";
+    if(p.duty_slots?.[d]?.join()!==work.join())return "小時假與 Excel 服勤時段待核";
+    if(p.plan?.[d]&&p.plan[d]!==actualRest(p,d)?.length)return "小時假與 Excel 休息時數待核";
+    return "";
+  }
+  if(!/^[補△]\d+休[1-9]\d*$/.test(code))return "小時假核准時段待核";
   if(note&&note!=="小時假核准時段待核")return note;
   const [,kind,h,r]=/^\s*([補△請])(\d+)\s*休(\d+)/.exec(p.top[d-1]);
   const end=32-r,start=end-h, times=p.hourly_leave?.[d];
@@ -216,7 +288,7 @@ function estimatedStop(p,d){
   if(use==="補休"||use==="超勤加班費")return use;
 }
 function stopUseText(p,stop){
-  return stop.use.replace(/(\d+)小時$/," $1 小時")+(estimatedStop(p,stop.day)?"（工時推算）":"");
+  return stop.use.replace(/(\d+)小時$/," $1 小時")+(stop.inferred||estimatedStop(p,stop.day)?"（工時推算）":"");
 }
 function stopChecks(p,d,stops,through){
   const approved=p.approvals[d]||[], stats=p.stats[d]||[], pending=p.pending.includes(d);
@@ -273,8 +345,9 @@ function monthlyEvents(p,month,plan,reasons,through){
     const entered=(upper.trim()==="連公"&&p.publicReasons?.[d])||
       (p.training?.[d]?.public&&p.training[d].title);
     const sources=(p.notices?.[d]||[]).filter(ref=>ref.source&&!ref.linkedDay&&!ref.travel);
-    const publicReason=why=>entered||clean(why)||
-      [...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補";
+    const publicReason=why=>entered||
+      [...new Set(sources.filter(ref=>ref.state==="符合"||ref.manual).map(ref=>clean(ref.title)).filter(Boolean))].join("、")||
+      clean(why)||[...new Set(sources.map(ref=>clean(ref.title)).filter(Boolean))].join("、")||"事由待補";
     const leaveNote=(why,kind="公假")=>sources.length?kind+" "+publicReason(why):undefined;
     const extra=details.filter(e=>e[0]==="休息").map(e=>clean(e[3]).match(/達超勤(?:時數)?上限[，, ]*多排(\d+)小時/)).find(Boolean);
     if(extra&&+extra[1]>0&&+extra[1]<=24)record(d,"休息時間因達超勤時數上限，多排"+extra[1]+"小時");
@@ -312,7 +385,10 @@ function monthlyEvents(p,month,plan,reasons,through){
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);
     if(approved.length){
-      for(const [h,use,t,why] of approved)stop(d,h,period(t),stopReason(why),pending?"用途待核":use+h+"小時");
+      for(const [h,use,t,why] of approved){
+        const existing=entries.filter(x=>period(x[1])===period(t)&&+x[2]===+h);
+        stop(d,h,period(t),stopReason(why||(existing.length===1?existing[0][3]:"")),pending?"用途待核":use+h+"小時");
+      }
     }else{
       const sum=s=>[...s.matchAll(/停(\d+)/g)].reduce((n,m)=>n+Number(m[1]),0);
       const h=sum(lower)||sum(upper), paid=stats[0]?.[1];
@@ -322,13 +398,30 @@ function monthlyEvents(p,month,plan,reasons,through){
       const purpose=valid?(paid?"超勤加班費":"補休"):!pending&&manual?.fallback&&manual.use?manual.use:estimatedStop(p,d);
       const use=n=>purpose?purpose+n+"小時":"用途待核";
       if(entries.length>1){
-        for(const [,t,n,why] of entries)stop(d,n,period(t),stopReason(why),use(n));
+        entries.forEach(([,t,n,why],index)=>{
+          const part=!pending&&p.caseUses?.[d]?.[index];
+          stop(d,n,period(t),stopReason(why),part?part+n+"小時":use(n));
+          stops.at(-1).inferred=!!p.stopEstimate?.cases?.[d]?.[index];
+        });
       }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
     }
   });
-  for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves))
-    if(to<=through&&!carried(p,from)&&!carried(p,to))record(from,"休息時間因"+(clean(why)||"原因待補")+"延誤，補於"+date(to));
-  changeNotes(p,plan,record,reasons);
+  const transfers=new Map();
+  for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves)){
+    if(carried(p,from)||carried(p,to))continue;
+    const key=JSON.stringify([from,why]);
+    if(!transfers.has(key))transfers.set(key,{from,why,total:0,parts:[]});
+    const group=transfers.get(key);
+    group.total+=h;
+    group.parts.push((to>through?"預計補於":"補於")+date(to)+" "+h+"小時");
+  }
+  for(const {from,why,total,parts} of transfers.values())
+    record(from,"因"+(clean(why)||"原因待補")+"未休"+total+"小時，"+parts.join("、"));
+  for(const [from,slots,kind,why,,to] of p.rest_changes||[]){
+    if(kind==="away")record(from,"因"+clean(why)+"未休"+slots.length+"小時，"+
+      (to?"跨月安排補於"+to.replaceAll("-","/"):"跨月待補"));
+  }
+  changeNotes(p,plan,record,reasons,through);
   events.sort((a,b)=>a[0]-b[0]);
   const labels=p.office?.labels||(p.office?.notes||[]).map(([day,span,text])=>({day,span,text}));
   const first=labels.filter(l=>l.training);
@@ -390,8 +483,10 @@ function changeTarget(p,day,plan){
   const rows=(p.rest_changes||[]).filter(r=>r[0]===day);
   if(!rows.length)return null;
   const original=plan?.[day], seen=new Set(), cut=new Set();
-  if(!Array.isArray(original)||!original.length||p.lower[day-1]?.trim()||
-     !/^(休\d+)+$/.test(p.top[day-1].replace(/\s/g,""))||
+  const course=!!trainingPeriods(p,day)&&/^公(?:假)?\d+$/.test(p.lower[day-1].trim())&&
+    /^(?:[休公]\d+)+$/.test(p.top[day-1].replace(/\s/g,""));
+  if(!Array.isArray(original)||!original.length||(!course&&(p.lower[day-1]?.trim()||
+     !/^(休\d+)+$/.test(p.top[day-1].replace(/\s/g,""))))||
      p.warnings.some(w=>w.startsWith("休息異動表")))return {pending:true};
   for(const [,slots,kind] of rows){
     for(const h of slots){
@@ -401,7 +496,7 @@ function changeTarget(p,day,plan){
     }
   }
   const target=original.filter(h=>!cut.has(h)), actual=actualRest(p,day);
-  const count=(p.top[day-1].match(/\d+/g)||[]).reduce((n,h)=>n+Number(h),0);
+  const count=Array.from(p.top[day-1].matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((n,h)=>n+h,0);
   return {rows,target,verified:count===target.length&&actual?.join(",")===target.join(",")};
 }
 
@@ -416,7 +511,7 @@ function repaymentStatus(p,plan,through){
     const missed=source.rows.filter(r=>r[2]==="missed"||r[2]==="away"&&!r[5]);
     const due=missed.reduce((n,r)=>n+r[1].length,0);
     const countMatches=(day,slots)=>
-      (p.top[day-1].match(/\d+/g)||[]).reduce((n,h)=>n+Number(h),0)===slots.length;
+      Array.from(p.top[day-1].matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((n,h)=>n+h,0)===slots.length;
     const recorded=actualRest(p,d);
     if(!recorded)continue;
     const original=countMatches(d,recorded)&&recorded.join(",")===plan[d].join(",");
@@ -434,20 +529,25 @@ function repaymentStatus(p,plan,through){
       if(!actual){uncertain=true;break;}
       const extras=target.rows.filter(r=>r[2]==="paid").flatMap(r=>r[1]);
       const normal=target.target.filter(h=>!extras.includes(h));
+      const uncut=target.rows.some(r=>r[2]==="missed")&&actual.join(",")===plan[day].join(",");
       if(!countMatches(day,actual)||!normal.every(h=>actual.includes(h))||
-          !actual.every(h=>target.target.includes(h))||new Set(actual).size!==actual.length){
+          (!uncut&&!actual.every(h=>target.target.includes(h)))||new Set(actual).size!==actual.length){
         conflict=true;
         continue;
       }
       targets.push(day);
       // The repayment can already be correct even if the missed day reverted to its original hours.
       if(source.verified)paid+=dest[1].filter(h=>actual.includes(h)).length;
-      else if(original&&target.verified&&source.rows.length===1&&target.rows.length===1&&
+      else if(original&&target.verified&&
               p.rest_sheet?.some(([fromDay,hours,reason,toDay])=>
-                fromDay===d&&hours===slots.length&&reason===why&&toDay===day))paid=slots.length;
+                fromDay===d&&hours===slots.length&&reason===why&&toDay===day))paid+=slots.length;
     }
     if(uncertain)continue;
     const owed=due-paid;
+    if(original&&through<p.top.length&&source.rows.some(r=>r[2]==="paid")&&owed===due&&missed.every(r=>!r[5]&&r[2]==="missed")){
+      result[d]={label:"未休待校正",text:d+" 日未休待校正｜依異動表扣除 "+due+" 小時，待幹部安排補回",due,paid,owed,targets};
+      continue;
+    }
     if(!source.verified&&!conflict&&paid>0&&!owed){
       const label="未休待校正",text=d+" 日"+label+"｜"+targets[0]+" 日已補回 "+paid+" 小時，僅核對未休日";
       result[d]={label,text,due,paid,owed,targets};
@@ -461,7 +561,7 @@ function repaymentStatus(p,plan,through){
   return result;
 }
 
-function changeNotes(p,plan,record,reasons){
+function changeNotes(p,plan,record,reasons,through){
   for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
     if(kind!=="missed"||!changeTarget(p,d,plan)?.verified)continue;
     const date=iso=>iso.slice(5).replace("-","/");
@@ -469,7 +569,7 @@ function changeNotes(p,plan,record,reasons){
     if(!p.moves.some(([src])=>src===d)){
       const paid=(p.rest_changes||[]).find(r=>r[2]==="paid"&&r[4]===from&&r[5]===to&&r[3]===why);
       const verified=paid&&changeTarget(p,paid[0],plan)?.verified;
-      record(d,cause+(verified?"，補於"+date(to):"，待核對補回")+"（異動表日期）");
+      record(d,cause+(to&&paid?.[0]>through?"，預計補於"+date(to):verified?"，補於"+date(to):to?"，待核對補回":"，尚未補回")+"（異動表日期）");
     }
   }
 }
@@ -492,7 +592,7 @@ function restComparison(p,day,plan){
   const adjustment=changeTarget(p,day,plan);
   const ordinary=slots=>split?slots.filter(h=>h<start):slots;
   const different=!!(comparable&&actual&&ordinary(adjustment?.target||expected).join(",")!==ordinary(actual).join(","));
-  return {actual,expected:comparable?expected:null,different,unknown:comparable&&!actual,split,start,included};
+  return {actual,adjusted:!!adjustment?.verified,expected:comparable?expected:null,different,unknown:comparable&&!actual,split,start,included};
 }
 
 // The duty system can revise basic hours after a disaster closure.
@@ -525,7 +625,10 @@ function reconcileHours(p,settings,redDays){
     if(!stopped&&!lower&&!approvals.length&&!stats.length)continue;
     if(p.pending.includes(d)||lower!==stopped){comp=null;continue;}
     if(comp===null)continue;
-    if(approvals.length){
+    if(p.caseUses?.[d]&&!approvals.length){
+      const cases=(p.details[d]||[]).filter(e=>e[0]==="停休");
+      comp+=cases.reduce((sum,e,i)=>sum+(p.caseUses[d][i]==="補休"?+e[2]:0),0);
+    }else if(approvals.length){
       if(approvals.some(([h,use])=>!(h>0)||!["補休","超勤加班費"].includes(use))||
          approvals.reduce((s,[h])=>s+Number(h),0)!==stopped)comp=null;
       else comp+=approvals.reduce((s,[h,use])=>s+(use==="補休"?Number(h):0),0);
@@ -557,6 +660,21 @@ function reconcileHours(p,settings,redDays){
   const estimateText=estimate?"全月停休工時推算 · 補休 "+estimate.comp+" 小時、超勤加班費 "+estimate.paid+
     " 小時"+(comp===null?"，分配日期待核":""):"";
   if(estimateText)lines.push(estimateText);
+  for(const [field,value] of [["服勤",duty],["超勤",overtime]]){
+    const observed=p[field==="服勤"?"duty_hours":"overtime_hours"];
+    if(value==null||observed==null||value===observed)continue;
+    const delta=Math.abs(observed-value), hints=new Set();
+    p.top.forEach((code,i)=>{
+      for(const [,kind,n] of code.matchAll(/(停|休|公|□|●|補|△)(\d+)/g)){
+        if(+n===delta)hints.add((i+1)+"日"+({停:"停休用途",休:"休息登打",公:"公假工時","□":"公假另計","●":"公假扣回"}[kind]||"小時假"));
+      }
+      if(code==="連補"&&delta===compCredit-officeCredit)hints.add((i+1)+"日連補折抵");
+      if(["連公","公"].includes(code)&&delta===8)hints.add((i+1)+"日公假");
+    });
+    if(field==="超勤"&&redDays?.length&&Math.abs((p.top.length-redDays.length)*8-basic)===delta)hints.add("基本工時調整");
+    if(hints.size)lines.push(field+"差額 "+delta+" 小時，請核對"+[...hints].join("、")+"（僅供比對）");
+  }
+  if(overtime!=null&&overtime<0)differences.push("超勤為負數，請核對內勤假折抵及基本工時");
   if(redDays?.length&&Number.isInteger(basic)){
     const estimate=(p.top.length-redDays.length)*8;
     if(estimate!==basic)lines.push("行事曆試算 "+estimate+" 小時，採勤務系統 "+basic+" 小時");
@@ -606,7 +724,7 @@ function trainingPeriods(p,d){
 
 function verifiedMixedPublic(p,d,comparison){
   if(p.notes[d]!=="空白或混合假別，待核"||!comparison.expected||comparison.different||comparison.unknown||
-     p.travel?.[d]||!p.notices?.[d]?.[0]?.source||p.rest_changes?.some(r=>r[0]===d))return false;
+     p.travel?.[d]||!p.notices?.[d]?.[0]?.source||(p.rest_changes?.some(r=>r[0]===d)&&!comparison.adjusted))return false;
   const periods=trainingPeriods(p,d);
   const approved=/^公(?:假)?(\d+)$/.exec(p.lower[d-1].trim());
   if(!periods||!approved||periods.leave.reduce((n,[a,b])=>n+b-a,0)!==+approved[1])return false;
@@ -696,13 +814,39 @@ function correctionChanged(record){
   return record.current!=null&&JSON.stringify(record.current)!==JSON.stringify(record.after);
 }
 
+function limitRest(p,limits,rule,moves,plan){
+  const diff=(actual,bound)=>Number.isFinite(actual)&&Number.isFinite(bound)?Math.max(0,actual-bound):0;
+  const need=Math.max(diff(p.duty_hours,limits.duty),diff(p.overtime_hours,limits.overtime));
+  const allocations=[],free={...p.capacity};
+  if((!Number.isFinite(limits.duty)||p.duty_hours!==limits.duty)&&
+     (!Number.isFinite(limits.overtime)||p.overtime_hours!==limits.overtime))return {need,allocations};
+  if(Object.entries(p.gaps).some(([day,n])=>n>moves.reduce((s,[d,,h])=>s+(d===+day?h:0),0)))return {need,allocations};
+  for(const [,to,h] of moves)free[to]=(free[to]||0)-h;
+  let extra=rule.extra||0;
+  for(const day of Object.keys(free).map(Number)){
+    if(!Array.isArray(plan[day])||actualRest(p,day)?.join()!==plan[day].join()||
+       carried(p,day)||!/^([休]\d+)+$/.test(p.top[day-1].trim())||p.lower[day-1]?.trim())continue;
+    const reserved=Math.min(Math.max(0,free[day]),extra);
+    extra-=reserved;
+    if(free[day]>reserved)allocations.push([day,free[day]-reserved]);
+  }
+  return {need,allocations};
+}
 function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}){
   const invalid=p.summary.includes("遞補無效");
   const moves=invalid?[]:[...p.moves,...autoMoves(p,plan,reasons)];
+  const inferred=invalid?[]:uniqueRepayments(p,plan,moves,rule.extra||0,reasons);
+  moves.push(...inferred);
   const repayments=repaymentStatus(p,plan,through);
   const covered=new Set(Object.values(repayments).flatMap(r=>r.targets));
   const remaining={},unscheduled={},restExempt=new Set(),scheduledReturns=new Set();
   const {events,leave,stops}=monthlyEvents({...p,moves},month,plan,reasons,through);
+  const cap=limitRest(p,settings,rule,moves,plan);
+  for(const [day,hours] of cap.allocations){
+    if(!events.some(([d,body])=>d===day&&body.includes("達超勤時數上限")))
+      events.push([day,"休息時間因達超勤時數上限，多排"+hours+"小時",String(month).padStart(2,"0")+"/"+String(day).padStart(2,"0")]);
+  }
+  if(cap.allocations.length)events.sort((a,b)=>a[0]-b[0]);
   const end=p.top.length, open=through<end;
   const base=p.role==="隊員"?rule.member:rule.officer;
   const expected=Number.isInteger(p.workdays)?p.workdays*base+(p.workdays?rule.extra:0):null;
@@ -726,6 +870,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       t[3]===r[3]&&t[4]===r[4]&&t[5]===r[5]&&t[1].length===r[1].length&&changeTarget(p,t[0],plan)?.verified)))
       scheduledReturns.add(+day);
   }
+  if(p.noteChanges?.length)issues.add(p.noteChanges.join("、")+" 日備註來源變更，請核對人工內容");
   const evidence=noticeEvidence(p);
   for(const {d,ref} of evidence){
     if(p.travel?.[d]==="mismatch")errors.add(d+" 日路程假與登打不符");
@@ -737,6 +882,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   for(const [d,msg] of Object.entries(p.office?.pending||{}))issues.add(d+" 日"+msg);
   if(invalid)errors.add("遞補無效");
   const calc=reconcileHours(p,settings,redDays);
+  if(cap.need>0)calc.lines.push("依上限尚需多排 "+cap.need+" 小時，請依 Excel 核對");
   for(const msg of calc.differences)issues.add(msg);
   const runs=(p.office?.publicRuns||[]).filter(r=>r.compDays.length);
   const surplus=runs.reduce((total,r)=>total+r.compDays.length*4,0);
@@ -759,7 +905,9 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       return;
     }
     hours+=Array.from(cell.matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((a,b)=>a+b,0);
-    const conflict=leaveIssue(p,day);
+    let conflict=leaveIssue(p,day);
+    if(!conflict&&hourlyDay(p,day)&&Array.isArray(plan[day])&&plan[day].length&&
+       plan[day].join()!==actualRest(p,day)?.join())conflict="小時假與 Excel 休息時段待核";
     if(conflict)when(day,conflict);
     const moved=moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
@@ -768,7 +916,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     unscheduled[day]=missing-planned;
     const comparison=restComparison(p,day,plan);
     const adjustment=changeTarget(p,day,plan);
-    if(!conflict&&!missing&&verifiedMixedPublic(p,day,comparison))restExempt.add(day);
+    if(!conflict&&!missing&&(verifiedMixedPublic(p,day,comparison)||verifiedDeparture(p,day)))restExempt.add(day);
     if(missing){
       if(day>through)later.add("休息時數");
       else{
@@ -878,7 +1026,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,repayments,restExempt,scheduledReturns,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
+  return {p,moves,inferred,cap,repayments,restExempt,scheduledReturns,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
     trainingSummary:trainingSummary(p,month),
     pending:[...unresolved].some(d=>d<=through),errors:[...errors],issues:[...errors,...issues],later:[...later]};
 }
@@ -890,7 +1038,10 @@ function matchingPlan(p,plans){
 function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false){
   const {people,rule,queried}=data;
   const first=String(1911+Number(data.month.slice(0,3)))+"-"+data.month.slice(-2);
-  const stamp=String(queried||"").slice(0,10);
+  const local=String(queried||"");
+  // Taiwan duty days begin at 00:00 UTC. Preserve legacy date-only snapshots.
+  const stamp=/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(local)?
+    new Date(local.replace(" ","T")+(/(Z|[+-]\d\d:\d\d)$/.test(local)?"":"+08:00")).toISOString().slice(0,10):local.slice(0,10);
   const asOf=stamp.slice(0,7);
   const end=people[0].top.length;
   const through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
@@ -912,6 +1063,17 @@ function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false)
       }
     }
   }
+  for(const r of audits){
+    const days=r.p.correctableDays||[];
+    const onlyRest=r.issues.every(s=>/日休息時段不同|一般休息與班表待核對/.test(s)&&
+      s.match(/\d+/g)?.every(day=>days.includes(+day)));
+    if(days.length&&r.state!=="error"&&onlyRest)r.state="correct";
+    r.canVerify=!!(r.state==="review"&&r.p.verification&&planAvailable(r)&&!days.length&&!r.pending&&
+      !r.shortage&&!r.calc.differences.length&&!r.restIssue&&!r.monthIssue&&!r.cap.need&&
+      !r.p.pending?.length&&!r.p.noteChanges?.length&&!Object.values(r.repayments).some(v=>v.owed));
+    if(r.canVerify&&r.p.verification.record)r.state=r.later.length?"future":"done";
+  }
+  function planAvailable(r){return !!matchingPlan(r.p,plans)&&!waiting;}
   return {through,audits};
 }
 
