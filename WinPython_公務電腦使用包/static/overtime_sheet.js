@@ -425,16 +425,27 @@ function monthlyEvents(p,month,plan,reasons,through){
     }
   });
   const transfers=new Map(), joined=new Set();
+  const changes=p.rest_changes||[];
+  // An incoming repayment and a new loss can share a day. Only the local leg belongs in remarks.
+  const has=(day,kind)=>changes.some(r=>r[0]===day&&r[2]===kind);
   if(!p.summary.includes("遞補無效")){
     for(const {from,via,to,h,why} of sheetTransfers(p,plan,reasons)){
-      if(!via)continue;
-      joined.add(from);joined.add(via);
-      const cause=clean(why).replace(/^(救護|火警)出勤$/,"$1");
+      let cause=why;
+      if(!via){
+        if(!has(to,"away")&&!changeTarget(p,to,plan)?.waiting)continue;
+        if(changes.filter(r=>r[0]===from&&r[2]==="missed").length!==1)continue;
+        const saved=p.moves.filter(r=>r[0]===from);
+        if(saved.length&&(saved.length!==1||saved[0][1]!==to||saved[0][2]!==h))continue;
+        cause=saved[0]?.[3]||why;
+      }else joined.add(via);
+      joined.add(from);
+      cause=clean(cause).replace(/^(救護|火警)出勤$/,"$1");
       record(from,date(from)+"因"+cause+"未休"+h+"小時，"+(to>through?"預計補於":"補於")+date(to));
     }
   }
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves)){
-    if(joined.has(from)||carried(p,from)||carried(p,to))continue;
+    if(joined.has(from)||carried(p,from)||carried(p,to)||
+       (has(from,"away")&&!has(from,"missed"))||(has(to,"return")&&!has(to,"paid")))continue;
     const key=JSON.stringify([from,why]);
     if(!transfers.has(key))transfers.set(key,{from,why,total:0,parts:[]});
     const group=transfers.get(key);
@@ -443,10 +454,6 @@ function monthlyEvents(p,month,plan,reasons,through){
   }
   for(const {from,why,total,parts} of transfers.values())
     record(from,"因"+(clean(why)||"原因待補")+"未休"+total+"小時，"+parts.join("、"));
-  for(const [from,slots,kind,why,,to] of p.rest_changes||[]){
-    if(kind==="away")record(from,"因"+clean(why)+"未休"+slots.length+"小時，"+
-      (to?"跨月安排補於"+to.replaceAll("-","/"):"跨月待補"));
-  }
   changeNotes(p,plan,record,reasons,through,joined);
   events.sort((a,b)=>a[0]-b[0]);
   const labels=p.office?.labels||(p.office?.notes||[]).map(([day,span,text])=>({day,span,text}));

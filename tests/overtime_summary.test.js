@@ -628,13 +628,14 @@ test("個人查核只列一筆黃色待補登，保留原始時段，業務可�
   assert.equal(day.cells[5].textContent,audit.issues[0]);
   assert.match(day.cells[4].textContent,/10-12/);
 });
-test("unsettled cross-month rest retains cause and excludes obsolete transfer",()=>{
+test("跨月待補保留查核資訊，正式備註和複製排除跨月及過期遞補",()=>{
   const item={...p,top:["休2","休4","⊙"],rest_changes:[[1,[12],"away","火警","2026-12-01",""]],
     moves:[[1,2,1,"火警"]],details:{1:[["休息","12-14","2",""]]}};
   const row=auditRow(item,rule,12,3,{1:[12,13]});
-  assert.equal(row.events.length,1);
-  assert.match(notesText([row]),/火警.*跨月待補/);
-  assert.doesNotMatch(notesText([row]),/補於12\/02/);
+  assert.equal(row.events.length,0);
+  assert.equal(notesText([row]),"甲\t\t無");
+  assert.equal(row.p.rest_changes[0][3],"火警");
+  assert.equal(row.repayments[1].label,"補回未完成");
 });
 test("calendar cause and repayment across midnight use verified slots",()=>{
   const item={...p,top:["休0","休4","⊙"],rest_changes:[
@@ -1468,4 +1469,28 @@ test("已核實連續補回只列最初原因及最終補回日，支援已調�
   item.details[30]=[["休息","10–13","3",""]];
   item.rest_changes[2][1]=[18];
   assert.doesNotMatch(notesText([run(30,[17,18])]),/救護未休1小時，補於12\/30/);
+});
+
+test("23 番同日收到補回又跨年未休，只列本月已核實的 22 日補到 28 日",()=>{
+  const top=Array(31).fill("○"),pair=["救護出勤","2026-12-22","2026-12-28"];
+  top[21]="休1";top[27]="休3";
+  const item={...p,number:"23",top,lower:Array(31).fill(""),workdays:2,gaps:{22:1},capacity:{28:1},
+    rest_sheet:[[22,1,pair[0],28]],rest_changes:[[22,[10],"missed",...pair],[28,[18],"paid",...pair],
+      [28,[16],"away","火警出勤",pair[2],"2027-01-05"]],
+    details:{22:[["休息","11–12","1",""]],28:[["休息","16–19","3",""]]}};
+  const run=()=>auditRow(item,rule,12,31,{22:[10,11],28:[16,17,18]});
+  for(const to of ["2027-01-05",""]){
+    item.rest_changes[2][5]=to;
+    const r=run();
+    assert.equal(r.hours,4);
+    assert.equal(r.repayments[22].label,"已補回");
+    assert.equal(r.p.rest_changes[2][5],to);
+    assert.deepEqual(noteRows(r).map(([d,t])=>[d,t]),[[22,"12/22因救護未休1小時，補於12/28"]]);
+    assert.equal(notesText([r]),"甲\t12/22\t12/22因救護未休1小時，補於12/28");
+  }
+  item.moves=[[28,30,1,"火警出勤"]];
+  assert.doesNotMatch(notesText([run()]),/火警|12\/30/);
+  item.moves=[];
+  item.details[28]=[["休息","15–18","3",""]];
+  assert.doesNotMatch(notesText([run()]),/補於12\/28|火警/);
 });
