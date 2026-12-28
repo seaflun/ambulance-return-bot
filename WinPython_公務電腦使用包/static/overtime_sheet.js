@@ -193,11 +193,21 @@ function departureIssue(p,d){
     const away=parts.filter(x=>x[2]!=="休"), low=p.lower[d-1].replace(/\s/g,"").replaceAll("請","△");
     if(parts.some(([s],i)=>i&&s<parts[i-1][1])||parts.map(([s,e,k])=>k+(e-s)).join("")!==code)
       return "小時假與登打明細待核";
-    if(!/^(?:[補△]\d+)+$/.test(low)||["補","△"].some(k=>
+    const single=away.length===1&&/^[補△]\d+休[1-9]\d*$/.test(code);
+    const amounts=[...low.matchAll(/([補△])(\d+)/g)];
+    const shorthand=single&&low===away[0][2];
+    if(!shorthand&&(!/^(?:[補△]\d+)+$/.test(low)||["補","△"].some(k=>
       away.reduce((n,[s,e,t])=>n+(k===t?e-s:0),0)!==
-      [...low.matchAll(/([補△])(\d+)/g)].reduce((n,[,t,h])=>n+(k===t?+h:0),0)))return "小時假差勤時數不符";
+      amounts.reduce((n,[,t,h])=>n+(k===t?+h:0),0))))return "小時假差勤時數不符";
     const approved=dutyIntervals(timesheets);
-    if(!approved||approved.length!==away.length||approved.some(([s,e],i)=>s!==away[i][0]||e!==away[i][1]))
+    if(!approved)return "小時假核准時段不符";
+    if(single){
+      const [start,end]=away[0];
+      if(approved[0][0]!==start||approved[approved.length-1][1]!==end||
+          approved.some(([s],i)=>i&&s!==approved[i-1][1])||
+          (amounts.length>1&&amounts.map(m=>+m[2]).sort().join()!==approved.map(([s,e])=>e-s).sort().join()))
+        return "小時假核准時段不符";
+    }else if(approved.length!==away.length||approved.some(([s,e],i)=>s!==away[i][0]||e!==away[i][1]))
       return "小時假核准時段不符";
     if(p.duty_slots?.[d]?.join()!==work.join())return "小時假與 Excel 服勤時段待核";
     if(p.plan?.[d]&&p.plan[d]!==actualRest(p,d)?.length)return "小時假與 Excel 休息時數待核";

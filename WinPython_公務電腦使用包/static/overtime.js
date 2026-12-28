@@ -19,6 +19,7 @@ function blockBook(problem){
   queryState();
 }
 function clearBooks(){
+  revisionRun=null;
   ++bookSeq;restCache=null;
   bookBusy=bookReady=sheetOnly=false;bookProblem="";
   $("bookDialog").close();
@@ -299,6 +300,8 @@ async function api(path, payload) {
       if(r.status===409)throw new Error("同一人訓練日期重疊，或資料已變更。請重新核對訓練與名冊。");
       if(r.status===400)throw new Error("請核對日期、參訓人員及確認依據。人工確認限本月有請假且差勤空白的日期，不含指定輪休。");
     }
+    if(r.status===409&&payload.action==="restSheet")throw new Error("無法接續讀取異動表，請確認勤務表、查詢進度與公務機狀態。");
+    if(r.status===409&&path==="team"&&payload.mode==="revision")throw new Error("校正狀態、來源或操作權限未通過核對，請檢查最新結果。");
     if(r.status===409&&payload.action==="excelOnly")throw new Error("請核對所選勤務表、超勤 Worker 與總表狀態，並先結束預排或校正。");
     if(r.status===422){
       const {bookProblem:problem}=await r.json().catch(()=>({}));
@@ -331,7 +334,7 @@ function showTeamTarget(){
     $("teamPreview").textContent="比對全部異常";
     $("teamConfirm").textContent="確認校正 0 筆";
     $("teamConfirm").classList.toggle("destructive",true);
-    $("teamHelp").textContent="先同步差勤，再比對預排快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
+    $("teamHelp").textContent="開啟時顯示上次結果。按下比對才同步差勤並核對預排快照、勤務與班表。無預排快照時，只能校正明日起核對通過的上班與輪休互換。請逐日勾選，送出後逐日回查。正式班表與休息校正仍需 Excel 及全隊查核。公假、差勤衝突與停休用途不明只提示。";
     return;
   }
   if(target.mode==="dutyView"){
@@ -435,6 +438,63 @@ function showTeamLive(r){
   box.append(el("strong",teamLabel(r)+(warn?" · 請核對":"")));
   if(info)box.append(el("div",info.length>220?info.slice(0,220)+"… 請開啟預排與校正查看完整內容。":info));
 }
+// The preview belongs to the selected month, officer and workbook, not a dialog instance.
+let revisionRun=null;
+function sameRevision(target,book){
+  return revisionRun&&revisionRun.month===target.month&&revisionRun.leader===target.leader&&revisionRun.book===book;
+}
+async function revisionPreview(target,book){
+  if(!target.leader)throw new Error("請先選擇查詢幹部");
+  if(sameRevision(target,book)){
+    $("teamSending").textContent=revisionRun.message;
+    return revisionRun.promise;
+  }
+  const run=revisionRun={...target,book};
+  function checkTarget(){
+    if(run!==revisionRun||month()!==run.month||$("leader").value!==run.leader||sheetOnly||$("bookPick").value!==book)
+      throw new Error("月份、幹部或勤務表已變更，已停止比對");
+  }
+  function status(message){
+    checkTarget();
+    run.message=message;
+    if($("teamDialog").open&&teamTarget().mode==="revision")$("teamSending").textContent=message;
+  }
+  const read=()=>api("month",{month:target.month,action:"read"});
+  async function completed(job,delay,timeout){
+    if(!job)throw new Error("未取得查核編號");
+    const until=Date.now()+timeout;
+    for(;;){
+      await new Promise(resolve=>setTimeout(resolve,delay));
+      checkTarget();
+      const report=await read();
+      checkTarget();
+      if(report.job!==job)throw new Error("有另一筆作業取代這次查核，請確認最新總表");
+      if(report.state==="done")return report;
+      if(!["queued","running"].includes(report.state)||Date.now()>until)
+        throw new Error(report.info||"未能確認查核結果，已停止比對");
+    }
+  }
+  async function compare(){
+    status("正在確認目前查詢進度…");
+    const latest=await read();
+    checkTarget();
+    if(["queued","running"].includes(latest.state))throw new Error("已有月份查核進行中，請等候完成");
+    status("正在同步差勤並重新查詢全隊勤務，完成後自動比對…");
+    const query=await api("month",{month:target.month,action:"query",leader:target.leader,job:latest.job});
+    const report=await completed(query.job,2500,900000);
+    if(!report.result)throw new Error("查無全隊勤務結果，已停止比對");
+    status("正在重新讀取休息時間異動表及 Excel…");
+    const fresh=await api("month",{month:target.month,action:"restSheet",job:report.job,stamp:report.stamp,book});
+    await completed(fresh.job,2000,180000);
+    status("已核對休息異動表與 Excel，正在比對勤務…");
+    return api("team",{...target,action:"preview",selected:[],smart:true,book,restJob:fresh.job});
+  }
+  run.promise=compare().finally(async()=>{
+    if(revisionRun===run)await reload();
+    if(revisionRun===run)revisionRun=null;
+  });
+  return run.promise;
+}
 async function teamRequest(action){
   if((teamBusy||$("teamActions").disabled)&&action!=="read")return;
   const target=teamTarget(), job=reviewed, seq=++teamSeq;
@@ -449,50 +509,12 @@ async function teamRequest(action){
   $("teamSending").textContent=action==="confirm"?"正在送出"+(selectable?" "+selected.length+" 筆":"")+"，請稍候…":"";
   showTeamTarget();
   try{
-    if(action!=="read"){
-      const book=sheetOnly?"":$("bookPick").value;
-      let restJob;
-      if(action==="preview"&&selectable&&book){
-        if(!target.leader)throw new Error("請先選擇查詢幹部");
-        $("teamSending").textContent="正在同步差勤並重新查詢全隊勤務，完成後自動比對…";
-        const query=await api("month",{month:target.month,action:"query",leader:target.leader,job:current.job});
-        const until=Date.now()+900000;
-        for(;;){
-          await new Promise(resolve=>setTimeout(resolve,2500));
-          if(seq!==teamSeq||!$("teamDialog").open)return;
-          if(JSON.stringify(target)!==JSON.stringify(teamTarget())||book!==$("bookPick").value)
-            throw new Error("月份、人員或勤務表已變更");
-          const report=await api("month",{month:target.month,action:"read"});
-          if(!query.job||report.job!==query.job)throw new Error("全隊查詢已變更，請重新比對");
-          if(report.state==="done"&&report.result)break;
-          if(!["queued","running"].includes(report.state)||Date.now()>until)
-            throw new Error(report.info||"全隊資料未更新，已停止校正");
-        }
-        await reload();
-        if(seq!==teamSeq||!$("teamDialog").open)return;
-        if(current.job!==query.job||current.state!=="done")throw new Error("總表已變更，請重新比對");
-        $("teamSending").textContent="正在重新讀取休息時間異動表及 Excel…";
-        const fresh=await api("month",{month:target.month,action:"restSheet",job:current.job,stamp:current.stamp,book});
-        restJob=fresh.job;
-        if(!restJob)throw new Error("未取得異動表查核編號");
-        const deadline=Date.now()+180000;
-        for(;;){
-          await new Promise(resolve=>setTimeout(resolve,2000));
-          if(seq!==teamSeq||!$("teamDialog").open)return;
-          if(JSON.stringify(target)!==JSON.stringify(teamTarget())||book!==$("bookPick").value)
-            throw new Error("月份、人員或勤務表已變更");
-          const check=await api("month",{month:target.month,action:"read"});
-          if(check.job!==restJob)throw new Error("總表已變更，請重新比對");
-          if(check.state==="done")break;
-          if(!["queued","running"].includes(check.state)||Date.now()>deadline)
-            throw new Error(check.info||"無法確認休息異動表及 Excel");
-        }
-        await reload();
-        if(seq!==teamSeq||!$("teamDialog").open)return;
-        if(current.job!==restJob||current.state!=="done")throw new Error("總表尚未更新");
-        $("teamSending").textContent="已核對休息異動表與 Excel，正在比對勤務…";
-      }
-      const result=await api("team",{...target,action,job,selected,smart:selectable,book,restJob});
+    const book=sheetOnly?"":$("bookPick").value;
+    if(selectable&&book&&(action==="preview"||action==="read"&&sameRevision(target,book))){
+      await revisionPreview(target,book);
+      if(seq!==teamSeq||!$("teamDialog").open)return;
+    }else if(action!=="read"){
+      const result=await api("team",{...target,action,job,selected,smart:selectable,book});
       if(result.overBudget){
         await teamRequest("read");
         $("teamError").textContent=result.overBudget+" 番合併校正後低於本月應休時數，未送出。請減少勾選筆數。";
@@ -517,7 +539,9 @@ async function teamRequest(action){
       $("teamOutput").replaceChildren(el("div",r.basis||""),raw);
       $("teamOutput").hidden=false;
       $("teamPreview").textContent="重新比對";
-      revisionTools(r);
+      if(r.state==="ready"&&!r.can_confirm)
+        $("teamOutput").prepend(el("div","這份比對由其他登入工作階段建立。請回原視窗操作，或按「重新比對」建立自己的預覽。"));
+      else revisionTools(r);
     }
     $("teamPreview").disabled=busy||!target.leader;
     $("teamMode").disabled=busy;
@@ -529,6 +553,7 @@ async function teamRequest(action){
       $("teamSending").textContent="";
       $("teamError").textContent=e.bookProblem?bookProblem:e.message+" 請關閉後重新查看狀態，勿重複送出。";
       $("teamMode").disabled=false;
+      if(selectable&&action!=="confirm")$("teamPreview").disabled=!target.leader;
     }
   }finally{if(seq===teamSeq)teamBusy=false;}
 }
@@ -775,8 +800,9 @@ function openTeam(dutyView){
   $("planSource").textContent=sheetOnly?"GSheet":"Excel";
   $("planSource").title=$("planSource").textContent+" 輪休基準表";
   $("planMore").hidden=!sheetOnly;
-  setTeamSection("plan");
-  const active=dutyView?$("dutyViewMode"):initial;
+  const resume=!dutyView&&revisionRun&&sameRevision({month:month(),leader:$("leader").value},$("bookPick").value);
+  setTeamSection(resume?"adjust":"plan");
+  const active=resume?modes.querySelector('[value="revision"]'):dutyView?$("dutyViewMode"):initial;
   for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===active));
   $("teamDialog").showModal();
   teamRequest(dutyView?"preview":"read");
@@ -787,7 +813,7 @@ $("teamMode").onclick=event=>{
   $("planMore").open=button.value==="sheet";
   for(const option of $("teamMode").querySelectorAll("button"))option.setAttribute("aria-pressed",String(option===button));
   resetTeam();
-  teamRequest(button.value==="revision"&&!sheetOnly?"preview":"read");
+  teamRequest("read");
 };
 $("teamClose").onclick=()=>$("teamDialog").close();
 $("teamDialog").onclose=()=>{resetTeam();teamBusy=false;};

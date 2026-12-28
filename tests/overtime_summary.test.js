@@ -163,7 +163,7 @@ test("月初預排顯示兩個主操作，查看 GSheet 收在更多，切換來
   }
   nodes.teamMode={querySelectorAll:()=>[nodes.initialMode,nodes.dutyViewMode,nodes.sheetView]};
   nodes.teamDialog={showModal(){}};
-  const ctx={$:id=>nodes[id],sheetOnly:true,setTeamSection:()=>{},teamRequest:a=>calls.push(a)};
+  const ctx={$:id=>nodes[id],sheetOnly:true,revisionRun:null,setTeamSection:()=>{},teamRequest:a=>calls.push(a)};
   require("node:vm").runInNewContext(src.slice(src.indexOf("function openTeam("),src.indexOf('$("teamMode").onclick=')),ctx);
   ctx.openTeam(false);
   assert.equal(nodes.initialMode.value,"sheetInitial");
@@ -178,7 +178,7 @@ test("月初預排顯示兩個主操作，查看 GSheet 收在更多，切換來
   assert.deepEqual(calls,["read","preview","read"]);
 });
 
-test("切換至智慧校正自動重新查詢，執行中禁止切換",()=>{
+test("切換至智慧校正只讀取既有結果，執行中禁止切換",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],option={getAttribute:()=>"false",setAttribute:(k,v)=>calls.push(v)};
   option.value="revision";
@@ -189,7 +189,7 @@ test("切換至智慧校正自動重新查詢，執行中禁止切換",()=>{
   click();
   ctx.teamBusy=true;
   click();
-  assert.deepEqual(calls,["true","clear","preview"]);
+  assert.deepEqual(calls,["true","clear","read"]);
 });
 
 test("上方待勤務日確認卡沿用狀態篩選，查核結果的來源緊接日期",()=>{
@@ -1493,4 +1493,69 @@ test("23 番同日收到補回又跨年未休，只列本月已核實的 22 日�
   item.moves=[];
   item.details[28]=[["休息","15–18","3",""]];
   assert.doesNotMatch(notesText([run()]),/補於12\/28|火警/);
+});
+
+test("下午小時假接休12，單一假別簡記及連續核准分段均以勤務明細和 Excel 核對",()=>{
+  function check(kind,low,times,slots=[8,9,10,11]){
+    const row={...p,top:["○","○",kind+"8休12"],lower:["","",low],plan:{},notes:{},workdays:1,
+      details:{3:[[kind==="補"?"補休":"請休","12–20","8",""],["休息","20–08","12",""]]},
+      hourly_leave:{3:times},duty_slots:{3:slots}};
+    return auditRow(row,rule,12,3,{}).restExempt.has(3);
+  }
+  assert.ok(check("△","△",["12-20"]));
+  assert.ok(check("補","補5 補3",["12-17","17-20"]));
+  assert.ok(check("補","補8",["17-20","12-17"]));
+  assert.ok(!check("△","補",["12-20"]));
+  assert.ok(!check("△","△7",["12-20"]));
+  assert.ok(!check("△","△",["12-20"],[8,9,10]));
+  for(const times of [["12-17","18-20"],["12-17","16-20"],["12-16","16-20"],["11-16","16-19"]])
+    assert.ok(!check("補","補5補3",times));
+});
+
+test("智慧校正關閉後重開接回同一比對，依完成的查詢編號與版本讀取異動表",async()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const target={month:"115-12",leader:"甲",mode:"revision"},book="勤務.xlsm";
+  const calls=[],nodes={leader:{value:"甲"},bookPick:{value:book},teamDialog:{open:true}};
+  let report={job:"previous",state:"done"},release;
+  const ctx={$:id=>nodes[id]??={},month:()=>target.month,teamTarget:()=>target,sheetOnly:false,
+    current:{job:"stale"},reload:async()=>{},setTimeout:f=>f(),api:async(path,p)=>{
+      calls.push(path+"/"+p.action);
+      if(p.action==="read")return report;
+      if(p.action==="query"){
+        assert.equal(p.job,"previous");
+        report={job:"q",stamp:3,state:"done",result:{}};
+        await new Promise(resolve=>release=resolve);
+        return {job:"q"};
+      }
+      if(p.action==="restSheet"){
+        assert.equal(p.job,"q");assert.equal(p.stamp,3);
+        report={job:"r",state:"done"};
+        return {job:"r"};
+      }
+      assert.equal(p.restJob,"r");return {job:"team"};
+    }};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("let revisionRun="),src.indexOf("async function teamRequest(")),ctx);
+  const first=ctx.revisionPreview(target,book);
+  await Promise.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  nodes.teamDialog.open=false;
+  nodes.teamDialog.open=true;
+  const again=ctx.revisionPreview(target,book);
+  release();
+  await Promise.all([first,again]);
+  assert.deepEqual(calls.filter(x=>!x.endsWith("/read")),["month/query","month/restSheet","team/preview"]);
+  report={state:"running",job:"other"};
+  await assert.rejects(ctx.revisionPreview(target,book),/進行中/);
+  assert.equal(calls.filter(x=>x==="month/query").length,1);
+  for(const scenario of ["replaced","changed"]){
+    report={job:"previous",state:"done"};
+    const pending=ctx.revisionPreview(target,book);
+    await new Promise(resolve=>setImmediate(resolve));
+    if(scenario==="changed")nodes.bookPick.value="other.xlsm";
+    else report.job="other";
+    release();
+    await assert.rejects(pending,scenario==="changed"?/勤務表已變更/:/另一筆作業/);
+  }
+  assert.equal(calls.filter(x=>x==="month/restSheet").length,1);
+  assert.equal(calls.filter(x=>x==="team/preview").length,1);
 });

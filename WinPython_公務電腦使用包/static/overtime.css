@@ -683,7 +683,7 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #smartTabs button[aria-pressed=true]{color:white;background:#123863;box-shadow:0 2px 5px #001b3926}
 #smartTabs button:focus-visible{outline:3px solid #4685df}
 #cleanupList .smartRow[hidden]{display:none}
-.badge.correct,#metrics .correct,.correct .badge{color:#07579d;background:#e4f1ff}
+.correct{--tone:var(--cyan)}
 #summary button{margin-inline-start:12px}
 
 #copyCheck{max-width:680px}
