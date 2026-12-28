@@ -440,10 +440,19 @@ function repaymentStatus(p,plan,through){
         continue;
       }
       targets.push(day);
+      // The repayment can already be correct even if the missed day reverted to its original hours.
       if(source.verified)paid+=dest[1].filter(h=>actual.includes(h)).length;
+      else if(original&&target.verified&&source.rows.length===1&&target.rows.length===1&&
+              p.rest_sheet?.some(([fromDay,hours,reason,toDay])=>
+                fromDay===d&&hours===slots.length&&reason===why&&toDay===day))paid=slots.length;
     }
     if(uncertain)continue;
     const owed=due-paid;
+    if(!source.verified&&!conflict&&paid>0&&!owed){
+      const label="未休待校正",text=d+" 日"+label+"｜"+targets[0]+" 日已補回 "+paid+" 小時，僅核對未休日";
+      result[d]={label,text,due,paid,owed,targets};
+      continue;
+    }
     const label=conflict?"補回登打差異":!owed?"已補回":through>=p.top.length?"補回未完成":
       d>through||future===owed?"待補回日":"待幹部補登";
     const text=d+" 日"+label+"｜應補回 "+due+" 小時、已補回 "+paid+" 小時、尚欠 "+owed+" 小時";
@@ -686,7 +695,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   const when=(d,msg)=> (d>through?later:issues).add(msg);
   for(const {label,text} of Object.values(repayments)){
-    if(label==="待幹部補登")issues.add(text);
+    if(label==="待幹部補登"||label==="未休待校正")issues.add(text);
     else if(label==="待補回日")later.add(text);
     else if(label!=="已補回")errors.add(text);
   }

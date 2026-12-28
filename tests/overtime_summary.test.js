@@ -523,6 +523,46 @@ test("異動表原日仍照原排且未指定補回日，僅提醒幹部，月�
   assert.match(check(2,{details:{2:[["休息","11–13","2",""]]}}).errors.join(),/補回登打差異/);
   assert.match(check(2,{warnings:["休息異動表未核實"]}).issues.join(),/異動待核/);
 });
+test("智慧校正保留未休日單筆校正，已核實的補回日不重複補登",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function smartList("),src.indexOf("function revisionTools(")),ctx);
+  const top=Array(31).fill("⊙");
+  top[10]="休2";top[14]="休3";
+  const pair=["救護測驗","2026-12-11","2026-12-15"];
+  const item={...p,number:"12",top,lower:Array(31).fill(""),workdays:2,plan:{11:2,15:3},
+    rest_sheet:[[11,1,pair[0],15]],rest_changes:[[11,[14],"missed",...pair],[15,[29],"paid",...pair]],
+    details:{11:[["休息","14–16","2",""]],15:[["休息","05–08","3",""]]}};
+  const check=(changes={},day=28)=>auditRow({...item,...changes},rule,12,day,{11:[14,15],15:[29,30,31]});
+  const candidate={kind:"rest",category:"休息異動及補回",name:item.name,no:12,day:11};
+  const review={choices:{a:"11 日 14–16 → 15–16"},smart:{a:candidate}};
+  const audit=check(),rows=ctx.smartList(review,[audit]);
+  assert.equal(rows[0].token,"a");
+  assert.equal(rows[0].state,"可校正");
+  assert.equal(rows.length,1);
+  assert.match(rows[0].text,/15 日已補回 1 小時/);
+  assert.equal(audit.repayments[11].owed,0);
+  assert.equal(audit.repayments[11].label,"未休待校正");
+  assert.notEqual(audit.state,"done");
+  assert.equal(ctx.smartList({choices:{},smart:{}},[audit])[0].state,"待確認");
+  const locked={...review,notes:[{name:item.name,day:11,reason:"人工註記"}]};
+  const manual=ctx.smartList(locked,[audit])[0];
+  assert.ok(!manual.token);
+  assert.equal(manual.state,"需人工核對");
+  for(const other of [{kind:"revision"},{category:"休息時間"},{partner:15}]){
+    assert.ok(!ctx.smartList({...review,smart:{a:{...candidate,...other}}},[audit])[0].token);
+  }
+  assert.ok(!ctx.smartList(review,[check({rest_sheet:[]})])[0].token);
+  const missing=check({top:top.with(14,"休2"),details:{...item.details,15:[["休息","06–08","2",""]]}});
+  assert.equal(missing.repayments[11].owed,1);
+  assert.ok(!ctx.smartList(review,[missing])[0].token);
+  const both={choices:{a:"未休",b:"補回"},smart:{a:{...candidate,partner:15},b:{...candidate,day:15,partner:11}}};
+  assert.deepEqual([...ctx.smartList(both,[missing])].map(v=>v.token),["a","b"]);
+  assert.equal(check({},13).repayments[11].label,"待補回日");
+  const fixed=check({top:top.with(10,"休1"),details:{...item.details,11:[["休息","15–16","1",""]]}});
+  assert.equal(fixed.repayments[11].label,"已補回");
+  assert.equal(ctx.smartList({choices:{},smart:{}},[fixed]).length,0);
+});
 test("分次補回只算已到期且勤務明細相符的時數，結清解除提醒",()=>{
   const plan={1:[10,11],2:[12,13,14],3:[12,13,14]};
   const item={...p,workdays:3,top:["休0","休3","休3"],gaps:{1:2},capacity:{2:1,3:1},

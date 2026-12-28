@@ -589,8 +589,15 @@ function smartList(r,results){
     for(const [day,info] of a.leaveInfo)add(name,day,"實際請假",info.title+" · "+info.text,"待確認",true);
     for(const [day,v] of Object.entries(a.repayments||{})){
       if(v.label==="已補回"||a.scheduledReturns?.has(+day))continue;
-      const pair=rows.get(key(name,day))?.partner;
-      add(name,day,"休息異動及補回",v.text,v.label==="待幹部補登"?v.label:"待確認",!pair&&v.label==="待幹部補登");
+      const row=rows.get(key(name,day));
+      if(v.label==="未休待校正"){
+        const candidate=row?.token&&r.smart[row.token];
+        const single=candidate?.kind==="rest"&&candidate.category==="休息異動及補回"&&!candidate.partner;
+        add(name,day,"休息異動及補回",v.text,"待確認",!!candidate&&!single);
+        continue;
+      }
+      const waiting=v.label==="待幹部補登";
+      add(name,day,"休息異動及補回",v.text,waiting?v.label:"待確認",waiting&&!row?.partner);
     }
     for(const day of a.suggestDays){
       const h=p.office?.approvedHours?.[day];
