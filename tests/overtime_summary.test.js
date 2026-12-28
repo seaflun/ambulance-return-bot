@@ -155,6 +155,29 @@ test("月初預排再次顯示月份、幹部與檔名，取消確認不送出",
   assert.deepEqual(calls,["confirm","confirm"]);
 });
 
+test("月初預排顯示兩個主操作，查看 GSheet 收在更多，切換來源不送出登打",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},calls=[];
+  for(const id of ["initialMode","planSource","dutyViewMode","planMore","sheetView"]){
+    nodes[id]={setAttribute(k,v){this[k]=v;}};
+  }
+  nodes.teamMode={querySelectorAll:()=>[nodes.initialMode,nodes.dutyViewMode,nodes.sheetView]};
+  nodes.teamDialog={showModal(){}};
+  const ctx={$:id=>nodes[id],sheetOnly:true,setTeamSection:()=>{},teamRequest:a=>calls.push(a)};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function openTeam("),src.indexOf('$("teamMode").onclick=')),ctx);
+  ctx.openTeam(false);
+  assert.equal(nodes.initialMode.value,"sheetInitial");
+  assert.equal(nodes.initialMode["aria-pressed"],"true");
+  assert.equal(nodes.planMore.hidden,false);
+  ctx.openTeam(true);
+  assert.equal(nodes.dutyViewMode["aria-pressed"],"true");
+  ctx.sheetOnly=false;
+  ctx.openTeam(false);
+  assert.equal(nodes.initialMode.value,"initial");
+  assert.equal(nodes.planMore.hidden,true);
+  assert.deepEqual(calls,["read","preview","read"]);
+});
+
 test("切換分類清除選擇，只讀取狀態，執行中禁止切換",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const nodes={},calls=[],option={getAttribute:()=>"false",setAttribute:(k,v)=>calls.push(v)};
@@ -1205,6 +1228,36 @@ test("system base overrides holiday estimates and stop credits follow approvals"
   assert.equal(run({...x,basic_hours:null}).calc.overtime,null);
   assert.equal(run({...x,basic_hours:40}).calc.overtime,-8);
 });
+test("分段公假依核准工時、勤務明細和 Excel 逐段核對，僅排除吻合的混合假別",()=>{
+  const note="空白或混合假別，待核";
+  const entries=[["休息","08–09","1"],["公假","09–12","3"],["休息","12–13","1"],
+    ["公假","13–17","4"],["休息","17–18","1"]];
+  const ref={source:"訓練通知",state:"符合",hours:["09-12","13-17"],signedPage:3};
+  const x={...p,top:["⊙","休1\n公3\n休1\n公4\n休1","⊙"],lower:["","公10",""],plan:{2:3},
+    notes:{2:note},details:{2:entries},public_leave:{2:["08-18"]},notices:{2:[ref]}};
+  const check=(changes={},plan={2:[8,12,17]})=>auditRow({...x,...changes},rule,12,3,plan);
+  const ok=check();
+  assert.deepEqual(ok.differences,[]);
+  assert.equal(ok.issues.includes("排休待核"),false);
+  assert.ok(ok.restExempt.has(2));
+  assert.equal(ok.hours,3);
+  assert.equal(x.notes[2],note);
+  for(const change of [
+    {notices:{}},{notices:{2:[{...ref,state:"工時待確認"}]}},{notices:{2:[{...ref,hours:["08-11","13-17"]}]}},
+    {public_leave:{2:["09-17"]}},{leaveTimes:{2:{conflict:true}}},
+    {details:{2:entries.map((r,i)=>i===1?["公假","09–11","3"]:r)}},
+    {details:{2:[...entries,["停休","18–19","1"]]}},{details:{2:entries.slice(1)}},
+    {top:["⊙","休1公4休1公3休1","⊙"]},{notes:{2:"混合假別含休0，缺額待核"}},
+    {rest_changes:[[2,[8],"missed","出勤","115-12-02",""]]}
+  ]){
+    const r=check(change);
+    assert.ok(r.issues.includes("排休待核"));
+    assert.equal(r.restExempt.has(2),false);
+  }
+  assert.ok(check({},{}).issues.includes("排休待核"));
+  assert.ok(check({},{2:[8,12,18]}).issues.includes("2 日休息時段不同"));
+});
+
 test("daily rest, IRB and travel inference",()=>{
   const {trainingBreaks}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
   assert.ok(run({top:["⊙","","⊙"]}).issues.some(s=>s.includes("空白")));

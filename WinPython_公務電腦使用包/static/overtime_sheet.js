@@ -604,6 +604,26 @@ function trainingPeriods(p,d){
   return {work,leave};
 }
 
+function verifiedMixedPublic(p,d,comparison){
+  if(p.notes[d]!=="空白或混合假別，待核"||!comparison.expected||comparison.different||comparison.unknown||
+     p.travel?.[d]||!p.notices?.[d]?.[0]?.source||p.rest_changes?.some(r=>r[0]===d))return false;
+  const periods=trainingPeriods(p,d);
+  const approved=/^公(?:假)?(\d+)$/.exec(p.lower[d-1].trim());
+  if(!periods||!approved||periods.leave.reduce((n,[a,b])=>n+b-a,0)!==+approved[1])return false;
+  const parts=[];
+  for(const [kind,time,hours] of p.details[d]||[]){
+    const span=dutyIntervals([time])?.[0];
+    if(!span||!["休息","公假"].includes(kind)||span[1]-span[0]!==Number(hours))return false;
+    parts.push([...span,kind==="休息"?"休":"公"]);
+  }
+  parts.sort(([a],[b])=>a-b);
+  if(parts.some(([a],i)=>i&&a<parts[i-1][1]))return false;
+  const codes=parts.map(([a,b,k])=>k+(b-a)).join("");
+  const work=parts.filter(([,,k])=>k==="公").map(([a,b])=>[a,b]);
+  return codes===p.top[d-1].replace(/\s/g,"")&&work.length===periods.work.length&&
+    work.every(([a,b],i)=>a===periods.work[i][0]&&b===periods.work[i][1]);
+}
+
 function verifiedPublicWarning(p,warning){
   const match=/^(\d{1,2})日差勤待確認：差勤為分段或未確認紀錄$/.exec(warning);
   if(!match)return false;
@@ -746,6 +766,9 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     remaining[day]=missing;
     const planned=Math.min(missing,moves.reduce((s,[a,b,h])=>s+(a===day&&b>through?h:0),0));
     unscheduled[day]=missing-planned;
+    const comparison=restComparison(p,day,plan);
+    const adjustment=changeTarget(p,day,plan);
+    if(!conflict&&!missing&&verifiedMixedPublic(p,day,comparison))restExempt.add(day);
     if(missing){
       if(day>through)later.add("休息時數");
       else{
@@ -753,7 +776,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
         scheduled+=planned;
         reportedGap+=Math.min(unscheduled[day],repayments[day]?.due||0);
       }
-    }else if(!changeTarget(p,day,plan)?.verified&&!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
+    }else if(!restExempt.has(day)&&!adjustment?.verified&&!travelPassed(p,day)&&!hourlyDay(p,day)&&plan[day]!=="公假"&&p.notes[day]&&!p.gaps[day]){
       if(day>through)later.add("排休待核");
       else if(!cell.trim())return;
       else if(!p.notes[day].includes("無 Excel")||Object.keys(p.plan).length){
@@ -762,8 +785,6 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
       }
     }
     if(repayments[day]||covered.has(day))return;
-    const comparison=restComparison(p,day,plan);
-    const adjustment=changeTarget(p,day,plan);
     if(!conflict&&!missing&&!adjustment&&!comparison.different&&!comparison.unknown&&
         (verifiedDeparture(p,day)||travelPassed(p,day)||(plan[day]==="公假"&&cell.includes("公")&&
          evidence.some(e=>e.d===day)&&evidence.filter(e=>e.d===day).every(e=>["符合","訓練已登記","差勤待核"].includes(e.ref.state)))))

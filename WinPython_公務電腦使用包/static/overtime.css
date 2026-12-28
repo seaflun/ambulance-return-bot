@@ -206,7 +206,12 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #restBlocked ul{padding-left:20px;max-height:13rem;overflow:auto;line-height:1.7}
 #restBlocked li+li{margin-top:6px}
 #teamMode{width:100%;min-width:0;border:0;padding:0;margin:12px 0;display:grid;gap:8px}
-#teamMode>div{display:grid;grid-template-columns:88px repeat(3,minmax(0,1fr));align-items:center;gap:8px}
+#teamMode>div{display:grid;grid-template-columns:88px repeat(2,minmax(0,1fr)) auto;align-items:center;gap:8px}
+#teamMode>div:has(#planMore[hidden]){grid-template-columns:88px repeat(2,minmax(0,1fr))}
+#planMore[hidden]{display:none}
+#planMore summary{cursor:pointer;color:var(--muted);padding:10px 12px;font-size:14px}
+#planMore:has([aria-pressed=true]) summary{color:var(--accent)}
+#planMore button{padding-inline:14px}
 #teamMode strong{font-size:14px;color:var(--muted)}
 #teamMode button{display:flex;align-items:center;justify-content:center;gap:6px;font-size:15px;min-height:40px;padding:6px;border-radius:9px}
 #teamMode button[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}

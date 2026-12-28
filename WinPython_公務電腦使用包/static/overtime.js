@@ -360,7 +360,7 @@ function showTeamTarget(){
     $("teamHelp").textContent="同步差勤後，以 Excel 輪休基準表校正勤務系統，GSheet 歷史僅供比對。上班日依 Excel 恢復原排休息，輪休日移除衝突休息。逐日勾選後再次確認。混合假別、停休或來源不明的日期不列入。";
     return;
   }
-  $("teamPreview").textContent="預覽全隊差異";
+  $("teamPreview").textContent="預覽 Excel 預排";
   $("teamConfirm").classList.toggle("destructive",false);
   $("teamConfirm").textContent="確認逐人登打";
   $("teamHelp").textContent="同步差勤後，依 Excel 輪休基準表預排全隊，只補空白，保留已登打紀錄。08:00 起暫排 2 小時，116 年起幹部 4 小時。排除實習生。";
@@ -688,6 +688,7 @@ function setTeamSection(section){
     button.setAttribute("aria-pressed",String(button.value===section));
   $("teamMode").hidden=section==="adjust";
   for(const group of $("teamMode").children)group.hidden=group.dataset.section!==section;
+  $("planMore").open=false;
   $("planHistory").open=false;
   $("historyTitle").textContent=section==="plan"?"預排歷史快照":"校正歷史紀錄";
   $("planHistoryList").replaceChildren();
@@ -696,7 +697,7 @@ $("teamSections").onclick=e=>{
   const button=e.target.closest("button");
   if(!button||teamBusy||$("teamMode").disabled||button.getAttribute("aria-pressed")==="true")return;
   setTeamSection(button.value);
-  const next=button.value==="plan"?(sheetOnly?$("sheetInitial"):$("initialMode")):
+  const next=button.value==="plan"?$("initialMode"):
     $("teamMode").querySelector('[value="revision"]');
   next.click();
 };
@@ -733,13 +734,12 @@ $("planHistory").ontoggle=async()=>{
 };
 function openTeam(dutyView){
   const modes=$("teamMode"),initial=$("initialMode");
-  $("dutyViewMode").hidden=!sheetOnly;
-  initial.value=sheetOnly?"sheet":"initial";
-  initial.textContent=sheetOnly?"查看 GSheet":"Excel 預排";
-  $("initialHint").hidden=true;
-  $("sheetInitial").hidden=!sheetOnly;
+  initial.value=sheetOnly?"sheetInitial":"initial";
+  $("planSource").textContent=sheetOnly?"GSheet":"Excel";
+  $("planSource").title=$("planSource").textContent+" 輪休基準表";
+  $("planMore").hidden=!sheetOnly;
   setTeamSection("plan");
-  const active=dutyView?$("dutyViewMode"):sheetOnly?$("sheetInitial"):initial;
+  const active=dutyView?$("dutyViewMode"):initial;
   for(const button of modes.querySelectorAll("button"))button.setAttribute("aria-pressed",String(button===active));
   $("teamDialog").showModal();
   teamRequest(dutyView?"preview":"read");
@@ -747,6 +747,7 @@ function openTeam(dutyView){
 $("teamMode").onclick=event=>{
   const button=event.target.closest("button");
   if(!button||teamBusy||$("teamMode").disabled||button.getAttribute("aria-pressed")==="true")return;
+  $("planMore").open=button.value==="sheet";
   for(const option of $("teamMode").querySelectorAll("button"))option.setAttribute("aria-pressed",String(option===button));
   resetTeam();
   teamRequest("read");
@@ -2491,7 +2492,8 @@ function render(){
       else if(!remaining)msg.push("已補足");
     }
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(!travelPassed(p,d)&&plan?.[d]!=="公假"&&!hourlyDay(p,d)&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
+    else if(!(audit.restExempt.has(d)&&p.notes[d]==="空白或混合假別，待核")&&
+      !travelPassed(p,d)&&plan?.[d]!=="公假"&&!hourlyDay(p,d)&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of audit.moves){
       if(a===d&&!delayed)msg.push((b>through?"預計補於 ":"補於 ")+b+" 日 "+h+" 小時");
       if(b===d)msg.push("補 "+a+" 日 "+h+" 小時");
