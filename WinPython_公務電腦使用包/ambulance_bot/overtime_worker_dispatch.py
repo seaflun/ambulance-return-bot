@@ -7,9 +7,12 @@ from time import monotonic
 
 from flask import abort
 
-from .overtime_queue import schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
+from .overtime_queue import TEAM_ACK_TIMEOUT, schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
 from .overtime_corrections import review_current
 from .overtime_rules import bind_current, safe_result, stop_settings, stop_balance
+
+
+TEAM_WAITING_ACK = "等待公務機確認接收校正資料"
 
 
 def record_worker_state(db, data, now, team, hold, *, worker_release, response):
@@ -79,7 +82,8 @@ def _recover_unacknowledged_query(db,now,runner,names):
                "WHERE job=?",(now,json.dumps(command,ensure_ascii=False),row["job"]))
 
 
-def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None, revision_book=None):
+def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, response, book_block_reason=None, revision_book=None,
+                     request_started=None):
     channel = data.get("channel","legacy")
     if channel not in ("desk","query","legacy","independent"):
         abort(400)
@@ -109,6 +113,15 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
         return response(task=None)
     if team and team["state"] in ("previewing","writing"):
+        # The independent process polls serially. A heartbeat alone cannot prove a lost reply.
+        # Fail closed on a later poll, never re-queue an issued write.
+        if (independent and team["mode"]=="revision" and team["state"]=="writing"
+                and team["info"]==TEAM_WAITING_ACK and team["updated"]<=now-90
+                and runner["state"]=="idle" and runner["updated"]>team["updated"]
+                and runner["updated"]>=now-30 and team["leader"] in names):
+            db.execute("UPDATE team SET state='failed',updated=?,lease='',info=? "
+                       "WHERE job=? AND lease=? AND state='writing' AND info=?",
+                       (now,TEAM_ACK_TIMEOUT,team["job"],team["lease"],TEAM_WAITING_ACK))
         return response(task=None)
     if (independent and data.get("noticeSearch") is True and not (team and team["state"] in ("queued","confirmed"))
             and not db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone()):
@@ -135,6 +148,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if mounted and data.get("books") is not True:
         return response(task=None)
     if team and team["state"] in ("queued","confirmed"):
+        started = monotonic() if request_started is None else request_started
         revision = team["mode"]=="revision"
         if revision and (not independent or data.get("revisionSupport") is not True):
             return response(task=None)
@@ -270,10 +284,18 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                         extra["restSheet"] = source.read_text("utf-8-sig").strip()
                         extra["restEdges"] = rest_edges(db,team["month"])
                         extra["rule"] = annual_rule(db,team["month"])
+        # The Worker waits 10 seconds including SQLite lock time. As for month queries,
+        # finish cold workbook checks first and issue no lease on a slow request.
+        if independent and monotonic()-started>=4:
+            db.execute("UPDATE team SET info=? WHERE job=? AND state=?",
+                       ("勤務表已檢查，等候公務機接收，尚未派發。",team["job"],team["state"]))
+            return response(task=None)
+        info="公務機正在預覽" if preview else "公務機正在核對刪除" if cleanup else "公務機正在逐人登打"
+        if not preview and revision and smart and extra["nasBook"]:
+            info=TEAM_WAITING_ACK
         lease = secrets.token_hex(24)
         db.execute("UPDATE team SET state=?,lease=?,updated=?,info=?",
-                   ("previewing" if preview else "writing", lease, now,
-                    "公務機正在預覽" if preview else "公務機正在核對刪除" if cleanup else "公務機正在逐人登打"))
+                   ("previewing" if preview else "writing",lease,now,info))
         return response(task=dict(action="preview" if preview else "confirm", lease=lease, **extra,
                                   **{k:team[k] for k in ("job","month","leader","mode")}))
     if channel=="desk":

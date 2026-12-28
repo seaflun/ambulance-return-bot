@@ -14,6 +14,9 @@ from .overtime_corrections import correction_source
 from .overtime_rules import safe_result
 
 
+TEAM_ACK_TIMEOUT = "公務機未確認接收校正資料，已停止。請先回查，勿重送"
+
+
 def due_months(now):
     local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
     if local.hour < 2:
@@ -158,7 +161,7 @@ def interrupted_readback(db,prior,ref,names):
     if (not team or team["state"]!="failed" or team["mode"] not in ("rest","revision") or team["lease"]
             or team["month"]!=prior["month"] or team["leader"] not in names
             or hashlib.sha256(team["job"].encode()).hexdigest()[:16]!=ref
-            or team["info"] not in ("逾時，請先回查，勿重送","超勤 Worker 中斷，請先回查，勿重送")):
+            or team["info"] not in ("逾時，請先回查，勿重送","超勤 Worker 中斷，請先回查，勿重送",TEAM_ACK_TIMEOUT)):
         return None
     review=db.execute("SELECT items FROM team_review WHERE job=? AND source=?",
                       (team["job"],prior["job"])).fetchone()

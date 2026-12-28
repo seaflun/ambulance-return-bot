@@ -93,7 +93,7 @@ from .overtime_rules import (
     valid_attendance_dates,
     valid_result,
 )
-from .overtime_worker_dispatch import record_worker_state, claim_worker_job
+from .overtime_worker_dispatch import TEAM_WAITING_ACK, record_worker_state, claim_worker_job
 from .overtime_worker_results import adjacent_rows, saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
 
 
@@ -982,6 +982,9 @@ def read_worker_book(db, data, team, job, lease, *, response):
             book_roster(raw, month)
         except Exception:
             abort(422)
+        if team and team["job"]==job and team["state"]=="writing" and team["info"]==TEAM_WAITING_ACK:
+            db.execute("UPDATE team SET info=?,updated=? WHERE job=? AND lease=? AND state='writing' AND info=?",
+                       ("公務機已接收校正資料，正在讀取 Excel",int(time.time()),job,lease,TEAM_WAITING_ACK))
     return response(size=len(raw), digest=hashlib.sha256(raw).hexdigest(),
                     chunk=base64.b64encode(raw[offset:offset+786432]).decode())
 
@@ -2242,6 +2245,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     @app.post("/api/sinposmart/overtime")
     def overtime_worker():
+        request_started=time.monotonic()
         if not gui_authorized():
             abort(403)
         data = body(1048576)
@@ -2265,6 +2269,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 return claim_worker_job(
                     db, data, now, team, book_root=BOOK_ROOT, storage=storage, revision_book=revision_book,
                     rest_edges=rest_edges, response=response, book_block_reason=book_block_reason,
+                    request_started=request_started,
                 )
             job, lease = data.get("job"), data.get("lease")
             if not isinstance(job,str) or not isinstance(lease,str) or not lease:

@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.29.0026">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.29.0026') }}</p>
+          <h3>超勤智慧校正派單逾時防護與接收確認</h3>
+        </div>
+        <span class="update-card__versions">2026.12.29.0026</span>
+      </header>
+      <ul>
+        <li>公務機接單前若檢查勤務表耗時較久，先完成檢查，等下一次連線再派發，避免未送達就顯示登打中。</li>
+        <li>智慧校正會區分等待接收和已開始讀取 Excel。超過 90 秒仍未收到接收確認，且公務機已待命並再次要求接單時，停止該次作業，保留原勾選日期供回查，不自動重送。</li>
+        <li>統一頂部兩排控制項的高度、字級、圖示與下拉箭頭。保留年月、查詢幹部的原生選單與鍵盤操作。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.29.0002">
       <header class="update-card__header">
         <div>

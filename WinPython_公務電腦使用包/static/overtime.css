@@ -193,8 +193,11 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #schedule{position:relative;padding-inline:16px;border-inline:1px solid var(--line)}
 #schedule summary{cursor:pointer;border-radius:10px;margin:0;font-weight:600;color:var(--text)}
 #schedule summary:hover,#schedule[open] summary{background:var(--tint)}
-#schedule summary::after{content:"";width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 2px 0}
-#schedule[open] summary::after{transform:rotate(225deg);margin-top:3px}
+#schedule summary::after,#moreQuery summary::after,.pickerSelect::after{
+  content:"";box-sizing:content-box;width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;
+  transform:translateY(-2px) rotate(45deg);pointer-events:none;flex:none}
+#schedule summary::after{margin-inline:2px}
+#schedule[open] summary::after,#moreQuery[open] summary::after{transform:translateY(2px) rotate(225deg)}
 #schedule .panel{position:absolute;z-index:3;top:calc(100% + 8px);right:0;width:min(400px,88vw);padding:16px}
 #schedule small{display:block;color:var(--muted);margin:6px 0 14px;font-size:13px}
 #dailyState,#dailyBadge{color:var(--accent)}
@@ -427,17 +430,27 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 .divider{height:18px;width:1px;background:#2b4259;margin:0 6px}
 .hero{position:relative;isolation:isolate;min-height:118px;z-index:5}
 .hero .controls{gap:8px}
-.hero .controls :is(button,summary,.picker){min-height:40px;white-space:nowrap}
-.hero #bookMenu summary,.hero #teamOpen{font-size:14px;padding:7px 10px}
+header nav>button,#automation>button,#automation #schedule summary,header nav>time,
+.hero .controls :is(button,summary,.picker){
+  height:44px;min-height:44px;font-size:14px;line-height:20px;border-radius:10px;
+  align-items:center;white-space:nowrap;flex-wrap:nowrap}
+header nav>time{display:flex}
+.hero .pickerSelect{position:relative;display:inline-flex;align-items:center;margin:0}
+.hero .pickerSelect::after{position:absolute;right:7px}
+.hero .picker select{appearance:none;-webkit-appearance:none;height:42px;line-height:20px;padding-right:25px}
+@media(forced-colors:active){
+  .hero .picker select{appearance:auto;padding-right:6px}
+  .hero .pickerSelect::after{display:none}
+}
+.hero #bookMenu summary,.hero #teamOpen{padding:7px 10px}
 .hero #bookCard{right:auto;left:0;white-space:normal;font-size:14px}
 .hero #queryLabel{margin:0}
 .queryGroup{display:flex;align-items:stretch}
 .queryGroup #query{border-radius:10px 0 0 10px;padding-right:10px}
 #moreQuery{position:relative}
-#moreQuery summary{display:grid;margin:0;place-items:center;width:36px;border-radius:0 10px 10px 0;cursor:pointer;
+#moreQuery summary{display:grid;margin:0;place-items:center;width:44px;border-radius:0 10px 10px 0;cursor:pointer;
   background:linear-gradient(#7de6ff,#53c9fb);color:#09213b;border-left:1px solid #09213b40;list-style:none}
 #moreQuery summary::-webkit-details-marker{display:none}
-#moreQuery summary::after{content:"";width:7px;height:7px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin-top:-4px}
 #moreQuery summary:hover,#moreQuery[open] summary{filter:brightness(1.12)}
 #moreQuery .panel{position:absolute;right:0;top:calc(100% + 8px);padding:10px;box-shadow:var(--elevated);width:230px}
 #moreQuery #missing{width:100%;justify-content:center}
@@ -460,17 +473,16 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 
 nav,main{width:95%;max-width:1800px}
 header{background:#091627eb;border-color:#ffffff16}
-header nav button{color:#c9dbef;font-size:14px;padding:6px 10px;min-height:36px}
+header nav button{color:#c9dbef;font-size:14px;padding:6px 10px}
 header nav time{color:#c2d2e6}
-#workerBadge{color:var(--tone);background:color-mix(in srgb,var(--tone) 10%,transparent);font-size:13px;min-height:30px;padding:4px 11px;border-radius:20px}
+#workerBadge{color:var(--tone);background:color-mix(in srgb,var(--tone) 10%,transparent);padding:6px 11px}
 .station{color:#cee1f4;letter-spacing:.1em}.brand{color:var(--ink)}.brand span{border:0;padding:0}
 nav button,#logout{margin:0}#automation,#automation[hidden]+time{margin-left:auto}
 #automation{display:flex;align-items:center;gap:10px;position:relative;z-index:20}
 #automation span{border:0;padding:0}
-#automation #schedule summary{padding:6px 10px;min-height:36px;font-size:14px}
+#automation #schedule summary{padding:6px 10px}
 #automation #schedule .panel{right:-120px;font-size:14px}
-#automation #schedule svg,.controls svg{width:17px;height:17px}
-#automation #workerBadge{min-height:36px;white-space:nowrap}
+header nav>button svg,#automation #schedule svg,.controls svg{width:18px;height:18px}
 #automation .worker-row{flex-wrap:wrap}
 #workerBadge:before,#list button:after{content:"";width:7px;height:7px;border-radius:50%;background:var(--tone)}
 time,#metrics strong,#list b{font-variant-numeric:tabular-nums}

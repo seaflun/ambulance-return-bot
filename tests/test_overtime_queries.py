@@ -1269,6 +1269,73 @@ class OvertimeQueryTests(unittest.TestCase):
         self.assertIn("仍有停休待查",saved["info"])
         self.assertEqual(json.loads(saved["result"])["people"][0]["pending"],[])
 
+    def test_smart_claim_deadline_and_lost_response(self):
+        from ambulance_bot import overtime_worker_dispatch as dispatch, overtime_corrections as log
+        db=self.db
+        month="115-12"
+        db.execute("INSERT INTO team VALUES(1,'smart','confirmed',?,'幹部','revision',NULL,'',99,'等待')",(month,))
+        items={}
+        for no,day in [(23,28),(24,28),(23,30),(24,30)]:
+            name="甲" if no==23 else "乙"
+            items[str(len(items))]=dict(kind="rest",no=no,day=day,name=name,partner=30 if day==28 else 28)
+            log.operation(db,month,99,"測試","休息校正","Excel",job="smart",name=name,number=no,
+                          day=day,target="休息",status="處理中")
+        bundle=dict(book="12.xlsm",items=items)
+        db.execute("INSERT INTO team_review VALUES(1,'smart','','',?)",(json.dumps(bundle),))
+        db.execute("INSERT INTO team_selection VALUES(1,'smart','{}',?)",(json.dumps(list(items)),))
+        data=dict(channel="independent",books=True,pid=42,version="2026.12.28.1942",leaders=["幹部"],team=True,
+                  teamWriter=True,directReview=True,cleanup=True,revisionSupport=True,smartSupport=True,
+                  staffSupport=True,scheduleReview=True)
+        def team():
+            return db.execute("SELECT * FROM team").fetchone()
+        def claim(now,elapsed=0,state="idle",heartbeat=None):
+            db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,?,?,'')",
+                       (data["version"],state,heartbeat or now))
+            with mock.patch.object(dispatch,"monotonic",side_effect=[0,elapsed]):
+                return dispatch.claim_worker_job(db,data,now,team(),book_root=Path(self.folder),
+                    storage=lambda:Path(self.folder),rest_edges=lambda *_:{},response=dict,
+                    revision_book=lambda *_:bundle["book"],book_block_reason=lambda *_:"")["task"]
+        self.assertIsNone(claim(100,10.5))
+        self.assertEqual((team()["state"],team()["lease"],team()["updated"]),("confirmed","",99))
+        task=claim(115)
+        self.assertEqual(len(task["batches"]["rest"]),4)
+        self.assertEqual(team()["state"],"writing")
+        self.assertEqual(team()["info"],dispatch.TEAM_WAITING_ACK)
+        self.assertIsNone(claim(204))
+        self.assertIsNone(claim(205,state="busy"))
+        self.assertIsNone(claim(205,heartbeat=115))
+        self.assertEqual(team()["state"],"writing")
+        self.assertIsNone(claim(206))
+        self.assertEqual((team()["state"],team()["lease"]),("failed",""))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM ot_operations WHERE status='未確認'").fetchone()[0],4)
+        self.assertIsNone(claim(230))
+        from werkzeug.exceptions import Conflict
+        with self.assertRaises(Conflict):
+            self.web.read_worker_book(db,{"offset":0},team(),"smart",task["lease"],response=dict)
+        self.assertIsNone(db.execute("SELECT 1 FROM months WHERE state='queued'").fetchone())
+
+    def test_smart_first_book_ack_requires_matching_lease(self):
+        from ambulance_bot import overtime_worker_dispatch as dispatch
+        from werkzeug.exceptions import Conflict
+        db=self.db
+        db.execute("INSERT INTO team VALUES(1,'smart','writing','115-12','幹部','revision',NULL,'lease',100,?)",
+                   (dispatch.TEAM_WAITING_ACK,))
+        def team():
+            return db.execute("SELECT * FROM team").fetchone()
+        def read(lease,offset):
+            return self.web.read_worker_book(db,{"offset":offset},team(),"smart",lease,response=dict)
+        with mock.patch.object(self.web,"book_list",return_value=("book",{"book":1},None)), \
+             mock.patch.object(self.web,"book_bytes",return_value=b"test"), \
+             mock.patch.object(self.web,"book_roster"):
+            with self.assertRaises(Conflict):
+                read("other",0)
+            self.assertEqual(team()["info"],dispatch.TEAM_WAITING_ACK)
+            read("lease",0)
+            self.assertIn("已接收",team()["info"])
+            db.execute("UPDATE team SET info='核對中',updated=120")
+            read("lease",0)
+            self.assertEqual((team()["info"],team()["updated"]),("核對中",120))
+
     def test_claim_guard(self):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job
         from ambulance_bot.overtime_queue import enqueue
