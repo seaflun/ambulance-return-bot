@@ -497,6 +497,11 @@ function changeTarget(p,day,plan){
   }
   const target=original.filter(h=>!cut.has(h)), actual=actualRest(p,day);
   const count=Array.from(p.top[day-1].matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((n,h)=>n+h,0);
+  if(!course&&cut.size&&rows.some(r=>r[2]==="paid")&&
+     rows.every(r=>r[2]==="paid"?r[5]:r[2]==="missed"&&!r[5])&&
+     count===original.length&&actual?.join(",")===original.join(",")){
+    return {rows,target:original,verified:true,waiting:true};
+  }
   return {rows,target,verified:count===target.length&&actual?.join(",")===target.join(",")};
 }
 
@@ -544,8 +549,8 @@ function repaymentStatus(p,plan,through){
     }
     if(uncertain)continue;
     const owed=due-paid;
-    if(original&&through<p.top.length&&source.rows.some(r=>r[2]==="paid")&&owed===due&&missed.every(r=>!r[5]&&r[2]==="missed")){
-      result[d]={label:"未休待校正",text:d+" 日未休待校正｜依異動表扣除 "+due+" 小時，待幹部安排補回",due,paid,owed,targets};
+    if(source.waiting&&d<=through&&through<p.top.length){
+      result[d]={label:"待幹部補登",text:d+" 日待幹部補登｜勤務與 Excel 相符，保留休"+recorded.length+"，另有未休 "+due+" 小時待幹部安排補回",due,paid,owed,targets};
       continue;
     }
     if(!source.verified&&!conflict&&paid>0&&!owed){
@@ -563,7 +568,9 @@ function repaymentStatus(p,plan,through){
 
 function changeNotes(p,plan,record,reasons,through){
   for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
-    if(kind!=="missed"||!changeTarget(p,d,plan)?.verified)continue;
+    if(kind!=="missed")continue;
+    const source=changeTarget(p,d,plan);
+    if(!source?.verified||source.waiting)continue;
     const date=iso=>iso.slice(5).replace("-","/");
     const cause=date(from)+"因"+(kind==="missed"&&reasons?.[d]||why)+"未休"+slots.length+"小時";
     if(!p.moves.some(([src])=>src===d)){

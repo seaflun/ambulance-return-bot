@@ -9,8 +9,14 @@ import secrets
 from .overtime_rules import safe_result
 
 
+def pending_on_repayment(changes):
+    """A separate, unscheduled loss does not undo the officer's repayment plan."""
+    return (any(r[2]=="paid" for r in changes) and any(r[2]=="missed" for r in changes)
+            and all((r[2]=="paid" and r[5]) or (r[2]=="missed" and not r[5]) for r in changes))
+
+
 def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
-    if (lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
+    if (pending_on_repayment(changes) or lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
             or any(day in move[:2] for move in p["moves"]) or floor is None
             or p.get("notices",{}).get(str(day)) or p.get("public_leave",{}).get(str(day))
             or any(str(v).strip() for v in p.get("hourly_leave",{}).get(str(day),[]))):
@@ -157,7 +163,10 @@ def link_repayments(p,plan,items):
             if any(r[2]=="missed" and r[5] and sum(t[2]=="paid" and t[3:]==r[3:] for t in records)!=1 for r in parts):
                 valid=False
             target=sorted(set(plan[d])-{h for r in parts if r[2]=="missed" for h in r[1]})
-            if (candidates[d][1]["hours"] if d in candidates else rest_signature(p,d))!=target:
+            current=candidates[d][1]["hours"] if d in candidates else rest_signature(p,d)
+            if pending_on_repayment(parts) and current==plan[d]:
+                continue
+            if current!=target:
                 valid=False
         edits=group.intersection(candidates)
         for d in edits:
@@ -216,6 +225,12 @@ def rest_exclusions(p,plan,items,blocked,reason,unresolved):
         changes=[r for r in p.get("rest_changes",[]) if r[0]==d]
         if isinstance(hours,list) and hours:
             cut={h for r in changes if r[2] in ("missed","return") for h in r[1]}
+            if (not reason and actual==hours and pending_on_repayment(changes)
+                    and not p["lower"][d-1].strip() and re.fullmatch(r"(休\d+)+",top)
+                    and not any(d in move[:2] for move in p["moves"])):
+                spans=[h for r in changes for h in r[1]]
+                if len(spans)==len(set(spans)) and set(spans)<=set(hours):
+                    continue
             if actual==[h for h in hours if h not in cut]:
                 continue
         why=reason

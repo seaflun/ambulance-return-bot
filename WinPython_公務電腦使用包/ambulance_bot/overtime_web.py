@@ -34,6 +34,7 @@ from .overtime_attendance import (
 )
 from .overtime_corrections import (
     change_review,
+    pending_on_repayment,
     correction_items,
     ensure_corrections,
     rest_signature,
@@ -1704,6 +1705,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if not smart:
                         items = json.loads(review["items"])
                     linked={(items[k]["name"],items[k]["day"]):items[k] for k in ids}
+                    if any(pending_on_repayment(v.get("changes",[])) for v in linked.values()):
+                        abort(409)
                     if any(v["day"] not in other.get("partners",[other.get("partner")])
                            for v in linked.values() for d in v.get("partners",[v.get("partner")]) if d
                            for other in [linked.get((v["name"],d),{})]):

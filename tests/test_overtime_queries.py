@@ -1671,11 +1671,25 @@ class OvertimeRuleTests(unittest.TestCase):
                moves=[],rest_changes=[[22,[10],"missed",*pair],[28,[18],"paid",*pair],
                [28,[16],"missed","救護",pair[2],""]],rest_sheet=[[22,1,"勤務",28],[28,1,"救護",0]],warnings=[])
         p["top"][21],p["top"][27]="休1","休3"
+        blocked=[]
+        plan={22:[10,11],28:[16,17,18]}
         def preview():
-            return list(correction_items([p],[(23,"甲",{22:[10,11],28:[16,17,18]})],"rest",115,open_month=True).values())
-        self.assertEqual([(v["day"],v["hours"]) for v in preview()],[(28,[17,18])])
+            blocked.clear()
+            return list(correction_items([p],[(23,"甲",plan)],"rest",115,open_month=True,blocked=blocked).values())
+        self.assertFalse(preview())
+        self.assertFalse(blocked)
         p["rest_changes"][-1][1]=[18]
         self.assertFalse(preview())
+        self.assertTrue(blocked)
+        p["rest_changes"][-1][1]=[16]
+        p["rest_changes"][-1][5]="2026-12-30"
+        p["rest_sheet"][-1][-1]=30
+        p["rest_changes"].append([30,[12],"paid","救護",pair[2],"2026-12-30"])
+        p["top"][29]="休3"
+        p["details"]["30"]=[["休息","10–13","3"]]
+        p.update(workdays=3,rest_total=7)
+        plan[30]=[10,11,12]
+        self.assertEqual([(v["day"],v["hours"]) for v in preview()],[(28,[17,18])])
 
     def test_rest_preview_settled_and_name(self):
         from ambulance_bot.overtime_corrections import correction_items

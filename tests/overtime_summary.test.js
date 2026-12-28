@@ -1420,7 +1420,7 @@ test("案例：唯一補回但缺原因保留待確認",()=>{
   assert.equal(r.gap,0);assert.match(notesText([r]),/原因待補/);assert.ok(r.issues.includes("遞補事由待補"));
 });
 
-test("同日有新未休時仍計入另一筆已補回，只扣新未休",()=>{
+test("幹部已排補回且勤務符合 Excel，同日新未休尚未安排時保留休3",()=>{
   const pair=["勤務","2026-12-22","2026-12-28"],top=Array(31).fill("○");
   top[21]="休1";top[27]="休3";
   const item={...p,top,lower:Array(31).fill(""),workdays:2,plan:{22:2,28:3},
@@ -1429,5 +1429,10 @@ test("同日有新未休時仍計入另一筆已補回，只扣新未休",()=>{
     details:{22:[["休息","11–12","1",""]],28:[["休息","16–19","3",""]]}};
   const r=auditRow(item,rule,12,28,{22:[10,11],28:[16,17,18]});
   assert.equal(r.repayments[22].label,"已補回");
-  assert.equal(r.repayments[28].label,"未休待校正");
+  assert.equal(r.repayments[28].label,"待幹部補登");
+  assert.equal(r.repayments[28].owed,1);
+  assert.match(r.repayments[28].text,/保留休3/);
+  assert.doesNotMatch(JSON.stringify(r.issues),/未休待校正|扣除/);
+  assert.equal(r.hours,4);
+  assert.equal(r.errors.length,0);
 });
