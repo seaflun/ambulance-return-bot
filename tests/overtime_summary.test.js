@@ -1436,3 +1436,36 @@ test("幹部已排補回且勤務符合 Excel，同日新未休尚未安排時�
   assert.equal(r.hours,4);
   assert.equal(r.errors.length,0);
 });
+
+test("已核實連續補回只列最初原因及最終補回日，支援已調整的當日勤務表",()=>{
+  const top=Array(31).fill("○"),first=["救護出勤","2026-12-22","2026-12-28"],next=["火警出勤",first[2],"2026-12-30"];
+  top[21]="休1";top[27]="休2";top[29]="休3";
+  const item={...p,number:"23",top,lower:Array(31).fill(""),workdays:3,gaps:{22:1},capacity:{30:1},
+    rest_sheet:[[22,1,first[0],28],[28,1,next[0],30]],rest_changes:[[22,[10],"missed",...first],
+      [28,[18],"paid",...first],[28,[16],"missed",...next],[30,[12],"paid",...next]],
+    details:{22:[["休息","11–12","1",""]],28:[["休息","17–19","2",""]],30:[["休息","10–13","3",""]]}};
+  const run=(day,slots)=>auditRow(item,rule,12,day,{22:[10,11],28:slots,30:[10,11,12]});
+  for(const slots of [[16,17,18],[17,18]]){
+    const r=run(30,slots);
+    assert.deepEqual(noteRows(r).map(row=>row[1]),["12/22因救護未休1小時，補於12/30"]);
+    assert.equal(r.repayments[28].label,"已補回");
+    assert.equal(r.hours,6);
+    assert.deepEqual(r.moves,[[22,30,1,"救護出勤"]]);
+    assert.match(notesText([run(28,slots)]),/預計補於12\/30/);
+  }
+  const separate=()=>assert.doesNotMatch(notesText([run(30,[17,18])]),/救護未休1小時，補於12\/30/);
+  item.moves=[[22,29,1,"人工"]];
+  separate();
+  item.moves=[];
+  item.rest_changes.push([28,[17],"missed","另案",first[2],""]);
+  separate();
+  item.rest_changes.pop();
+  item.rest_changes[2][1]=[15,16];
+  separate();
+  item.rest_changes[2][1]=[16];
+  item.details[30]=[["休息","09–12","3",""]];
+  separate();
+  item.details[30]=[["休息","10–13","3",""]];
+  item.rest_changes[2][1]=[18];
+  assert.doesNotMatch(notesText([run(30,[17,18])]),/救護未休1小時，補於12\/30/);
+});

@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.28.1942">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.28.1942') }}</p>
+          <h3>連續未休簡化備註及當日勤務表核對</h3>
+        </div>
+        <span class="update-card__versions">2026.12.28.1942</span>
+      </header>
+      <ul>
+        <li>同日補回又未休，兩次時數相同且可唯一配對時，備註只列最初的未休日期、原因、時數及最後補回日，保留原始異動。</li>
+        <li>當日勤務表已扣除未休時段時，核對幹部回填與實際勤務。已相符就不再扣時，時段重疊或資料有衝突時留待核對。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.28.1920">
       <header class="update-card__header">
         <div>

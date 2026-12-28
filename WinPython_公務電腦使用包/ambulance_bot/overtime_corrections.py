@@ -15,12 +15,24 @@ def pending_on_repayment(changes):
             and all((r[2]=="paid" and r[5]) or (r[2]=="missed" and not r[5]) for r in changes))
 
 
+def before_edit(plan,changes,base):
+    """Restore only a uniquely accounted, fully scheduled loss for comparison."""
+    missed=[r for r in changes if r[2]=="missed"]
+    if (len(missed)==1 and missed[0][5] and plan and not set(missed[0][1]).intersection(plan)
+            and all(r[2] in ("missed","paid") for r in changes)
+            and len(plan)+len(missed[0][1])==base+sum(len(r[1]) for r in changes if r[2]=="paid")):
+        return sorted(plan+missed[0][1])
+    return plan
+
+
 def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
     if (pending_on_repayment(changes) or lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
             or any(day in move[:2] for move in p["moves"]) or floor is None
             or p.get("notices",{}).get(str(day)) or p.get("public_leave",{}).get(str(day))
             or any(str(v).strip() for v in p.get("hourly_leave",{}).get(str(day),[]))):
         return
+    excel=plan
+    plan=before_edit(plan,changes,base)
     seen,cut = set(),set()
     carry = set()
     for _,slots,kind,_,_,dest in changes:
@@ -79,7 +91,7 @@ def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
     if restore:
         why = "跨月待補，恢復原排" if any(not r[5] for r in changes) else "跨月補回，恢復原排"
     label = f"{fmt(expected)} → {fmt(hours)}（{why}，校正後 {total+len(hours)-len(actual)}／應休 {floor}）"
-    return dict(original=plan,hours=hours,old=len(actual),restore=restore,repayment=repayment,changes=changes,total=total,floor=floor,
+    return dict(original=excel,hours=hours,old=len(actual),restore=restore,repayment=repayment,changes=changes,total=total,floor=floor,
                 workdays=p["workdays"],label=label)
 
 
@@ -121,7 +133,7 @@ def schedule_items(p,no,plan,protected):
                    label=f"{no} 番 {p['name']}　{day} 日　{text}")
 
 
-def link_repayments(p,plan,items):
+def link_repayments(p,plan,items,base):
     """Validate all related dates together, including one debt paid in installments."""
     records=p.get("rest_changes",[])
     candidates={v["day"]:(k,v) for k,v in items.items() if v["name"]==p["name"] and v.get("changes")}
@@ -142,6 +154,10 @@ def link_repayments(p,plan,items):
             if (src>=dest or len(missed[1])!=len(paid[1]) or
                     [src,len(missed[1]),paid[3],dest] not in p.get("rest_sheet",[])):
                 invalid.add(src)
+    for day,(key,item) in candidates.items():
+        if day not in graph and any(r[2]=="missed" and r[5] and not set(r[1])<=set(item["original"])
+                                    for r in item["changes"]):
+            items.pop(key,None)
     pending=set(graph)
     while pending:
         group={pending.pop()}
@@ -157,7 +173,8 @@ def link_repayments(p,plan,items):
             spans=[h for r in parts for h in r[1]]
             if (not isinstance(plan.get(d),list) or not 1<=d<=len(p["top"]) or p["lower"][d-1].strip()
                     or any(d in m[:2] for m in p["moves"]) or len(spans)!=len(set(spans))
-                    or not set(spans)<=set(plan[d]) or any(r[2] not in ("paid","missed") for r in parts)):
+                    or not set(spans)<=set(before_edit(plan[d],parts,base))
+                    or any(r[2] not in ("paid","missed") for r in parts)):
                 valid=False
                 break
             if any(r[2]=="missed" and r[5] and sum(t[2]=="paid" and t[3:]==r[3:] for t in records)!=1 for r in parts):
@@ -173,7 +190,11 @@ def link_repayments(p,plan,items):
             key,item=candidates[d]
             if not valid:
                 items.pop(key,None)
-            elif len(edits)>1:
+                continue
+            if len(group)>=3 or any(not set(r[1])<=set(plan[r[0]]) for r in records if r[0] in group):
+                item["linkedChanges"]=[r for r in records if r[0] in group]
+                item["linkedHours"]=[[day,rest_signature(p,day)] for day in sorted(group-edits)]
+            if len(edits)>1:
                 peers=sorted(edits-{d})
                 item["partner"]=peers[0]
                 item["partners"]=peers
@@ -397,7 +418,7 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
             items[secrets.token_hex(16)] = dict(**guard,no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
                 hours=hours,old=old,time=time_range,label=f"{no} 番 {name}　{day} 日　{label}")
         if mode=="rest":
-            link_repayments(p,plan,items)
+            link_repayments(p,plan,items,base)
         if blocked is not None and mode=="rest":
             rest_exclusions(p,plan,items,blocked,"",unresolved)
     return items

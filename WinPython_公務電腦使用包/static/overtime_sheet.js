@@ -21,7 +21,7 @@ function repaymentDays(p,day,hours,extra,plan){
 }
 
 // Only an exact same-month sheet pair can override the reserved monthly extra.
-function sheetMoves(p,plan,reasons={}){
+function sheetTransfers(p,plan,reasons={}){
   const result=[], used=new Set(), rows=p.rest_changes||[];
   for(const [from,h,why,to] of p.rest_sheet||[]){
     if(!to||from>=to||!changeTarget(p,from,plan)?.verified||!changeTarget(p,to,plan)?.verified)continue;
@@ -31,9 +31,27 @@ function sheetMoves(p,plan,reasons={}){
     if(!dest)continue;
     const src=sources.find(s=>s[4]===dest[4]&&s[5]===dest[5]);
     used.add(src);used.add(dest);
-    result.push([from,to,h,reasons[from]||why]);
+    result.push({from,to,h,why:reasons[from]||why});
   }
-  return result;
+  // Collapse only an unambiguous, equal-hour transfer. Keep the two sheet rows for auditing.
+  const count=d=>rows.filter(r=>r[0]===d).length;
+  const usedLinks=new Set(), joined=[];
+  for(const first of result){
+    const {from,to:via,h,why}=first;
+    if(count(from)!==1||count(via)!==2)continue;
+    const last=result.find(r=>r.from===via&&r.h===h);
+    if(!last||count(last.to)!==1)continue;
+    const to=last.to;
+    if(p.moves?.some(([a,b,n])=>([from,via,to].includes(a)||[from,via,to].includes(b))&&
+       !(a===from&&b===to&&n===h)))continue;
+    usedLinks.add(first);usedLinks.add(last);
+    const saved=p.moves?.find(([a,b,n])=>a===from&&b===to&&n===h);
+    joined.push({from,via,to,h,why:saved?.[3]||why});
+  }
+  return [...result.filter(r=>!usedLinks.has(r)),...joined];
+}
+function sheetMoves(p,plan,reasons={}){
+  return sheetTransfers(p,plan,reasons).map(({from,to,h,why})=>[from,to,h,why]);
 }
 function incidentCause(p,day,plan){
   if(!Array.isArray(plan?.[day])||!p.details)return "";
@@ -406,9 +424,17 @@ function monthlyEvents(p,month,plan,reasons,through){
       }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
     }
   });
-  const transfers=new Map();
+  const transfers=new Map(), joined=new Set();
+  if(!p.summary.includes("遞補無效")){
+    for(const {from,via,to,h,why} of sheetTransfers(p,plan,reasons)){
+      if(!via)continue;
+      joined.add(from);joined.add(via);
+      const cause=clean(why).replace(/^(救護|火警)出勤$/,"$1");
+      record(from,date(from)+"因"+cause+"未休"+h+"小時，"+(to>through?"預計補於":"補於")+date(to));
+    }
+  }
   for(const [from,to,h,why] of (p.summary?.includes("遞補無效")?[]:p.moves)){
-    if(carried(p,from)||carried(p,to))continue;
+    if(joined.has(from)||carried(p,from)||carried(p,to))continue;
     const key=JSON.stringify([from,why]);
     if(!transfers.has(key))transfers.set(key,{from,why,total:0,parts:[]});
     const group=transfers.get(key);
@@ -421,7 +447,7 @@ function monthlyEvents(p,month,plan,reasons,through){
     if(kind==="away")record(from,"因"+clean(why)+"未休"+slots.length+"小時，"+
       (to?"跨月安排補於"+to.replaceAll("-","/"):"跨月待補"));
   }
-  changeNotes(p,plan,record,reasons,through);
+  changeNotes(p,plan,record,reasons,through,joined);
   events.sort((a,b)=>a[0]-b[0]);
   const labels=p.office?.labels||(p.office?.notes||[]).map(([day,span,text])=>({day,span,text}));
   const first=labels.filter(l=>l.training);
@@ -488,9 +514,14 @@ function changeTarget(p,day,plan){
   if(!Array.isArray(original)||!original.length||(!course&&(p.lower[day-1]?.trim()||
      !/^(休\d+)+$/.test(p.top[day-1].replace(/\s/g,""))))||
      p.warnings.some(w=>w.startsWith("休息異動表")))return {pending:true};
+  const missed=rows.filter(r=>r[2]==="missed");
+  const removed=!course&&missed.length===1&&missed[0][5]&&missed[0][1].every(h=>!original.includes(h))&&
+    p.rest_sheet?.some(([from,h,why,to])=>from===day&&h===missed[0][1].length&&why===missed[0][3]&&
+      to===Number(missed[0][5].slice(-2))&&to>day);
+  const before=removed?[...original,...missed[0][1]].sort((a,b)=>a-b):original;
   for(const [,slots,kind] of rows){
     for(const h of slots){
-      if(!original.includes(h)||seen.has(h))return {pending:true};
+      if(!before.includes(h)||seen.has(h))return {pending:true};
       seen.add(h);
       if(kind==="return"||kind==="missed")cut.add(h);
     }
@@ -502,7 +533,7 @@ function changeTarget(p,day,plan){
      count===original.length&&actual?.join(",")===original.join(",")){
     return {rows,target:original,verified:true,waiting:true};
   }
-  return {rows,target,verified:count===target.length&&actual?.join(",")===target.join(",")};
+  return {rows,target,before,verified:count===target.length&&actual?.join(",")===target.join(",")};
 }
 
 // Count only linked, elapsed repayments. The original duty entry can still
@@ -519,7 +550,7 @@ function repaymentStatus(p,plan,through){
       Array.from(p.top[day-1].matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((n,h)=>n+h,0)===slots.length;
     const recorded=actualRest(p,d);
     if(!recorded)continue;
-    const original=countMatches(d,recorded)&&recorded.join(",")===plan[d].join(",");
+    const original=countMatches(d,recorded)&&recorded.join(",")===(source.before||plan[d]).join(",");
     let conflict=!source.verified&&!original, paid=0, future=0, uncertain=false;
     const targets=[];
     for(const [,slots,,why,from,to] of missed){
@@ -534,7 +565,7 @@ function repaymentStatus(p,plan,through){
       if(!actual){uncertain=true;break;}
       const extras=target.rows.filter(r=>r[2]==="paid").flatMap(r=>r[1]);
       const normal=target.target.filter(h=>!extras.includes(h));
-      const uncut=target.rows.some(r=>r[2]==="missed")&&actual.join(",")===plan[day].join(",");
+      const uncut=target.rows.some(r=>r[2]==="missed")&&actual.join(",")===(target.before||plan[day]).join(",");
       if(!countMatches(day,actual)||!normal.every(h=>actual.includes(h))||
           (!uncut&&!actual.every(h=>target.target.includes(h)))||new Set(actual).size!==actual.length){
         conflict=true;
@@ -566,9 +597,9 @@ function repaymentStatus(p,plan,through){
   return result;
 }
 
-function changeNotes(p,plan,record,reasons,through){
+function changeNotes(p,plan,record,reasons,through,joined){
   for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
-    if(kind!=="missed")continue;
+    if(kind!=="missed"||joined.has(d))continue;
     const source=changeTarget(p,d,plan);
     if(!source?.verified||source.waiting)continue;
     const date=iso=>iso.slice(5).replace("-","/");

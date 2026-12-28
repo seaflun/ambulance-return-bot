@@ -1691,6 +1691,23 @@ class OvertimeRuleTests(unittest.TestCase):
         plan[30]=[10,11,12]
         self.assertEqual([(v["day"],v["hours"]) for v in preview()],[(28,[17,18])])
 
+        plan[28]=[17,18]
+        edits=preview()
+        self.assertEqual([(v["day"],v["original"],v["hours"]) for v in edits],[(28,[17,18],[17,18])])
+        self.assertEqual(edits[0]["linkedChanges"],p["rest_changes"])
+        self.assertEqual(edits[0]["linkedHours"],[[22,[11]],[30,[10,11,12]]])
+        p["details"]["28"]=[["休息","17–19","2"]]
+        p["top"][27]="休2"
+        p["rest_total"]=6
+        self.assertFalse(preview())
+        self.assertFalse(blocked)
+        p["details"]["30"]=[["休息","10–12","2"]]
+        p["top"][29]="休2"
+        p["rest_total"]=5
+        self.assertEqual([v["day"] for v in preview()],[30])
+        p["rest_changes"][-2][1]=[18]
+        self.assertFalse(preview())
+
     def test_rest_preview_settled_and_name(self):
         from ambulance_bot.overtime_corrections import correction_items
         missed=[1,[30,31],"missed","火警","2026-12-02","2026-12-09"]
