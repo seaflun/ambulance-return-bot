@@ -1010,6 +1010,21 @@ test("缺統計時依工時推算唯一用途，標明來源且不寫入複製�
   }
 });
 
+test("同日部分統計分別標示已知和工時推算，缺解不取消已確認用途",()=>{
+  const day={top:["○停1停2","休2","○"],lower:["停1停2","",""],basic_hours:16,duty_hours:25,
+    details:{1:[["停休","08–09","1","火警"],["停休","14–16","2","救護"]]},stats:{1:[[1,1]]}};
+  const r=run({...day,overtime_hours:7,caseUses:{1:["超勤加班費","補休"]},
+    stopEstimate:{comp:2,paid:1,days:{},cases:{1:["","補休"]}}});
+  assert.deepEqual(r.stops.map(s=>s.use),["超勤加班費1小時","補休2小時"]);
+  assert.equal(r.calc.overtime,7);
+  const checks=stopChecks(r.p,1,r.stops,3);
+  assert.doesNotMatch(checks[0],/推算/);
+  assert.match(checks[1],/補休 2 小時（工時推算）/);
+  const partial=run({...day,pending:[1],caseUses:{1:["超勤加班費",""]}});
+  assert.deepEqual(partial.stops.map(s=>s.use),["超勤加班費1小時","用途待核"]);
+  assert.equal(partial.calc.overtime,null);
+});
+
 test("推算僅有整月分配時顯示總數，個別日期與用途仍待核",()=>{
   const r=run({top:["⊙停1","休2","⊙停1"],lower:["停1","","停1"],pending:[1,3],
     basic_hours:16,duty_hours:24,overtime_hours:7,stopEstimate:{comp:1,paid:1,days:{}}});

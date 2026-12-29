@@ -427,7 +427,8 @@ function monthlyEvents(p,month,plan,reasons,through){
       const use=n=>purpose?purpose+n+"小時":"用途待核";
       if(entries.length>1){
         entries.forEach(([,t,n,why],index)=>{
-          const part=!pending&&p.caseUses?.[d]?.[index];
+          // A pending sibling must not hide a uniquely matched official statistic.
+          const part=p.caseUses?.[d]?.[index];
           stop(d,n,period(t),stopReason(why),part?part+n+"小時":use(n));
           stops.at(-1).inferred=!!p.stopEstimate?.cases?.[d]?.[index];
         });

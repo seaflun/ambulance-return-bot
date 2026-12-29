@@ -900,6 +900,55 @@ class OvertimeConcurrencyTests(unittest.TestCase):
 
 
 class StopReportTests(unittest.TestCase):
+    def test_partial_stop_statistics_keep_official_and_estimate_only_missing_case(self):
+        import sqlite3
+        from ambulance_bot.overtime_rules import project_stops,stop_entries
+        db=self.enterContext(contextlib.closing(sqlite3.connect(":memory:")))
+        db.execute("CREATE TABLE monthly_annotations(month,ref,text,revision)")
+        day=["○"]*31
+        for d in (1,3,5,7,9,11,15,17,19,21,25,27):
+            day[d-1]="休4" if d==11 else "休2"
+        day[1],day[12],day[27],day[22],day[30]="○停1","⊙停3","○停1停2","△","△"
+        lower=[""]*31
+        lower[1],lower[12],lower[27]="停1","停3","停1停2"
+        one,two=["停休","08–09","1","案件甲"],["停休","14–16","2","案件乙"]
+        raw=dict(self.p,top=day,lower=lower,basic_hours=176,duty_hours=269,overtime_hours=106,
+                 workdays=12,rest_total=26,pending=[28],stats={"2":[[1,0]],"13":[[3,3]],"28":[[1,1]]},
+                 details={"2":[one],"13":[["停休","18–21","3","勤務"]],"28":[one,two]})
+        def read(**updates):
+            return project_stops(db,"115-12",[dict(raw,**updates)],{})[0]
+        checked=read()
+        self.assertEqual(checked["pending"],[])
+        self.assertEqual(checked["caseUses"]["28"],["超勤加班費","補休"])
+        self.assertEqual(checked["stopEstimate"],dict(comp=3,paid=4,days={},cases={"28":["","補休"]}))
+        self.data.update(queried="2026-12-29T09:30:31",people=[checked])
+        report=self.report()
+        self.assertEqual([report[k] for k in ("count","hours","paid","comp","pending")],[4,7,4,3,0])
+        first,last=report["rows"][-2:]
+        self.assertEqual((first["span"],first["use"],first["warning"]),("08–09","超勤加班費",""))
+        self.assertNotIn("推算",first["source"])
+        self.assertEqual((last["span"],last["use"],last["warning"]),("14–16","補休",""))
+        self.assertIn("工時推算",last["source"])
+        self.assertEqual(raw["stats"]["28"],[[1,1]])
+        self.assertEqual(raw["pending"],[28])
+        reverse=read(details=dict(raw["details"],**{"28":[two,one]}))
+        self.assertEqual(reverse["caseUses"]["28"],["補休","超勤加班費"])
+        self.assertEqual(read(overtime_hours=108)["caseUses"]["28"],["超勤加班費","超勤加班費"])
+        for hours in (None,105,107):
+            unresolved=read(overtime_hours=hours)
+            self.assertIn(28,unresolved["pending"])
+            self.assertEqual([e["use"] for e in stop_entries(unresolved,28,None)],["超勤加班費","用途待核"])
+        for updates in (dict(warnings=["28日停休審核狀態待核"]),
+                        dict(details={**raw["details"],"28":[one,["停休","08–10","2","重疊"]]}),
+                        dict(details={**raw["details"],"28":[one,["停休","10–11","1","乙"],["停休","11–12","1","丙"]]}),
+                        dict(approvals={"28":[[1,"補休","08–09","甲"]]}),
+                        dict(stats={**raw["stats"],"28":[[1,None]]}),
+                        dict(stats={**raw["stats"],"28":[[1,1],[1,1]]})):
+            with self.subTest(updates=updates):
+                result=read(**updates)
+                self.assertIn(28,result["pending"])
+                self.assertNotIn("28",result.get("caseUses",{}))
+
     def test_hours_estimate_unique_and_split(self):
         from ambulance_bot.overtime_rules import estimate_stops
         p = dict(self.p,top=["休2停2","○","△"]+["○"]*28,lower=["停2"]+[""]*30,

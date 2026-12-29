@@ -374,8 +374,11 @@ def stop_balance(p, limits):
         if choice.get("conflict"):
             return None
         paid = stop_paid(stats,total)
+        partial = {}
         if stats and paid is None:
-            return None
+            partial = partial_stop_uses(stats,[int(e[2]) for e in entries])
+            if not partial or approvals:
+                return None
         if approvals:
             if (any(len(a)<2 or type(a[0])!=int or a[0]<=0 or a[1] not in ("補休","超勤加班費")
                     for a in approvals) or sum(a[0] for a in approvals)!=total):
@@ -396,6 +399,7 @@ def stop_balance(p, limits):
             if any(c.get("conflict") for c in cases):
                 return None
             known_cases={c["index"]:c["use"] for c in cases if c["fallback"] and c["use"]}
+            known_cases.update(partial)
             if not entries:
                 missing[key]=total
             for index,entry in enumerate(entries):
@@ -414,7 +418,7 @@ def stop_balance(p, limits):
     return int(comp),stopped,int(remaining),missing
 
 
-def unique_uses(hours, target):
+def unique_subset(hours, target):
     """Subset sums with a single witness. Equal-hour cases remain distinct."""
     ways={0:0}
     for i,h in enumerate(hours):
@@ -424,9 +428,28 @@ def unique_uses(hours, target):
             step=amount+h
             if step<=target:
                 ways[step]=None if step in ways or mask is None else mask | (1<<i)
-    mask=ways.get(target)
+    return ways.get(target)
+
+
+def unique_uses(hours, target):
+    mask=unique_subset(hours,target)
     if mask is not None:
         return ["補休" if mask & (1<<i) else "超勤加班費" for i in range(len(hours))]
+
+
+def partial_stop_uses(stats,hours):
+    """Match a partial daily statistic to whole events only, independent of row order."""
+    if len(stats)!=1 or len(stats[0])!=2 or len(hours)<2:
+        return {}
+    total,paid=stats[0]
+    if type(total)!=int or not 0<total<sum(hours) or stop_paid(stats,total) is None:
+        return {}
+    covered=unique_subset(hours,total)
+    if covered is None:
+        return {}
+    indices=[i for i in range(len(hours)) if covered & (1<<i)]
+    uses=unique_uses([hours[i] for i in indices],total-paid)
+    return dict(zip(indices,uses)) if uses else {}
 
 
 def estimate_stops(p, limits, *, pending=None):
@@ -498,17 +521,25 @@ def project_stops(db, month, people, limits):
                 continue
             stats=person["stats"].get(key,[])
             paid=stop_paid(stats,total)
-            uses=(unique_uses(hours,total-paid) if paid is not None else None) if stats else (
-                estimate or {}).get("cases",{}).get(key,[""]*len(entries)).copy()
+            partial=partial_stop_uses(stats,hours)
+            if stats and not partial:
+                uses=unique_uses(hours,total-paid) if paid is not None else None
+            else:
+                uses=(estimate or {}).get("cases",{}).get(key,[""]*len(entries)).copy()
+                for index,use in partial.items():
+                    uses[index]=use
             for item in person.get("stopCases",{}).get(key,[]):
                 if item["conflict"]:
                     uses=None
                     break
                 if uses and item["fallback"] and item["use"]:
                     uses[item["index"]]=item["use"]
-            if uses and all(uses) and not any("停休審核狀態待核" in w for w in person.get("warnings",[])):
+            if uses and (all(uses) or partial) and not any("停休審核狀態待核" in w for w in person.get("warnings",[])):
                 person.setdefault("caseUses",{})[key]=uses
-                pending.discard(int(key))
+                if all(uses):
+                    pending.discard(int(key))
+                else:
+                    pending.add(int(key))
             else:
                 pending.add(int(key))
         person["pending"] = sorted(pending)
@@ -549,7 +580,9 @@ def stop_entries(p, day, plan):
     use = unknown
     conflict = bool(choice.get("conflict") or lower!=top or invalid)
     reported = stop_paid(stats,total)
-    if stats and reported is None:
+    cases=p.get("caseUses",{}).get(k,[])
+    partial=partial_stop_uses(stats,[h for _,h,_ in parsed]) if cases and not approvals else {}
+    if stats and reported is None and not partial:
         flags.append("統計時數不符")
         conflict = True
     if approvals:
@@ -570,7 +603,6 @@ def stop_entries(p, day, plan):
     for index,(span,h,reason) in enumerate(parsed):
         warn = flags.copy()
         slots = stop_slots(span,h)
-        cases=p.get("caseUses",{}).get(k,[])
         purpose = cases[index] if len(cases)==len(parsed) else use
         if approvals and purpose==unknown and slots:
             match = [a[1] for a in approvals if stop_slots(a[2],a[0])==slots]
@@ -588,7 +620,9 @@ def stop_entries(p, day, plan):
         elif not re.search("[○⊙]",p["top"][day-1]) and not isinstance(plan,list):
             warn.append("原排時段待核")
         source = "勤務明細" if details else "基準表日計"
-        if purpose!=unknown and (k in p.get("stopEstimate",{}).get("days",{}) or
+        if purpose!=unknown and index in partial:
+            source += "（用途依停休統計）"
+        elif purpose!=unknown and (k in p.get("stopEstimate",{}).get("days",{}) or
                                  (p.get("stopEstimate",{}).get("cases",{}).get(k) or [""]*len(parsed))[index]):
             source += "（用途依工時推算）"
         yield dict(span=span,raw=h,hours=0 if invalid else h,reason=reason,use=purpose,
