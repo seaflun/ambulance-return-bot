@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.29.1944">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.29.1944') }}</p>
+          <h3>核對整日補休與預排時數，統一停休出勤備註</h3>
+        </div>
+        <span class="update-card__versions">2026.12.29.1944</span>
+      </header>
+      <ul>
+        <li>整日補休回查可辨識 08–20 的 12 小時明細。結單前校正遇到回讀不符會再查一次，不重送登打。</li>
+        <li>116 年起，結單前 GSheet 排上班時，比對隊員休2、幹部休4。僅校正可核對的預排時段，另有差勤、停休或註記時保留待核。</li>
+        <li>停休備註依同一時段的登打事由統一為「救護出勤」或「火警出勤」，其餘保留原文。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.29.1928">
       <header class="update-card__header">
         <div>

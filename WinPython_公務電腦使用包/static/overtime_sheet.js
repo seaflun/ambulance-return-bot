@@ -347,8 +347,9 @@ function monthlyEvents(p,month,plan,reasons,through){
   const period=t=>String(t||"").replace(/:00\b/g,"").replace(/[~～–—]/g,"-");
   const clean=v=>String(v??"").replace(/[\t\r\n]+/g," ").trim();
   function stopReason(raw){
-    const text=clean(raw), rescue=text.includes("救護"), fire=/火警|火災/.test(text);
-    if(/訓練|講習|演練|宣導|課程|授課/.test(text))return text;
+    const text=clean(raw), compact=text.replace(/\s/g,"");
+    if(/訓練|複訓|受訓|講習|演練|宣導|課程|授課|研習|會議|保養|檢查/.test(compact))return text;
+    const rescue=compact.includes("救護"), fire=/火警|火災/.test(compact);
     if(rescue&&fire)return "事由待核（"+text+"）";
     return rescue?"救護出勤":fire?"火警出勤":text||"事由待補";
   }
@@ -418,7 +419,8 @@ function monthlyEvents(p,month,plan,reasons,through){
     if(approved.length){
       for(const [h,use,t,why] of approved){
         const existing=entries.filter(x=>period(x[1])===period(t)&&+x[2]===+h);
-        stop(d,h,period(t),stopReason(why||(existing.length===1?existing[0][3]:"")),pending?"用途待核":use+h+"小時");
+        const entered=existing.length===1?clean(existing[0][3]):"";
+        stop(d,h,period(t),stopReason(entered||why),pending?"用途待核":use+h+"小時");
       }
     }else{
       const sum=s=>[...s.matchAll(/停(\d+)/g)].reduce((n,m)=>n+Number(m[1]),0);

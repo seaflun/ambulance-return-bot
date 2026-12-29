@@ -248,6 +248,19 @@ class FutureSwapTests(unittest.TestCase):
         live["甲"][3][19]="停1"
         self.assertFalse(open_sheet_matches(x,live,"116-01"))
 
+    def test_open_sheet_rest_resize(self):
+        from ambulance_bot.overtime_worker_results import open_sheet_matches
+        for role,old,new in (("隊員",4,2),("小隊長",2,4)):
+            item=dict(kind="revision",no=14,name="甲",day=31,top=f"休{old}",target="",
+                      before=list(range(8,8+old)),hours=list(range(8,8+new)))
+            live={"甲":[14,role,[""]*30+[item["top"]],[""]*31,[""]*31]}
+            self.assertTrue(open_sheet_matches(item,live,"116-01"))
+            self.assertFalse(open_sheet_matches(item,live,"115-12"))
+            for extra in (dict(before=[10,11]),dict(hours=[]),dict(hours=item["before"])):
+                self.assertFalse(open_sheet_matches(dict(item,**extra),live,"116-01"))
+            live["甲"][3][-1]="停1"
+            self.assertFalse(open_sheet_matches(item,live,"116-01"))
+
     def test_open_sheet_confirm_and_archive_without_snapshot(self):
         from ambulance_bot.overtime_worker_results import preplan_baseline
         self.now=1798646340

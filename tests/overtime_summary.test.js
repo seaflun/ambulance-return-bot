@@ -954,6 +954,19 @@ test("future dates are not overdue, due gaps still matter",()=>{
   assert.equal(run({top:["○","休2","⊙"]},2).state,"future");
   assert.equal(run({top:["○","休2","⊙"]}).state,"review");
 });
+test("停休備註逐案依實際登打統一出勤用語，其他事由照錄",()=>{
+  const details={1:[["停休","08–09","1","緊急救 護（車禍）"],["停休","10–11","1","支援火 警返隊"]],
+    3:[["停休","08–09","1","救護技術員複訓"]]};
+  const approvals={1:[[1,"補休","10–11","支援"],[1,"補休","08–09","出勤"]],
+    3:[[1,"補休","08–09","其他勤務"]]};
+  for(const approved of [approvals,{}]){
+    const r=run({top:["⊙停2","休2","⊙停1"],details,approvals:approved});
+    assert.deepEqual(r.stops.map(s=>s.reason).sort(),["救護出勤","火警出勤","救護技術員複訓"].sort());
+    const copy=notesText([r]);
+    for(const s of r.stops)assert.ok(copy.includes(s.reason));
+    assert.doesNotMatch(copy,/車禍|支援火/);
+  }
+});
 test("two stops, approved uses and public leave only",()=>{
   const r=run({top:["⊙停1","休2","⊙停1"],details:{2:[["婚假","08–10","2","婚假"],["公假","10–12","2","受訓"]]},
     approvals:{1:[[1,"補休","08–09","火警"]],3:[[1,"超勤加班費","08–09","緊急救護"]]}});

@@ -111,6 +111,10 @@ def future_swap_matches(item,observed,month,*,open_sheet=False):
     hours=[8,9] if int(month.split("-")[0])<116 or row[1]=="隊員" else [8,9,10,11]
     if open_sheet:
         top,target=item["top"],item["target"]
+        if not target and top in ("休2","休4"):
+            prior = [8,9,10,11] if len(hours)==2 else [8,9]
+            return (int(month.split("-")[0])>=116 and top==f"休{len(prior)}"
+                    and item["before"]==prior and item["hours"]==hours)
         return (top!=target and (top in SHEET_LEAVE or top==f"休{len(hours)}")
                 and (target in SHEET_LEAVE or target=="" and top in SHEET_LEAVE)
                 and item["before"]==(hours if top.startswith("休") else [])
