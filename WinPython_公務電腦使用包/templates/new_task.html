@@ -326,7 +326,7 @@
 {% endblock %}
 
 {% block extra_head %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='sinposmart-workspace.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='sinposmart-workspace.css', v=task_entry_asset_version) }}">
 {% endblock %}
 
 {% block header_actions %}
@@ -536,11 +536,17 @@
           <input type="hidden" name="patient_summary" value="{{ selected_case.patient_summary or '無' }}">
           <input type="hidden" name="refusal_summary" value="{{ selected_case.refusal_summary or '無' }}">
         </div>
-        <label class="field-visual" data-field-name="mileage">
-          <span class="field-label-title">里程<span class="field-error-mark" aria-hidden="true">*</span></span>
-          <input name="mileage" inputmode="numeric" pattern="[0-9]*" data-numeric="integer" value="{{ selected_case.mileage or '' }}">
-          <span class="mileage-hint" data-last-mileage-for="vehicle" aria-live="polite"></span>
-        </label>
+        <div class="mileage-field">
+          <label class="field-visual" data-field-name="mileage">
+            <span class="field-label-title">里程<span class="field-error-mark" aria-hidden="true">*</span></span>
+            <input name="mileage" inputmode="numeric" pattern="[0-9]*" data-numeric="integer" value="{{ selected_case.mileage or '' }}">
+          </label>
+          <div class="mileage-reference">
+            <span class="mileage-hint" data-last-mileage-for="vehicle" aria-live="polite"></span>
+            <button type="button" data-read-mileage="vehicle" disabled>讀取目前里程</button>
+            <span class="mileage-feedback" role="status"></span>
+          </div>
+        </div>
       </div>
       </div>
       </section>
@@ -796,9 +802,13 @@
               <span class="field-label-title">里程<span class="field-error-mark" aria-hidden="true">*</span></span>
               <input name="mileage_2" inputmode="numeric" pattern="[0-9]*" data-numeric="integer" value="{{ second_vehicle.mileage or '' }}">
             </label>
-            <div class="mileage-hint-panel" hidden>
+            <div class="mileage-hint-panel">
               <span class="field-label-title mileage-hint-spacer" aria-hidden="true">&nbsp;</span>
-              <div class="mileage-hint" data-last-mileage-for="vehicle_2" aria-live="polite"></div>
+              <div class="mileage-reference">
+                <span class="mileage-hint" data-last-mileage-for="vehicle_2" aria-live="polite"></span>
+                <button type="button" data-read-mileage="vehicle_2" disabled>讀取目前里程</button>
+                <span class="mileage-feedback" role="status"></span>
+              </div>
             </div>
           </div>
         </div>
@@ -1101,13 +1111,8 @@
       const caseStamp = String(document.querySelector('[name="case_date"]')?.value || '').replace(/\D/g, '')
         + String(document.querySelector('[name="case_time"]')?.value || '').replace(/\D/g, '');
       const history = vehicleMileageHintHistory[select.value] || [];
-      if (window.showMileageHistoryWarning(hint, history, caseStamp)) return;
-      if (/^\d{12}$/.test(caseStamp) && history.some((row) => row.time > caseStamp)) {
-        const previous = history.find((row) => row.time < caseStamp);
-        hint.textContent = `前一件案件結束里程：${previous ? previous.mileage : '尚無紀錄，登打時查詢里程系統'}（最近同步參考，非即時官網資料）`;
-        return;
-      }
       const mileage = String(lastVehicleMileages[select.value] || "").trim();
+      if (window.showMileageReference(hint, select.value, history, caseStamp, mileage)) return;
       hint.textContent = /^\d+$/.test(mileage) ? `上次該車輛登打的里程：${mileage}（最近同步參考，非即時官網資料）` : "";
     }
 
@@ -1532,7 +1537,7 @@
         window.setTimeout(() => {
           const activeTag = document.activeElement ? document.activeElement.tagName : "";
           const editing = ["INPUT", "SELECT", "TEXTAREA"].includes(activeTag);
-          if (!taskFormDirty && !editing && !document.getElementById("client-form-errors").open) window.location.reload();
+          if (!taskFormDirty && !editing && !document.querySelector(".mileage-dialog[open]") && !document.getElementById("client-form-errors").open) window.location.reload();
         }, 2000);
       }
     {% endif %}

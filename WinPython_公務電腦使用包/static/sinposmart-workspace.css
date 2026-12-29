@@ -387,6 +387,54 @@ body.workspace-page--ems-settings {
   border-radius: 12px;
 }
 
+.workspace-page .mileage-field { min-width: 0; }
+.workspace-page .mileage-reference {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.workspace-page .mileage-reference .mileage-hint {
+  flex: 1 1 12em;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-page .mileage-reference [data-read-mileage] {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  font-size: var(--text-sm);
+  font-weight: 750;
+  color: var(--accent);
+  background: var(--surface, white);
+  box-shadow: none;
+  margin-left: auto;
+  cursor: pointer;
+}
+.workspace-page .mileage-reference [data-read-mileage]:disabled { opacity: .55; cursor: default; }
+.workspace-page .mileage-hint.is-mileage-current { background: #edf9f3; color: #176749; border-color: #b6e1cc; }
+.workspace-page .mileage-feedback { flex-basis: 100%; font-size: var(--text-sm); color: var(--muted); }
+.workspace-page .mileage-feedback:empty { display: none; }
+.workspace-page .mileage-feedback.is-error { color: #a33825; }
+.workspace-page .mileage-dialog {
+  width: min(360px, 88vw);
+  padding: 28px;
+  border: none;
+  border-radius: 20px;
+  background: white;
+  color: var(--ink);
+  text-align: center;
+  box-shadow: 0 16px 50px #17294330;
+}
+.workspace-page .mileage-dialog::backdrop { background: rgb(17 31 48 / 55%); }
+.workspace-page .mileage-dialog strong { font-size: 1.3rem; }
+.workspace-page .mileage-dialog progress { width: 100%; accent-color: var(--accent); }
+.workspace-page .mileage-dialog [role=status] { margin-top: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+html:has(.mileage-dialog[open]) { overflow: hidden; }
+
 .workspace-page .mileage-hint.is-mileage-warning {
   color: #71470a;
   background: var(--waiting-bg);

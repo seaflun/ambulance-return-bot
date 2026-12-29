@@ -6266,6 +6266,7 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         compact_body = body.replace(" ", "")
         self.assertIn("上次該車輛登打的里程", body)
         self.assertIn('data-last-mileage-for="vehicle"', body)
+        self.assertIn('type="button" data-read-mileage="vehicle" disabled>讀取目前里程</button>', body)
         self.assertIn("#disaster-form .field-visual .mileage-hint { margin-top: 8px; min-height: 42px; }", body)
         self.assertNotIn("mileage-hint-panel", body)
         self.assertIn("border: 1px solid var(--line);", body)
@@ -7712,7 +7713,9 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
             with self.subTest(path=path):
                 body = html.unescape(self.client.get(path, headers=headers).data.decode("utf-8"))
                 self.assertIn('href="/static/sinposmart-ui.css"', body)
-                self.assertIn('href="/static/sinposmart-workspace.css"', body)
+                version = app_module.package_version()
+                self.assertIn(f'href="/static/sinposmart-workspace.css?v={version}"', body)
+                self.assertIn(f'src="/static/task-entry-mileages.js?v={version}"', body)
                 self.assertIn('class="workspace-page workspace-page--task', body)
 
     def test_nas_admin_pages_return_to_nas_home(self):
@@ -17150,6 +17153,8 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertIn('name="fuel_record_2"', body)
         self.assertLess(body.index('name="mileage"'), body.index('name="fuel_record"'))
         self.assertLess(body.index('name="mileage_2"'), body.index('name="fuel_record_2"'))
+        for name in ("vehicle", "vehicle_2"):
+            self.assertIn(f'type="button" data-read-mileage="{name}" disabled>讀取目前里程</button>', body)
         self.assertIn('class="mileage-row"', body)
         self.assertIn(".mileage-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);", body)
         self.assertIn(".mileage-hint-panel { min-width: 0; }", body)
@@ -17313,6 +17318,56 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertEqual("12345", record["mileage"])
         self.assertEqual("2026-08-22T06:03:00", record["last_success_at"])
 
+    def test_entry_mileage_query_tracks_only_the_selected_vehicle_and_worker_result(self):
+        headers = {"Host": "100.114.126.58:8080"}
+        self.client.post("/admin/vehicles", headers=headers, data={"label": "救護測試", "ppe_name": "EMS-123"})
+        self.client.post("/admin/disaster-vehicles", headers=headers,
+                         data={"label": "救災測試", "ppe_name": "FIRE-456", "recorder_code": "CAM-456"})
+        path = "/api/vehicle-mileages/query"
+        data = {"service_type": "ems", "vehicle": "救護測試"}
+        self.assertEqual(403, self.client.post(path, data=data, headers={**headers, "Sec-Fetch-Site": "cross-site"}).status_code)
+        with mock.patch.object(app_module, "task_entry_duty_desk_online", return_value=False):
+            self.assertEqual(503, self.client.post(path, data=data, headers=headers).status_code)
+        self.assertEqual(400, self.client.post(path, data={**data, "vehicle": "救災測試"}, headers=headers).status_code)
+        self.assertFalse(app_module.read_manual_refresh_commands())
+        for service, label, key in (("ems", "救護測試", "EMS-123"), ("disaster", "救災測試", "FIRE-456")):
+            payload = {"service_type": service, "vehicle": label}
+            request_id = self.client.post(path, headers=headers, data=payload).get_json()["request_id"]
+            self.assertEqual(request_id, self.client.post(path, headers=headers, data=payload).get_json()["request_id"])
+            self.assertEqual(request_id, app_module.manual_refresh_command_for("vehicle_mileage", key)["request_id"])
+            query = "/api/vehicle-mileages?request_id=" + request_id
+            self.assertEqual({"status": "pending"}, self.client.get(query, headers=headers).get_json())
+            app_module.complete_manual_refresh_command(request_id, status="failed", detail="private worker error")
+            failure = self.client.get(query, headers=headers).get_json()
+            self.assertEqual("failed", failure["status"])
+            self.assertNotIn("private worker error", str(failure))
+        self.assertEqual(404, self.client.get("/api/vehicle-mileages?request_id=unknown", headers=headers).status_code)
+
+    def test_local_entry_mileage_query_uses_nas_mapping_and_rejects_retained_mileage(self):
+        command = {"request_id": "test-query", "kind": "vehicle_mileage", "vehicle_key": "PPE-123",
+                   "status": "completed", "completed_at": "2026-12-29T20:00:00"}
+        settings = {
+            "ems_vehicles": [{"label": "測試車", "ppe_name": "PPE-123"}],
+            "manual_refresh_commands": [command],
+            "daily_vehicle_mileage_snapshot": {
+                "vehicles": [{"vehicle_key": "PPE-123", "ppe_name": "PPE-123", "mileage": "12345",
+                              "status": "daily_vehicle_mileage_no_record"}]},
+        }
+        with mock.patch.object(app_module, "request_is_local_host", return_value=True), \
+                mock.patch.object(app_module, "fetch_nas_vehicle_settings", return_value=settings) as fetch, \
+                mock.patch.object(app_module, "request_nas_manual_refresh_command",
+                                  return_value={"state": "ok", "command": command}) as enqueue:
+            submitted = self.client.post("/api/vehicle-mileages/query", data={"service_type": "ems", "vehicle": "測試車"})
+            self.assertEqual({"request_id": "test-query"}, submitted.get_json())
+            enqueue.assert_called_once_with("vehicle_mileage", vehicle_key="PPE-123")
+            url = "/api/vehicle-mileages?request_id=test-query"
+            result = self.client.get(url).get_json()
+            self.assertEqual("failed", result["status"])
+            self.assertNotIn("12345", str(result))
+            fetch.return_value = None
+            self.assertEqual(503, self.client.get(url).status_code)
+        self.assertFalse(app_module.read_manual_refresh_commands())
+
     def test_manual_vehicle_mileage_query_uses_worker_command_and_refreshes_card_status(self):
         os.environ["WORKER_TOKEN"] = "test-token"
         worker_headers = {"X-Worker-Token": "test-token"}
@@ -17368,6 +17423,10 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertEqual("vehicle_mileage", command["kind"])
         self.assertEqual("MANUAL-001", command["vehicle_key"])
         self.assertEqual(200, acknowledged.status_code)
+        result = self.client.get("/api/vehicle-mileages?request_id=" + command["request_id"], headers=nas_headers).get_json()
+        self.assertEqual("completed", result["status"])
+        self.assertEqual("56789", result["mileage"])
+        self.assertEqual("56789", result["mileages"]["手動查詢救護車"])
         self.assertIn('action="/admin/vehicles/mileage-query"', queued_body)
         self.assertIn("查詢中…", queued_body)
         self.assertIn('http-equiv="refresh" content="4;url=/admin/vehicles"', queued_body)

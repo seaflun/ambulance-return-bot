@@ -173,7 +173,7 @@
 {% endblock %}
 
 {% block extra_head %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='sinposmart-workspace.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='sinposmart-workspace.css', v=task_entry_asset_version) }}">
 {% endblock %}
 
 {% block header_actions %}
@@ -268,7 +268,14 @@
             <label class="field-visual{% if not entry.vehicle %} is-pending{% endif %}" data-required-message="請選擇車輛"><span class="field-label-title">車輛<span class="field-error-mark" aria-hidden="true">*</span></span><select name="vehicle" required><option value="">請選擇</option>{% for vehicle in vehicle_options %}<option value="{{ vehicle }}"{% if entry.vehicle == vehicle %} selected{% endif %}>{{ vehicle }}{% if vehicle_plate_names.get(vehicle) %} | {{ vehicle_plate_names[vehicle] }}{% endif %}</option>{% endfor %}</select></label>
             <label class="field-visual{% if not entry.driver %} is-pending{% endif %}" data-required-message="請選擇司機"><span class="field-label-title">司機<span class="field-error-mark" aria-hidden="true">*</span></span><select name="driver" required><option value="">請選擇</option>{% for value,label in driver_person_options | default(person_options) %}<option value="{{ label }}"{% if entry.driver == label %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
             <label class="field-visual{% if not (entry.return_time or selected_return_time_input(selected_case)) %} is-pending{% endif %}" data-required-message="請填寫正確返隊日期與時間"><span class="field-label-title">返隊時間<span class="field-error-mark" aria-hidden="true">*</span></span><div class="time-field return-time-field"><input type="text" name="vehicle_return_date" inputmode="numeric" autocomplete="off" placeholder="YYYY/MM/DD" value="{{ entry.return_date or selected_return_date_input(selected_case) }}" required><input name="vehicle_return_time" inputmode="numeric" maxlength="4" pattern="(?:[01]\d|2[0-3])[0-5]\d" placeholder="hhmm" value="{{ entry.return_time or selected_return_time_input(selected_case) }}" required><button type="button" class="clock-button" data-vehicle-return-now aria-label="帶入現在時間"><span class="clock-glyph"></span></button></div></label>
-            <label class="field-visual{% if not entry.mileage %} is-pending{% endif %}" data-required-message="請填寫數字里程"><span class="field-label-title">里程<span class="field-error-mark" aria-hidden="true">*</span></span><input name="mileage" inputmode="numeric" pattern="\d+" value="{{ entry.mileage or '' }}" required><span class="mileage-hint" data-last-mileage-for="vehicle" aria-live="polite"></span></label>
+            <div class="mileage-field">
+              <label class="field-visual{% if not entry.mileage %} is-pending{% endif %}" data-required-message="請填寫數字里程"><span class="field-label-title">里程<span class="field-error-mark" aria-hidden="true">*</span></span><input name="mileage" inputmode="numeric" pattern="\d+" value="{{ entry.mileage or '' }}" required></label>
+              <div class="mileage-reference">
+                <span class="mileage-hint" data-last-mileage-for="vehicle" aria-live="polite"></span>
+                <button type="button" data-read-mileage="vehicle" disabled>讀取目前里程</button>
+                <span class="mileage-feedback" role="status"></span>
+              </div>
+            </div>
             <label class="check-item fuel-record-toggle full"><input type="checkbox" class="fuel-toggle" name="fuel_enabled" value="{{ loop.index0 }}"{% if fuel.enabled %} checked{% endif %}><span>登打加油紀錄</span></label>
             <div class="fuel-fields full grid"{% if not fuel.enabled %} hidden{% endif %}><label class="field-visual" data-required-message="請填寫加油日期"><span class="field-label-title">加油日期<span class="field-error-mark" aria-hidden="true">*</span></span><input name="fuel_date" value="{{ fuel.date or selected_case_date_input(selected_case) }}"></label><label class="field-visual" data-required-message="請填寫加油時間"><span class="field-label-title">加油時間<span class="field-error-mark" aria-hidden="true">*</span></span><input name="fuel_time" inputmode="numeric" maxlength="4" pattern="(?:[01]\d|2[0-3])[0-5]\d" placeholder="hhmm" value="{{ fuel.time or '' }}"></label><label class="field-visual" data-required-message="請填寫數字油量"><span class="field-label-title">油量<span class="field-error-mark" aria-hidden="true">*</span></span><input name="fuel_quantity" inputmode="decimal" pattern="\d+(?:\.\d+)?" value="{{ fuel.quantity or '' }}"></label><label class="field-visual" data-required-message="加油單價需為 0–100 元／公升的有限數字"><span class="field-label-title">單價（元／公升，0–100）<span class="field-error-mark" aria-hidden="true">*</span></span><input type="number" name="fuel_unit_price" inputmode="decimal" min="0" max="100" step="any" value="{{ fuel.unit_price or '' }}"></label><div class="full fuel-total">最終總價：0</div></div>
           </div>
@@ -443,8 +450,8 @@
     if(!vehicle||!hint) return;
     const caseStamp=String(form.querySelector('[name="case_date"]')?.value||'').replace(/\D/g,'')
       +String(form.querySelector('[name="case_time"]')?.value||'').replace(/\D/g,'');
-    if(window.showMileageHistoryWarning(hint,vehicleMileageHintHistory[vehicle.value],caseStamp)) return;
     const mileage=String(lastVehicleMileages[vehicle.value]||'').trim();
+    if(window.showMileageReference(hint,vehicle.value,vehicleMileageHintHistory[vehicle.value]||[],caseStamp,mileage)) return;
     hint.textContent=/^\d+$/.test(mileage)?`上次該車輛登打的里程：${mileage}（最近同步參考，非即時官網資料）`:'';
   }
   function updateDriverOptions(){
@@ -674,7 +681,7 @@
   });
   {% endif %}
   {% if case_lookup.is_running or recent_tasks_need_refresh(recent_tasks) %}
-  window.setTimeout(()=>{ if(!document.querySelector('form:focus-within')&&!document.getElementById('client-form-errors').open) window.location.reload(); },2000);
+  window.setTimeout(()=>{ if(!document.querySelector('form:focus-within, .mileage-dialog[open]')&&!document.getElementById('client-form-errors').open) window.location.reload(); },2000);
   {% endif %}
 </script>
 {% endblock %}

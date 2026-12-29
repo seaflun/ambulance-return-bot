@@ -123,9 +123,11 @@ const field = new Element('input', 'invalid-mileage'); field.required = true;
 const wrapper = new Element('label', 'invalid-wrapper'); wrapper.dataset.requiredMessage = '請完成必填欄位';
 const submitButton = new Element('button', 'submit-task'); submitButton.formAction = '/tasks';
 const form = new Element('form', input.formId || 'task-form');
+let mileageDialogOpen = false;
 const document = {id: 'document', readyState: input.readyState || 'loading', activeElement: field,
   getElementById: id => nodes[id] || (id === form.id ? form : null), createElement: tag => new Element(tag),
-  querySelector: selector => selector === 'form:focus-within' ? null :
+  querySelector: selector => selector.includes('.mileage-dialog[open]') ? (mileageDialogOpen ? dialog : null) :
+    selector === 'form:focus-within' ? null :
     (selector.startsWith('#') ? nodes[selector.slice(1)] || null : field),
   querySelectorAll: selector => selector === 'dialog' ? [dialog] : [field],
   addEventListener(name, callback) {on(this, name, callback);}};
@@ -167,6 +169,7 @@ for (const action of input.actions) {
     const event = fire(form, 'submit', {submitter: submitButton});
     events.push({type: 'submit', prevented: event.defaultPrevented});
   } else if (action.type === 'refresh') {
+    mileageDialogOpen = Boolean(action.readingMileage);
     document.activeElement = confirmNode;
     new Function(input.refreshBody)();
   }
@@ -228,7 +231,7 @@ class TaskFormErrorDialogTests(unittest.TestCase):
             self.assertIsNotNone(listener, "Task form must intercept invalid submissions")
             payload["submitBody"] = _balanced_block(source, listener.end() - 1)[1:-1]
             payload["formId"] = "disaster-form" if template.startswith("disaster") else "task-form"
-            refresh = re.search(r"window\.setTimeout\(\s*\(\)\s*=>\s*\{\s*(?:const activeTag|if\(!document\.querySelector\('form:focus-within'\))", source)
+            refresh = re.search(r"window\.setTimeout\(\s*\(\)\s*=>\s*\{\s*(?:const activeTag|if\(!document\.querySelector\('form:focus-within)", source)
             self.assertIsNotNone(refresh, "Task form's existing auto-refresh callback must remain available")
             payload["refreshBody"] = _balanced_block(source, source.index("{", refresh.start()))[1:-1]
         completed = subprocess.run([shutil.which("node"), "-e", NODE_DOM], input=json.dumps(payload),
@@ -288,6 +291,12 @@ class TaskFormErrorDialogTests(unittest.TestCase):
             self.assertTrue(attrs.get(attr))
             for referenced_id in attrs[attr].split():
                 self.assertIn(referenced_id, parsed.elements)
+
+    def test_auto_refresh_does_not_interrupt_mileage_reading(self):
+        for template in ("new_task.html", "disaster_task.html"):
+            with self.subTest(template=template):
+                waiting = self.execute([dict(type="refresh", readingMileage=True)], template=template)
+                self.assertEqual(0, waiting["reloadCount"])
 
     def test_auto_refresh_waits_until_the_dialog_is_confirmed(self):
         for template in ("new_task.html", "disaster_task.html"):

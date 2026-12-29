@@ -519,14 +519,14 @@ def reject_cross_site_browser_mutations():
         "overtime_month", "overtime_access",
         "admin_sinposmart_cancel_unreturned", "admin_sinposmart_remote_update", "admin_sinposmart_notice_credentials",
         "admin_sinposmart_oa_access",
-        "create_vehicle_option", "delete_vehicle_option", "request_vehicle_mileage_query",
+        "create_vehicle_option", "delete_vehicle_option", "request_vehicle_mileage_query", "entry_mileage_query",
         "save_civilpower_preferences", "request_civilpower_roster_query",
         "delete_pending_vehicle_settings_command",
     }
     if request.method in {"GET", "HEAD", "OPTIONS"} or request.endpoint not in browser_endpoints:
         return None
     if (request.endpoint in {"query_cases", "import_case", "create_task", "create_disaster_task",
-                             "run_task", "run_task_site", "request_vehicle_mileage_query",
+                             "run_task", "run_task_site", "request_vehicle_mileage_query", "entry_mileage_query",
                              "request_disaster_vehicle_mileage_query", "request_civilpower_roster_query"}
             and local_entry_disabled(artifacts_dir)):
         return "這台電腦的救護 Worker 已停用，請使用主力值班台。", 423
@@ -571,7 +571,8 @@ def restrict_task_entry_console():
     allowed = {
         "console_ot_page", "console_ot_access", "console_ot_month", "console_ot_team",
         "task_entry", "task_entry_health", "new_task", "disaster_task", "query_cases", "import_case", "clear_imported_case",
-        "record_folder_preview", "vehicle_mileage_references", "create_task", "create_disaster_task", "edit_task", "update_task",
+        "record_folder_preview", "vehicle_mileage_references", "entry_mileage_query",
+        "create_task", "create_disaster_task", "edit_task", "update_task",
         "task_detail", "confirm_ems_case_closed", "run_task", "run_task_site", "select_site_vehicle_candidate",
         "complete_site", "abort_task", "static",
         "admin_vehicles", "create_vehicle_option", "delete_vehicle_option", "request_vehicle_mileage_query",
@@ -764,11 +765,52 @@ def query_cases():
     return redirect(task_form_url())
 
 
+@app.post("/api/vehicle-mileages/query")
+def entry_mileage_query():
+    if task_entry_duty_desk_online() is False:
+        return jsonify(detail="值班台離線，請通知值班人員開啟 SinpoSmart。"), 503
+    service_type = request.form.get("service_type")
+    vehicle = str(request.form.get("vehicle") or "").strip()
+    if service_type not in ("ems", "disaster") or not vehicle:
+        return jsonify(detail="請先選擇出動車輛。"), 400
+    settings = fetch_nas_vehicle_settings() if request_is_local_host() else vehicle_settings_snapshot()
+    if settings is None:
+        return jsonify(detail="無法取得 NAS 車輛設定，請稍後再試。"), 503
+    key = next((vehicle_mileage_key(row.get("ppe_name")) for row in settings.get(f"{service_type}_vehicles") or []
+                if row.get("label") == vehicle), "")
+    if not key:
+        return jsonify(detail="找不到這台車的里程系統名稱，請檢查車輛設定。"), 400
+    result = start_manual_vehicle_mileage_query(key)
+    if result["state"] != "ok":
+        return jsonify(detail="無法送出里程查詢，請確認 NAS 連線及車輛設定。"), 503
+    return jsonify(request_id=result["command"]["request_id"])
+
+
 @app.get("/api/vehicle-mileages")
 def vehicle_mileage_references():
     settings = fetch_nas_vehicle_settings() if request_is_local_host() else None
-    response = jsonify({"mileages": last_vehicle_mileages(nas_settings=settings),
-                        "times": last_vehicle_mileage_times(), "history": vehicle_mileage_hint_history()})
+    request_id = request.args.get("request_id")
+    result = {}
+    if request_id is not None:
+        if request_is_local_host() and settings is None:
+            return jsonify(detail="無法連線 NAS 確認查詢結果。"), 503
+        commands = settings.get("manual_refresh_commands", []) if settings is not None else read_manual_refresh_commands()
+        command = next((item for item in commands if item["request_id"] == request_id
+                        and item["kind"] == MANUAL_REFRESH_KIND_VEHICLE_MILEAGE), None)
+        if not command:
+            return jsonify(detail="查詢已被取代，請重新讀取。"), 404
+        if manual_refresh_command_is_active(command):
+            return jsonify(status="pending"), 200, {"Cache-Control": "no-store"}
+        if command["status"] != MANUAL_REFRESH_STATUS_COMPLETED:
+            return jsonify(status="failed", detail="Worker 查詢里程失敗，請稍後再試。")
+        snapshot = effective_daily_vehicle_mileage_snapshot(settings)
+        record = vehicle_mileage_snapshot_record(snapshot, command["vehicle_key"]) or {}
+        # A no-record response can still retain the previous successful mileage.
+        if record.get("status") != DAILY_VEHICLE_MILEAGE_SYNCED or not record.get("mileage"):
+            return jsonify(status="failed", detail="里程系統未回傳有效紀錄，保留原本的參考值。")
+        result = {"status": "completed", "mileage": record["mileage"], "completed_at": command["completed_at"]}
+    response = jsonify(**result, mileages=last_vehicle_mileages(nas_settings=settings),
+                       times=last_vehicle_mileage_times(), history=vehicle_mileage_hint_history())
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -5570,14 +5612,15 @@ def vehicle_settings_api_payload(
         if "disaster_personnel_titles" in snapshot
         else read_personnel_title_snapshot(artifacts_dir, target_date=personnel_target_date or sinposmart_fire_day_for())
     )
-    daily_snapshot = daily_vehicle_mileage_snapshot_from_settings(snapshot)
-    if daily_snapshot is None:
-        daily_snapshot = read_daily_vehicle_mileage_snapshot()
     manual_refreshes = (
         normalize_manual_refresh_commands(snapshot.get("manual_refresh_commands"))
         if "manual_refresh_commands" in snapshot
         else read_manual_refresh_commands()
     )
+    # The Worker writes mileage before acknowledging the command. Read in reverse order.
+    daily_snapshot = daily_vehicle_mileage_snapshot_from_settings(snapshot)
+    if daily_snapshot is None:
+        daily_snapshot = read_daily_vehicle_mileage_snapshot()
     return {
         "ok": True,
         "ems_vehicles": list(snapshot.get("ems_vehicles") or []),
@@ -6176,27 +6219,23 @@ def render_local_disaster_vehicle_command_result(
     ), 400
 
 
+def start_manual_vehicle_mileage_query(vehicle_key: str) -> dict[str, object]:
+    if request_is_local_host():
+        return request_nas_manual_refresh_command(MANUAL_REFRESH_KIND_VEHICLE_MILEAGE, vehicle_key=vehicle_key)
+    try:
+        command = queue_manual_refresh_command(MANUAL_REFRESH_KIND_VEHICLE_MILEAGE, vehicle_key=vehicle_key)
+    except ValueError as exc:
+        return {"state": "failed", "detail": str(exc)}
+    return {"state": "ok", "command": command}
+
+
 def submit_manual_vehicle_mileage_query(service_type: str, ppe_name: object):
     vehicle_key = vehicle_mileage_key(ppe_name)
     if not vehicle_key:
         if service_type == "disaster":
             return render_disaster_vehicle_settings(errors=["找不到可查詢的車輛里程系統名稱"]), 400
         return render_vehicle_settings(errors=["找不到可查詢的車輛里程系統名稱"]), 400
-    if request_is_local_host():
-        result = request_nas_manual_refresh_command(
-            MANUAL_REFRESH_KIND_VEHICLE_MILEAGE,
-            vehicle_key=vehicle_key,
-        )
-    else:
-        try:
-            command = queue_manual_refresh_command(
-                MANUAL_REFRESH_KIND_VEHICLE_MILEAGE,
-                vehicle_key=vehicle_key,
-            )
-        except ValueError as exc:
-            result = {"state": "failed", "detail": str(exc)}
-        else:
-            result = {"state": "ok", "command": command}
+    result = start_manual_vehicle_mileage_query(vehicle_key)
     if result["state"] == "ok":
         endpoint = "admin_disaster_vehicles" if service_type == "disaster" else "admin_vehicles"
         return redirect(url_for(endpoint), code=303)
