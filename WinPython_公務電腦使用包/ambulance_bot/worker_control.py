@@ -52,6 +52,8 @@ WAITING_REMOTE_UPDATE_STATUSES = frozenset({"waiting_busy", "waiting_idle"})
 LIFECYCLE_TARGET = "public-duty-pc"
 LIFECYCLE_PENDING_SECONDS = 30.0
 OA_ACCESS_TARGET = "sinposmart-duty-desk"
+# Keep civil-power attendance offline independently of OA notice collection.
+VOLUNTEER_ASSIST_PAUSED = True
 
 
 def _host_identity() -> tuple[str, str]:

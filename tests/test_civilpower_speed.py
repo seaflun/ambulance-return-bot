@@ -80,6 +80,7 @@ process.stdout.write(JSON.stringify(result.rows[0].cells));
         self.assertEqual([0, 1, 2, 1], browser.visited)
         self.assertEqual(1, browser.page)
 
+    @mock.patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_dry_run_stops_outbound_form_before_any_save_or_checkpoint(self):
         from datetime import datetime, timedelta
 
@@ -138,6 +139,7 @@ process.stdout.write(JSON.stringify(result.rows[0].cells));
             with self.assertRaisesRegex(RuntimeError, "不儲存"):
                 civilpower._require_civilpower_save_enabled("出入登記")
 
+    @mock.patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_dry_run_of_existing_records_never_marks_task_saved_or_persists_checkpoint(self):
         with mock.patch.dict(os.environ, {"AUTOMATION_DRY_RUN": "true"}), TemporaryDirectory() as directory, ExitStack() as stack:
             stack.enter_context(mock.patch("civilpower.mark_driver_operation_active"))

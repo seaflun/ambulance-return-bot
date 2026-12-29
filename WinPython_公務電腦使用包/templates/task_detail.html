@@ -94,7 +94,9 @@
       <h3>{{ title }}</h3>
     </div>
     <div class="card-state">
-      {% if can_run and not task_active and not completion.all_complete and site_can_run_individually(payload.site_statuses, site_key) %}
+      {% if site_key == 'volunteer_assist' and volunteer_assist_paused %}
+        <span class="status">義消協勤登打暫停</span>
+      {% elif can_run and not task_active and not completion.all_complete and site_can_run_individually(payload.site_statuses, site_key) %}
         <form class="card-actions" method="post" action="/tasks/{{ task_id }}/sites/{{ site_key }}/run">
           <button class="secondary" type="submit">{{ site_action_button_label(site.status, site_key) }}</button>
         </form>

@@ -408,7 +408,7 @@
     <details class="section" id="oa-access" data-revision="{{ oa_access.revision }}"
              data-station="{{ oa_access.workstation }}"{% if oa_access.paused %} open{% endif %}>
       <summary>入口網自動登入　<span id="oa-label" class="section-note">{{ oa_access.label }}</span></summary>
-      <p id="oa-receipts" role="status" aria-live="polite">{% if oa_access.revision %}值班台{{ '已套用' if oa_access.gui_applied else '等待回報' }}　救護端{{ '已套用' if oa_access.worker_applied else '等待回報' }}{% else %}尚未下達指令{% endif %}</p>
+      <p id="oa-receipts" role="status" aria-live="polite">{{ oa_access.receipt_label }}</p>
       <p class="section-note">暫停自動收通報、民力登入、義消名冊更新和經入口網的超勤查詢。已送出的作業會繼續處理。暫停期間請人工收取通報。</p>
       {% if duty_gui_remote_update_enabled and oa_access.workstation and not oa_access.error %}
       <form class="oa-controls" method="post" action="{{ url_for('admin_sinposmart_oa_access') }}" autocomplete="off">
@@ -846,16 +846,13 @@
         if (!oaAccess) return;
         const text = document.getElementById("oa-receipts");
         const button = oaAccess.querySelector("button");
-        const valid = view && !view.error && view.revision === oaAccess.dataset.revision
+        const valid = view && !view.error && view.receipt_label && view.revision === oaAccess.dataset.revision
           && view.workstation === oaAccess.dataset.station;
         if (button) button.disabled = !valid;
         if (!valid) {
           text.textContent = "入口網設定有變動或連線中斷，請重新整理確認。";
-        } else if (view.revision) {
-          text.textContent = "值班台" + (view.gui_applied ? "已套用" : "等待回報")
-            + "　救護端" + (view.worker_applied ? "已套用" : "等待回報");
         } else {
-          text.textContent = "尚未下達指令";
+          text.textContent = view.receipt_label;
         }
       }
       let credentialSubmitting = false, credentialUncertain = false, credentialRevision = 0;

@@ -5,6 +5,7 @@ import time
 import webbrowser
 from pathlib import Path
 
+from . import worker_control
 from .adapters import SITE_DEFINITIONS
 from .models import AmbulanceReturnRequest
 
@@ -33,7 +34,7 @@ def _active_site_definitions(request: AmbulanceReturnRequest):
     excluded_keys = set()
     if not has_fuel_record:
         excluded_keys.add("fuel_record")
-    if not request.volunteer_assist:
+    if not request.volunteer_assist or worker_control.VOLUNTEER_ASSIST_PAUSED:
         excluded_keys.add("volunteer_assist")
     return [site for site in SITE_DEFINITIONS if site.key not in excluded_keys]
 

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import shutil
+import subprocess
 import unittest
 from io import BytesIO
 from unittest import mock
@@ -14,7 +17,9 @@ from civilpower import _wait_for_oa_login_result
 class CivilpowerLoginTests(unittest.TestCase):
     def wait_for_states(self, states):
         driver = mock.Mock()
-        driver.execute_script.side_effect = states
+        # A loaded observation sampler also executes scripts, with extra arguments.
+        pages = iter(states)
+        driver.execute_script.side_effect = lambda script, *args: None if args else next(pages)
         wait = mock.Mock()
         outcomes = []
 
@@ -115,15 +120,46 @@ class CivilpowerLoginTests(unittest.TestCase):
         login.assert_called_once_with(deps["driver"], "one", "fixture-first", 1)
         deps["quit_managed_driver"].assert_called_once_with(deps["driver"])
 
+    def test_visible_ga_2fa_pincode_is_mfa_even_beside_image_captcha_without_prompt(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("需要 Node 才能離線執行入口網頁面判斷")
+        driver = mock.Mock()
+        civilpower._oa_login_state(driver)
+        script = driver.execute_script.call_args.args[0]
+        fixture = r"""
+const readState = new Function("location", "document", "getComputedStyle", require("fs").readFileSync(0, "utf8"));
+const location = new URL("https://oa.tyfd.gov.tw/login.php");
+function inspect(field) {
+    const inputs = ["login_name", "password", "verify_code"].map(id => ({id, name: id}));
+    if (field) inputs.push(field);
+    const elements = [...inputs, {id: "loginBtn"}, {id: "checkcodeImg"}];
+    for (const el of elements) el.getClientRects = () => el.hidden ? [] : [{}];
+    const document = {body: {innerText: "圖片驗證碼"}, querySelectorAll(selector) {
+        if (selector.startsWith("input:not")) return inputs;
+        return elements.filter(el => selector.split(", ").includes("#" + el.id));
+    }};
+    const state = readState(location, document, () => ({visibility: "visible"}));
+    return [state.loginPage, state.mfa || ""];
+}
+const pin = "ga_2fa_pincode";
+console.log(JSON.stringify([inspect({id: pin}), inspect({name: pin}), inspect({id: pin, hidden: true}), inspect()]));
+"""
+        result = subprocess.run([node, "-e", fixture], input=script, capture_output=True,
+                                encoding="utf-8", check=True, timeout=10)
+        self.assertEqual(json.loads(result.stdout), [[True, "challenge"], [True, "challenge"], [True, ""], [True, ""]])
+
     def test_mfa_on_initial_page_stops_before_inputs_or_captcha(self):
         deps = self.login_dependencies()
         driver = deps["driver"]
-        driver.execute_script.return_value = {"loginPage": False, "authorized": True, "mfa": "challenge"}
+        driver.execute_script.return_value = {"loginPage": True, "authorized": True, "mfa": "challenge"}
         with mock.patch.object(civilpower, "_set_input") as fill, \
+                mock.patch.object(civilpower, "_click") as click, \
                 mock.patch.object(civilpower, "Image") as image, \
                 self.assertRaisesRegex(civilpower.CivilpowerVerificationRequired, "二階段認證"):
             civilpower.login_civilpower_and_get_driver()
         fill.assert_not_called()
+        click.assert_not_called()
         image.open.assert_not_called()
         driver.get.assert_called_once_with(civilpower.OA_LOGIN_URL)
         deps["quit_managed_driver"].assert_called_once_with(driver)

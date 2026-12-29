@@ -591,9 +591,12 @@
         </div>
         <div class="fuel-record-row">
           <label class="check-item fuel-record-toggle">
-            <input type="checkbox" name="volunteer_assist" id="volunteer-assist-toggle" value="1"{% if selected_case.volunteer_assist %} checked{% endif %}>
+            <input type="checkbox" name="volunteer_assist" id="volunteer-assist-toggle" value="1"{% if selected_case.volunteer_assist and (not volunteer_assist_paused or cancel_url) %} checked{% endif %}{% if volunteer_assist_paused %} disabled{% endif %}>
             <span>救護義消協勤</span>
           </label>
+          {% if volunteer_assist_paused %}
+          <span class="hint">義消協勤登打暫停，請人工處理。其他站別可照常登打。</span>
+          {% endif %}
         </div>
         <section class="fuel-record-fields" id="volunteer-assist-fields" hidden>
           <div class="grid">
@@ -605,7 +608,7 @@
             </label>
             <label data-field-name="volunteer_assist_member_id">
               協勤人員<span class="field-error-mark volunteer-assist-required-mark" id="volunteer-assist-required-mark" aria-hidden="true">*</span>
-              <select name="volunteer_assist_member_id" id="volunteer-assist-member">
+              <select name="volunteer_assist_member_id" id="volunteer-assist-member"{% if volunteer_assist_paused %} disabled{% endif %}>
                 <option value="">請選擇</option>
                 {% set frequent_member_ids = frequent_civilpower_member_ids | default([]) %}
                 {% set frequent_members = civilpower_roster.members | selectattr('member_id', 'in', frequent_member_ids) | list %}
@@ -1152,7 +1155,7 @@
     }
 
     function volunteerAssistErrors() {
-      if (!volunteerAssistToggle?.checked) return [];
+      if (!volunteerAssistToggle?.checked || volunteerAssistToggle.disabled) return [];
       if (volunteerAssistMember?.value) return [];
       return ["請從 NAS 義消名冊選擇一位協勤人員"];
     }

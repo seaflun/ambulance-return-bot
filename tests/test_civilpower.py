@@ -289,6 +289,29 @@ class CivilpowerPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "出勤時間"):
             build_civilpower_task_plan(invalid_time)
 
+    def test_paused_volunteer_assist_requires_manual_handling_before_login_or_record_access(self):
+        import civilpower
+        from ambulance_bot.task_status import task_has_waiting_confirmation
+
+        request = self._enabled_request()
+        with TemporaryDirectory() as directory, mock.patch.multiple(
+            civilpower, login_civilpower_and_get_driver=mock.DEFAULT, _load_task_checkpoint=mock.DEFAULT,
+            _reconcile_civilpower_task=mock.DEFAULT, _save_task_checkpoint=mock.DEFAULT,
+            mark_driver_operation_active=mock.DEFAULT,
+        ) as operations:
+            for driver, retry in ((None, False), (object(), False), (None, True)):
+                with self.subTest(driver=driver is not None, retry=retry):
+                    result = civilpower.run_civilpower_task(request, Path(directory), driver=driver,
+                                                           verification_retry=retry)
+                    self.assertEqual(result.key, "volunteer_assist")
+                    self.assertEqual(result.status, "volunteer_assist_waiting_confirmation")
+                    self.assertTrue(task_has_waiting_confirmation({result.key: {"status": result.status}}))
+                    for note in ("暫停", "未登打", "人工處理"):
+                        self.assertIn(note, result.detail)
+                    for operation in operations.values():
+                        operation.assert_not_called()
+
+    @mock.patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_runner_reports_failed_site_result_when_the_enabled_request_is_invalid(self):
         from ambulance_bot.models import AmbulanceReturnRequest
         from civilpower import run_civilpower_task
@@ -371,6 +394,7 @@ class CivilpowerPlanTests(unittest.TestCase):
         login_once.assert_called_once_with(driver, "original-entry", "original-password", 1)
         self.assertEqual(["original-entry"], logged_in_accounts)
 
+    @mock.patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_runner_reports_the_verified_record_identifiers(self):
         from civilpower import build_civilpower_task_plan, run_civilpower_task
 
@@ -383,6 +407,7 @@ class CivilpowerPlanTests(unittest.TestCase):
         self.assertEqual("volunteer_assist_saved", result.status)
         self.assertEqual(detail, result.detail)
 
+    @mock.patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_runner_does_not_report_saved_when_work_log_verification_fails(self):
         from civilpower import run_civilpower_task
 
@@ -394,6 +419,7 @@ class CivilpowerPlanTests(unittest.TestCase):
         self.assertEqual("volunteer_assist_failed", result.status)
         self.assertIn("工作紀錄簿回查失敗", result.detail)
 
+    @mock.patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_runner_reports_case_import_stage_for_work_log_timeout(self):
         from selenium.common.exceptions import TimeoutException
 

@@ -178,6 +178,7 @@ class CivilpowerSafetyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "查詢結果未完成更新"):
                 civilpower._find_io_record(object(), self.plan, civilpower.OUT_STATUS, require_query_confirmation=True)
 
+    @mock.patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_out_submit_persists_original_account_before_click_and_survives_failed_readback(self):
         import json
         from datetime import datetime, timedelta
@@ -223,6 +224,7 @@ class CivilpowerSafetyTests(unittest.TestCase):
             checkpoint = civilpower._load_task_checkpoint(root, self.plan)
             self.assertEqual("original-operator", checkpoint.get("civilpower_login_account"))
 
+    @mock.patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_retry_uses_current_account_and_preserves_existing_record_ownership(self):
         from tests import test_civilpower_manual_flow
 

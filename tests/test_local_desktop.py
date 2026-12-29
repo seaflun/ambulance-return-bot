@@ -62,6 +62,16 @@ class LocalDesktopTests(unittest.TestCase):
         self.assertNotIn("civilpower.tyfd.gov.tw", opened_urls)
         self.assertIn("5\u7ad9\u9023\u7d50", summary)
 
+    def test_paused_volunteer_does_not_open_civilpower_for_existing_case(self):
+        request = AmbulanceReturnRequest(task_id="existing", created_at=datetime.now(),
+                                         raw_text="", vehicle="91A1", volunteer_assist=True)
+        with tempfile.TemporaryDirectory() as tmp, patch("webbrowser.open_new_tab") as open_tab, \
+                patch("time.sleep"):
+            open_task_on_local_desktop(request, Path(tmp))
+        self.assertEqual(open_tab.call_count, 4)
+        self.assertFalse(any("civilpower" in call.args[0] for call in open_tab.call_args_list))
+
+    @patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_open_task_opens_civilpower_site_when_volunteer_assist_is_enabled(self):
         request = AmbulanceReturnRequest(
             task_id="task-volunteer-assist",

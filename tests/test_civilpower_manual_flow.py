@@ -24,6 +24,7 @@ class CivilpowerManualFlowTests(unittest.TestCase):
 
     def context(self, *, work_records=()):
         stack = ExitStack()
+        stack.enter_context(mock.patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False))
         self.portal_io = [self.out, self.inbound]
         self.portal_work = list(work_records)
         stack.enter_context(mock.patch("civilpower.mark_driver_operation_active"))

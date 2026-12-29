@@ -69,6 +69,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertIsNone(self.store.claim_next_for_worker("another"))
         self.assertIsNone(self.store.claim_next_for_worker("pc"))
 
+    @patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_pending_work_waits_then_finishes_without_resubmit(self):
         from tests.test_civilpower_manual_flow import CivilpowerManualFlowTests
         fixture = CivilpowerManualFlowTests()
@@ -85,6 +86,7 @@ class RecoveryTests(unittest.TestCase):
             fixture.work_save.assert_not_called()
             fixture.io_save.assert_not_called()
 
+    @patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_missing_checkpoint_fails_closed_on_verification_retry(self):
         from tests.test_civilpower import CivilpowerPlanTests
         with patch.object(civilpower, "login_civilpower_and_get_driver") as login:
@@ -176,6 +178,7 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(item["site_statuses"][SITE]["status"], SITE + "_saved")
             self.assertEqual(item["worker_queue"]["status"], "completed")
 
+    @patch.object(civilpower.worker_control, "VOLUNTEER_ASSIST_PAUSED", False)
     def test_each_pending_step_blocks_same_or_earlier_save(self):
         from tests.test_civilpower_manual_flow import CivilpowerManualFlowTests
         for marker in ("out", "in", "work_log"):

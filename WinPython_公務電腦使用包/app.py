@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 from flask import Flask, abort, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_from_directory, url_for
 
 from ambulance_bot.adapters import SITE_DEFINITIONS, SiteAutomationResult
-from ambulance_bot import auto_repair
+from ambulance_bot import auto_repair, worker_control as worker_policy
 from ambulance_bot.worker_control import local_entry_disabled
 from ambulance_bot.browser_case_selection import BrowserCaseSelectionStore
 from ambulance_bot.failure_evidence import collect_task_failure_evidence, store_task_failure_evidence
@@ -857,8 +857,12 @@ def task_form_url(*, anchor: str = "", notice: str = "") -> str:
 @serialized_task_creation
 def create_task():
     task_request = request_from_form(request.form)
-    hydrate_volunteer_assist_member(task_request)
+    blocked_assist = worker_policy.VOLUNTEER_ASSIST_PAUSED and task_request.volunteer_assist
+    if not blocked_assist:
+        hydrate_volunteer_assist_member(task_request)
     errors = validate_task_form(task_request)
+    if blocked_assist:
+        errors.insert(0, "救護義消協勤登打暫停，請重新確認表單後建立其他站別。")
     if errors:
         return render_task_form_from_request(
             task_request,
@@ -1011,7 +1015,16 @@ def update_task(task_id: str):
     if task_edit_is_locked(previous_payload):
         return task_edit_lock_message(previous_payload), 409
     task_request = request_from_form(request.form)
-    hydrate_volunteer_assist_member(task_request)
+    previous_request = AmbulanceReturnRequest.from_dict(previous_task)
+    if worker_policy.VOLUNTEER_ASSIST_PAUSED:
+        if task_request.volunteer_assist and not previous_request.volunteer_assist:
+            return "救護義消協勤登打暫停，請重新載入表單。", 409
+        # Disabled controls are omitted from the POST. Keep the original work log intact.
+        for field in ("volunteer_assist", "volunteer_assist_member_id", "volunteer_assist_member_name",
+                      "volunteer_assist_member_title", "volunteer_assist_member_unit"):
+            setattr(task_request, field, getattr(previous_request, field))
+    else:
+        hydrate_volunteer_assist_member(task_request)
     errors = validate_task_form(task_request, enforce_mileage_change_limit=False)
     if errors:
         return render_task_form_from_request(
@@ -1027,7 +1040,6 @@ def update_task(task_id: str):
             two_vehicle_available=form_flag_enabled(request.form.get("two_vehicle_available")) or task_request.two_vehicle,
             enforce_mileage_change_limit=False,
         ), 400
-    previous_request = AmbulanceReturnRequest.from_dict(previous_task)
     apply_vehicle_mileage_system_names(task_request, [
         {"label": entry.vehicle, "ppe_name": entry.mileage_system_name}
         for entry in previous_request.effective_vehicle_entries()
@@ -1157,6 +1169,8 @@ def task_site_run_redirect(task_id: str):
 def run_task_site(task_id: str, site_key: str):
     if site_key not in VALID_SITE_KEYS:
         abort(404)
+    if site_key == "volunteer_assist" and worker_policy.VOLUNTEER_ASSIST_PAUSED:
+        return "救護義消協勤登打暫停，未排入執行。", 409
     try:
         payload = store.get(task_id)
     except FileNotFoundError:
@@ -2394,17 +2408,42 @@ def _oa_delivery_unlocked(component: str, host: str, ack) -> dict:
         return {}
 
 
+_OA_MIN_GUI_VERSION = "2026.12.28.0157"
+
+
+def _oa_receipt_label(state: dict, gui: dict) -> str:
+    if not state:
+        return "尚未下達指令"
+    paused = state["policy"]["paused"]
+    same_station = gui.get("workstation") == state["workstation"]
+    version = gui.get("app_version") if same_station else None
+    if state["gui_applied"] and not (same_station and gui.get("fresh") and gui.get("alive")):
+        message = "值班台上次已回報套用，目前狀態待確認。"
+    elif state["gui_applied"]:
+        message = "值班台已套用，自動收通報已暫停。" if paused else "值班台已套用恢復指令。"
+    elif (paused and isinstance(version, str)
+          and re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{4}", version)
+          and version < _OA_MIN_GUI_VERSION):
+        message = (f"值班台最後回報版本 {version} 不支援暫停，自動收通報仍可能執行。"
+                   f"請更新至 {_OA_MIN_GUI_VERSION} 以上。暫停指令已保存，無須重按。")
+    else:
+        message = "值班台等待回報，尚未確認自動收通報已暫停。" if paused else "值班台等待回報。"
+    return message + ("　救護端已套用" if state["worker_applied"] else "　救護端等待回報")
+
+
 def oa_access_view(health: dict) -> dict:
     try:
         with _public_pc_report_lock:
             state = _read_oa_unlocked()
     except (OSError, ValueError):
-        return {"error": True, "label": "開關紀錄無法讀取，請檢查後台。"}
+        return {"error": True, "label": "開關紀錄無法讀取，請檢查後台。", "receipt_label": "無法確認套用狀態。"}
     policy = state.get("policy", {})
     paused = policy.get("paused", False)
+    gui = health.get("gui") or {}
     return {"revision": policy.get("revision", ""), "paused": paused,
             "label": ("已下達暫停" if paused else "已下達恢復") if state else "正常開放",
-            "workstation": state.get("workstation") or (health.get("gui") or {}).get("workstation", ""),
+            "receipt_label": _oa_receipt_label(state, gui),
+            "workstation": state.get("workstation") or gui.get("workstation", ""),
             "gui_applied": state.get("gui_applied", False), "worker_applied": state.get("worker_applied", False)}
 
 
@@ -8353,6 +8392,7 @@ def update_release_datetime(version: object, fallback: object = "") -> str:
 @app.context_processor
 def template_helpers() -> dict:
     return {
+        "volunteer_assist_paused": worker_policy.VOLUNTEER_ASSIST_PAUSED,
         "update_release_datetime": update_release_datetime,
         "event_datetime_label": event_datetime_label,
         "task_entry_asset_version": package_version(),

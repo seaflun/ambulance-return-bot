@@ -454,6 +454,11 @@ def run_civilpower_task(
     driver=None,
     verification_retry: bool = False,
 ) -> SiteAutomationResult:
+    if request.volunteer_assist and worker_control.VOLUNTEER_ASSIST_PAUSED:
+        return SiteAutomationResult(
+            "volunteer_assist", "民力系統", "volunteer_assist_waiting_confirmation",
+            "救護義消協勤自動登打已暫停，本次未登打，請核對既有紀錄後人工處理。",
+        )
     started_at = time.monotonic()
     active_driver = driver
     checkpoint = {}
@@ -645,6 +650,7 @@ def _oa_login_state(current):
             const dashboardReady = Array.from(document.querySelectorAll('#moduleBox_other')).some(visible);
             const codeField = Array.from(document.querySelectorAll('input:not([type="hidden"])')).some(el =>
                 visible(el) && (el.autocomplete === 'one-time-code'
+                    || el.id === 'ga_2fa_pincode' || el.name === 'ga_2fa_pincode'
                     || [el.name, el.id].some(name => /^(?:txt)?(?:otp|totp|mfa|2fa|onetimepassword)(?:code|token|input|[0-9])?$/i
                         .test((name || '').replace(/[-_]/g, '')))));
             const binding = /動態密碼綁定|新增\s*TOTP\s*動態密碼|掃描完畢請輸入動態碼|綁定完成[，,]?\s*即將導向主頁/i.test(text);

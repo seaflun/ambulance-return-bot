@@ -10978,6 +10978,59 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
                     self.assertEqual(auto_repair.return_monitor(
                         app_module.artifacts_dir, "fixture", prior["version"])["state"], "no_task")
 
+    def test_oa_pause_shows_old_gui_warning_until_upgrade_and_matching_receipt(self):
+        _, main = self._lifecycle_pair()
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        headers = {"X-Credential-Sync-Token": "sync-token"}
+        pulse = self._gui_heartbeat_payload(app_version="2026.12.27.2248")
+
+        def send():
+            reply = self.client.post("/api/sinposmart/heartbeat", headers=headers, json=pulse).get_json()
+            self.assertTrue(reply["accepted"])
+            return reply
+
+        def view():
+            return self.client.get("/api/sinposmart/health").get_json()["oa_access"]
+
+        send()
+        self.assertEqual(view()["receipt_label"], "尚未下達指令")
+        fields = dict(action="pause", workstation=pulse["workstation"], previous_revision="",
+                      csrf_token=app_module.remote_update_csrf_token(), admin_token="test-admin-token")
+        self.assertEqual(self.client.post("/admin/sinposmart/oa-access", data=fields).status_code, 302)
+        pulse["sequence"] += 1
+        command = send()["oa_access"]
+        self.post_worker_control({**main, "oa_access_ack": command})
+        pending = view()
+        self.assertEqual(pending["label"], "已下達暫停")
+        self.assertFalse(pending["gui_applied"])
+        for note in ("2026.12.27.2248", "自動收通報仍可能執行", "更新至 2026.12.28.0157 以上",
+                     "無須重按", "救護端已套用"):
+            self.assertIn(note, pending["receipt_label"])
+        html = self.client.get("/admin/sinposmart").get_data(as_text=True)
+        self.assertIn(pending["receipt_label"], html)
+        self.assertIn("text.textContent = view.receipt_label", html)
+
+        health = app_module.duty_gui_health_view()
+        for changes in ({"app_version": "未知"}, {"workstation": "OTHER-PC"}, {"app_version": "2026.12.29.1200"}):
+            with self.subTest(changes=changes), mock.patch.object(app_module, "duty_gui_health_view",
+                    return_value={**health, "gui": {**health["gui"], **changes}}):
+                self.assertIn("值班台等待回報", view()["receipt_label"])
+                self.assertNotIn("更新至", view()["receipt_label"])
+
+        pulse.update(app_version="2026.12.28.0157", instance_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                     process_started_at="2026-10-18T01:01:00+00:00", sequence=1)
+        self.assertEqual(send()["oa_access"], command)
+        self.assertIn("值班台等待回報，尚未確認自動收通報已暫停", view()["receipt_label"])
+        pulse.update(sequence=2, oa_access_ack=command)
+        self.assertEqual(send()["oa_access"], command)
+        self.assertIn("值班台已套用，自動收通報已暫停", view()["receipt_label"])
+        health = app_module.duty_gui_health_view()
+        for changes in ({"fresh": False}, {"workstation": "OTHER-PC"}, {"alive": False}):
+            with self.subTest(changes=changes), mock.patch.object(app_module, "duty_gui_health_view",
+                    return_value={**health, "gui": {**health["gui"], **changes}}):
+                self.assertIn("目前狀態待確認", view()["receipt_label"])
+                self.assertNotIn("自動收通報已暫停", view()["receipt_label"])
+
     def test_oa_access_toggle_requires_admin_and_tracks_only_matching_receipts(self):
         old, main = self._lifecycle_pair()
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
@@ -13609,6 +13662,21 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertEqual(latest["case_hash"], "scheduled-abc")
         self.assertEqual(latest["cases"][0]["case_id"], "scheduled-1")
 
+    def test_volunteer_pause_blocks_new_selection_and_old_page_submit_without_blocking_ems(self):
+        with mock.patch.object(app_module, "selected_case_for_task_entry", return_value=(self.valid_task_data(), False)):
+            body = self.client.get("/app").get_data(as_text=True)
+        self.assertRegex(body, r'id="volunteer-assist-toggle"[^>]* disabled')
+        self.assertIn("義消協勤登打暫停", body)
+        response = self.client.post("/tasks", data=self.valid_task_data(volunteer_assist="1"))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("義消協勤登打暫停", response.get_data(as_text=True))
+        created = self.client.post("/tasks", data=self.valid_task_data())
+        self.assertEqual(created.status_code, 302)
+        task_id = created.headers["Location"].rstrip("/").split("/")[-1]
+        self.assertFalse(self.store.get(task_id)["task"]["volunteer_assist"])
+        self.assertEqual(self.client.post(f"/tasks/{task_id}/sites/volunteer_assist/run").status_code, 409)
+
+    @mock.patch("ambulance_bot.worker_control.VOLUNTEER_ASSIST_PAUSED", False)
     def test_worker_roster_post_filters_consultants_and_populates_volunteer_assist_form(self):
         os.environ["WORKER_TOKEN"] = "test-token"
         member_id = roster_member_id("大園救護分隊", "隊員", "測試義消")
@@ -13644,6 +13712,7 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.client.set_cookie(app_module.SELECTED_CASE_PENDING_COOKIE, "1")
         body = html.unescape(self.client.get("/app").data.decode("utf-8"))
         self.assertIn('id="volunteer-assist-toggle"', body)
+        self.assertNotIn("義消協勤登打暫停", body)
         self.assertIn("<h2>民力系統</h2>", body)
         self.assertNotIn("民力系統(測試中)", body)
         self.assertIn(">救護義消協勤<", body)
@@ -13947,6 +14016,13 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
             'value="civilpower-legacy-member" data-name="江尚諭" data-title="隊員" data-unit="大園救護分隊" selected',
             body,
         )
+        self.assertIn("義消協勤登打暫停", body)
+        edited = self.client.post(f"/tasks/{task_request.task_id}/edit", data=self.valid_task_data())
+        self.assertEqual(edited.status_code, 302)
+        saved = self.store.get(task_request.task_id)["task"]
+        for key in task:
+            if key.startswith("volunteer_assist"):
+                self.assertEqual(saved[key], task[key])
 
     def test_civilpower_preferences_sync_and_prioritize_names_in_ems_form(self):
         os.environ["WORKER_TOKEN"] = "test-token"
