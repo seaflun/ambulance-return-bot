@@ -1323,7 +1323,9 @@ class OvertimeQueryTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         app = Flask("overtime-test", static_folder=None)
-        web.install_overtime(app, lambda: Path(self.folder), lambda: None, lambda: False)
+        self.gui_allowed = False
+        web.install_overtime(app, lambda: Path(self.folder), lambda: None, lambda: self.gui_allowed)
+        self.client = app.test_client()
         self.enterContext(mock.patch.object(web, "closing", nullcontext))
         self.enterContext(mock.patch.object(web, "sqlite3", wraps=sqlite3))
         web.sqlite3.Row = sqlite3.Row
@@ -1336,6 +1338,76 @@ class OvertimeQueryTests(unittest.TestCase):
             pass
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
+
+    def test_personal_review_does_not_claim_or_signal_worker(self):
+        import time
+        payload = dict(action="personalOfficeRule", name="甲", month="116-01")
+        def request():
+            return self.client.post("/api/sinposmart/overtime", json=payload)
+        self.assertEqual(request().status_code,403)
+        self.gui_allowed = True
+        folder = Path(self.folder)/"overtime"/"maintenance"
+        folder.mkdir(parents=True, exist_ok=True)
+        marker = folder/"deploy.hold"
+        marker.write_text("a"*32+" "+str(int(time.time())+120), encoding="ascii")
+        self.assertEqual(request().status_code,409)
+        self.assertFalse(list(folder.glob("*.ready")))
+        marker.write_text("a"*32+" 1", encoding="ascii")
+        with self.db:
+            self.db.execute("INSERT INTO team (id,state,month) VALUES (1,'writing','116-01')")
+        self.assertEqual(request().status_code,409)
+        with self.db:
+            self.db.execute("UPDATE team SET state='queued'")
+        self.statements.clear()
+        self.assertEqual(request().status_code,200)
+        self.assertEqual(self.db.execute("SELECT state FROM team").fetchone()[0], "queued")
+        self.assertFalse(any(q.strip().upper().startswith(("UPDATE ", "INSERT ", "DELETE "))
+                             for q in self.statements))
+
+    def test_personal_office_rule(self):
+        from ambulance_bot.overtime_worker_dispatch import office_rule
+        folder = Path(self.folder)/"overtime"
+        folder.mkdir(exist_ok=True)
+        (folder/"office_calendar.json").write_text('{"116-01":[2,4]}', encoding="utf8")
+        adjacent = {"甲":{"previous":["補"]*31}, "乙":{"following":["公"]*28}}
+        with mock.patch("ambulance_bot.overtime_worker_results.adjacent_rows", return_value=adjacent):
+            self.assertEqual(office_rule(self.db,"116-01",folder)["adjacent"], adjacent)
+            one = self.web.personal_office_rule(self.db, dict(month="116-01", name="甲"), folder)
+            self.assertEqual(one["rule"], dict(month="116-01", red=[2,4], minimum=7,
+                                               previous=adjacent["甲"]["previous"], following=None))
+            self.assertNotIn("乙",str(one))
+
+    def test_personal_rest_review(self):
+        import hashlib
+        from werkzeug.exceptions import Conflict
+        web=self.web
+        data=dict(month="116-01",name="甲",no=8,digest=hashlib.sha256(b"fixture").hexdigest())
+        person=dict(name="甲",number="8",role="隊員",personId="a"*32,top=["休2","休2"],lower=["","公2"],
+                    workdays=2,rest_total=4,moves=[],warnings=[],details={
+                        str(d):[["休息","08–10","2",""]] for d in (1,2)})
+        result=dict(people=[person],rule=dict(member=2,extra=0))
+        self.db.execute("INSERT INTO months VALUES('116-01','job','done','',1,'{}','{}',7,'')")
+        folder=Path(self.folder)/"overtime"
+        folder.mkdir(exist_ok=True)
+        (folder/"rest_sheet.txt").write_text("a"*25,encoding="utf8")
+        with mock.patch.multiple(web,safe_result=mock.Mock(return_value=result),
+                book_list=mock.Mock(return_value=("book",["book"],folder)),
+                book_bytes=mock.Mock(return_value=b"fixture"),
+                book_roster=mock.Mock(return_value=[(8,"甲",{1:[12,13],2:[10,11]})]),
+                rest_edges=mock.Mock(return_value={"2027-02-01":{"甲":[8,9],"乙":[12,13]}})):
+            def review(**extra):
+                return web.personal_rest_review(self.db,{**data,**extra},1,folder)
+            out=review()
+            self.assertEqual([i["day"] for i in out["review"]],[1])
+            self.assertEqual(out["review"][0]["hours"],[12,13])
+            self.assertNotIn("personId",out["review"][0])
+            self.assertNotIn("乙",str(out))
+            for kw in (dict(no=9),dict(name="乙"),dict(digest="0"*64)):
+                with self.assertRaises(Conflict):
+                    review(**kw)
+            person["warnings"]=["休息異動表未核實"]
+            with self.assertRaises(Conflict):
+                review()
 
     def test_excel_only(self):
         from ambulance_bot.overtime_worker_results import finish_month_job

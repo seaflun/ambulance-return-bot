@@ -93,7 +93,7 @@ from .overtime_rules import (
     valid_attendance_dates,
     valid_result,
 )
-from .overtime_worker_dispatch import TEAM_WAITING_ACK, record_worker_state, claim_worker_job
+from .overtime_worker_dispatch import TEAM_WAITING_ACK, record_worker_state, claim_worker_job, office_rule
 from .overtime_worker_results import adjacent_rows, saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
 
 
@@ -418,6 +418,55 @@ def rest_edges(db,month):
         except (WorkbookProblem,HTTPException,OSError,ValueError,TypeError,KeyError,IndexError,BadZipFile):
             continue
     return edges
+
+
+def personal_office_rule(db, data, folder):
+    month, name = data.get("month"), data.get("name")
+    if (not isinstance(month, str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
+            or not isinstance(name, str) or not name.strip()):
+        abort(400)
+    rule = office_rule(db, month, folder)
+    edges = rule.pop("adjacent").get(name, {})
+    rule.update(previous=edges.get("previous"), following=edges.get("following"))
+    return dict(name=name, rule=rule)
+
+
+def personal_rest_review(db, data, now, folder):
+    """Use the same reviewed month as smart correction, without claiming a Worker job."""
+    month, name, no = data.get("month"), data.get("name"), data.get("no")
+    if (not isinstance(month, str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month)
+            or type(no) is not int or no <= 0 or not isinstance(name, str) or not name.strip()
+            or not isinstance(data.get("digest"), str) or not re.fullmatch("[0-9a-f]{64}", data["digest"])):
+        abort(400)
+    row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+    saved = safe_result(row) if correction_source(row) else None
+    if not saved:
+        abort(409)
+    matches = [p for p in saved["people"] if p["name"] == name or str(p["number"]) == str(no)]
+    if (len(matches) != 1 or matches[0]["name"] != name or str(matches[0]["number"]) != str(no)
+            or any(w.startswith("休息異動表") for w in matches[0].get("warnings", []))):
+        abort(409)
+    source = folder / "rest_sheet.txt"
+    key = source.read_text("utf-8-sig").strip() if source.is_file() else ""
+    if not re.fullmatch(r"[\w-]{20,128}", key):
+        abort(409)
+    selected, files, path = book_list(db, month)
+    if selected not in files:
+        abort(409)
+    raw = book_bytes(path, selected)
+    if hashlib.sha256(raw).hexdigest() != data["digest"]:
+        abort(409)
+    plans = book_roster(raw, month, with_hours=True)
+    if [(n, label) for n, label, _ in plans if label == name or n == no] != [(no, name)]:
+        abort(409)
+    candidates = correction_items(saved["people"], plans, "rest", int(month[:3]), saved.get("rule"),
+                                  open_month=current_duty_month(month, now), closed=month < fire_month(now),
+                                  expanded=True)
+    review = [{k:v for k,v in item.items() if k not in ("personId", "label")}
+              for item in candidates.values() if item["no"] == no and item["name"] == name]
+    edges = {stamp:{name:people[name]} for stamp, people in rest_edges(db, month).items() if name in people}
+    return dict(month=month, no=no, name=name, digest=data["digest"], role=matches[0]["role"],
+                review=review, restSheet=key, restEdges=edges, rule=annual_rule(db, month))
 
 
 def rebuild_audit(db, path, folder):
@@ -2307,6 +2356,19 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             abort(403)
         data = body(1048576)
         now = int(time.time())
+        if data.get("action") in ("personalRestReview", "personalOfficeRule"):
+            with transaction(read_at=now, snapshot_only=True) as db:
+                folder = storage()/"overtime"
+                if deployment_hold(db, folder/"maintenance", now, signal_ready=False):
+                    abort(409)
+                if data["action"] == "personalOfficeRule":
+                    result = personal_office_rule(db, data, folder)
+                else:
+                    result = personal_rest_review(db, data, now, folder)
+                if db.execute("SELECT 1 FROM team WHERE month=? AND state IN ('confirmed','writing')",
+                              (data["month"],)).fetchone():
+                    abort(409)
+                return response(**result)
         with transaction() as db:
             expire(db, now)
             team = team_row(db, now)

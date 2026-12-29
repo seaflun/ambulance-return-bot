@@ -128,7 +128,7 @@ def attachment_target(person,day):
             and bool(refs[0].get("source")) and any("公假" in e[0] for e in person["details"].get(str(day),[])))
 
 
-def deployment_hold(db,folder,now):
+def deployment_hold(db,folder,now,*,signal_ready=True):
     """Check the NAS operator hold inside the same transaction as worker claims."""
     marker=folder/"deploy.hold"
     try:
@@ -139,6 +139,8 @@ def deployment_hold(db,folder,now):
             return False
     except (ValueError,OSError):
         return False
+    if not signal_ready:
+        return True
     active=(db.execute("SELECT 1 FROM team WHERE state IN ('previewing','writing')").fetchone()
             or db.execute("SELECT 1 FROM months WHERE state='running'").fetchone()
             or db.execute("SELECT 1 FROM query_worker WHERE state IN ('busy','updating')").fetchone()

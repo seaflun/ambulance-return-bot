@@ -15,6 +15,16 @@ from .overtime_rules import bind_current, safe_result, stop_settings, stop_balan
 TEAM_WAITING_ACK = "等待公務機確認接收校正資料"
 
 
+def office_rule(db, period, folder):
+    from .overtime_worker_results import adjacent_rows
+    try:
+        red = json.loads((folder/"office_calendar.json").read_bytes())[period]
+    except (OSError,ValueError,TypeError,KeyError):
+        red = None
+    return dict(month=period, red=red, minimum=hour_limits(db,period).get("leaveDays",7),
+                adjacent=adjacent_rows(db,period))
+
+
 def record_worker_state(db, data, now, team, hold, *, worker_release, response):
     pid, version, state = (data.get(k) for k in ("pid","version","state"))
     if (type(pid) is not int or not 0 <= pid <= 4294967295
@@ -211,13 +221,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 extra.update(smart=True,digest=smart["digest"])
         if team["mode"] in ("initial","sheetInitial","revision"):
             period = team["month"]
-            try:
-                red = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())[period]
-            except (OSError,ValueError,TypeError,KeyError):
-                red = None
-            from .overtime_worker_results import adjacent_rows
-            extra["officeRule"] = dict(month=period,red=red,minimum=hour_limits(db,period).get("leaveDays",7),
-                                       adjacent=adjacent_rows(db,period))
+            extra["officeRule"] = office_rule(db, period, storage()/"overtime")
             if revision and smart:
                 extra["officeRule"]["allowFutureSwap"]=True
                 if "cutoff" in bundle:
