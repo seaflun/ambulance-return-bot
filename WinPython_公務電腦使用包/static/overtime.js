@@ -2351,12 +2351,12 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([day,bodyText,date,label,edits],i)=>{
+      rows.forEach(([day,bodyText,date,label,edits,inferred],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         const actions=el("div",undefined,"noteActions");
-        if(!edits&&bodyText.startsWith("停休")&&estimatedStop(r.p,day))actions.append(el("small","工時推算"));
+        if(inferred)actions.append(el("small","工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
         else if(label?.ref)editAnnotation(actions,r.p,label);
         if(actions.childElementCount){

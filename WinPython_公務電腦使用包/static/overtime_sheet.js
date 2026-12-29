@@ -363,10 +363,13 @@ function monthlyEvents(p,month,plan,reasons,through){
     events.push(event);
     if(out)out.push(date(d)+" "+body);
   }
-  function stop(d,h,t,why,use){
+  function stop(d,h,t,why,use,inferred=false){
     const span="("+(t||"時段待核")+")", reason=why||"事由待補";
-    stops.push({day:d,time:date(d)+span,reason,use});
+    const estimated=inferred||!!estimatedStop(p,d);
+    stops.push({day:d,time:date(d)+span,reason,use,inferred:estimated});
     record(d,"停休"+(h||"待核")+"小時"+span+"   "+reason+"("+use+")");
+    // Keep the badge on this event only, outside the text copied to the duty system.
+    if(estimated)events.at(-1)[5]=true;
   }
   p.top.forEach((upper,i)=>{
     const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
@@ -429,8 +432,7 @@ function monthlyEvents(p,month,plan,reasons,through){
         entries.forEach(([,t,n,why],index)=>{
           // A pending sibling must not hide a uniquely matched official statistic.
           const part=p.caseUses?.[d]?.[index];
-          stop(d,n,period(t),stopReason(why),part?part+n+"小時":use(n));
-          stops.at(-1).inferred=!!p.stopEstimate?.cases?.[d]?.[index];
+          stop(d,n,period(t),stopReason(why),part?part+n+"小時":use(n),!!p.stopEstimate?.cases?.[d]?.[index]);
         });
       }else stop(d,h,period(entries[0]?.[1]),stopReason(entries[0]?.[3]),use(h));
     }
@@ -720,8 +722,17 @@ function reconcileHours(p,settings,redDays){
     const observed=p[field==="服勤"?"duty_hours":"overtime_hours"];
     if(value==null||observed==null||value===observed)continue;
     const delta=Math.abs(observed-value), hints=new Set();
+    const confirmed=new Set();
+    if(field==="超勤"){
+      for(const [d,uses] of Object.entries(p.caseUses||{})){
+        if(p.stats[d]?.length&&uses.every(Boolean)&&!p.stopEstimate?.cases?.[d]?.some(Boolean))
+          confirmed.add(Number(d));
+      }
+      if(confirmed.size)lines.push([...confirmed].join("、")+" 日停休依正式統計計算，超勤相差 "+delta+" 小時，請核對勤務系統總時數。");
+    }
     p.top.forEach((code,i)=>{
       for(const [,kind,n] of code.matchAll(/(停|休|公|□|●|補|△)(\d+)/g)){
+        if(kind==="停"&&confirmed.has(i+1))continue;
         if(+n===delta)hints.add((i+1)+"日"+({停:"停休用途",休:"休息登打",公:"公假工時","□":"公假另計","●":"公假扣回"}[kind]||"小時假"));
       }
       if(code==="連補"&&delta===compCredit-officeCredit)hints.add((i+1)+"日連補折抵");

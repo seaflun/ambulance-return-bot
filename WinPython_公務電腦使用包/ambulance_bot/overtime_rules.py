@@ -153,6 +153,7 @@ def stop_settings(db,month,people):
                 slots=[stop_slots(r[1],int(r[2])) for r in detail]
                 if not all(slots) or len({h for piece in slots for h in piece})!=total:
                     continue
+                matched_stats=matched_stop_uses(stats,[int(r[2]) for r in detail])
                 for index,entry in enumerate(detail):
                     case_ref=hashlib.sha256(json.dumps([identity,index,entry]).encode()).hexdigest()
                     case_use,rev=saved.get(case_ref,("",0))
@@ -161,7 +162,8 @@ def stop_settings(db,month,people):
                     matched=[a[1] for a in approvals if len(a)>2 and stop_slots(a[2],a[0])==slots[index]]
                     official=stop_paid(stats,total)
                     conflict=bool(case_use and ((approvals and matched!=[case_use]) or
-                        (stats and official!=(total if case_use=="超勤加班費" else 0) and not matched)))
+                        (stats and official!=(total if case_use=="超勤加班費" else 0)
+                         and matched_stats.get(index)!=case_use and not matched)))
                     yield person,key,dict(ref=case_ref,revision=rev,hours=int(entry[2]),use=case_use,span=entry[1],
                                           index=index,conflict=conflict,fallback=not stats and not approvals)
                 continue
@@ -376,7 +378,7 @@ def stop_balance(p, limits):
         paid = stop_paid(stats,total)
         partial = {}
         if stats and paid is None:
-            partial = partial_stop_uses(stats,[int(e[2]) for e in entries])
+            partial = matched_stop_uses(stats,[int(e[2]) for e in entries])
             if not partial or approvals:
                 return None
         if approvals:
@@ -437,9 +439,29 @@ def unique_uses(hours, target):
         return ["補休" if mask & (1<<i) else "超勤加班費" for i in range(len(hours))]
 
 
-def partial_stop_uses(stats,hours):
-    """Match a partial daily statistic to whole events only, independent of row order."""
-    if len(stats)!=1 or len(stats[0])!=2 or len(hours)<2:
+def matched_stop_uses(stats,hours):
+    """Match separate rows by duration or a partial daily subtotal by unique subset."""
+    if not stats or len(hours)<2 or len(stats)>len(hours):
+        return {}
+    if len(stats)>1:
+        # The statistics have no time of day. Equal lengths are interchangeable
+        # only if every event of that length is covered with the same purpose.
+        by_hours={}
+        for row in stats:
+            if len(row)!=2:
+                return {}
+            h,paid=row
+            if type(h)!=int or h<=0 or type(paid)!=int or paid not in (0,h):
+                return {}
+            by_hours.setdefault(h,[]).append(paid)
+        matched={}
+        for h,amounts in by_hours.items():
+            if hours.count(h)!=len(amounts) or len(set(amounts))!=1:
+                return {}
+            use="超勤加班費" if amounts[0] else "補休"
+            matched.update((i,use) for i,n in enumerate(hours) if n==h)
+        return matched
+    if len(stats[0])!=2:
         return {}
     total,paid=stats[0]
     if type(total)!=int or not 0<total<sum(hours) or stop_paid(stats,total) is None:
@@ -488,7 +510,9 @@ def estimate_stops(p, limits, *, pending=None):
 
 def project_stops(db, month, people, limits):
     """Use current rules and manual choices without storing deductions as official evidence."""
-    copies = [dict(p) for p in people]
+    # A refreshed snapshot supersedes the entire previous projection.
+    derived = {"stopEstimate","caseUses","stopChoices","stopCases"}
+    copies = [{k:v for k,v in p.items() if k not in derived} for p in people]
     for person,key,choice in stop_settings(db,month,copies):
         if "index" in choice:
             person.setdefault("stopCases",{}).setdefault(key,[]).append(choice)
@@ -521,7 +545,7 @@ def project_stops(db, month, people, limits):
                 continue
             stats=person["stats"].get(key,[])
             paid=stop_paid(stats,total)
-            partial=partial_stop_uses(stats,hours)
+            partial=matched_stop_uses(stats,hours)
             if stats and not partial:
                 uses=unique_uses(hours,total-paid) if paid is not None else None
             else:
@@ -581,7 +605,7 @@ def stop_entries(p, day, plan):
     conflict = bool(choice.get("conflict") or lower!=top or invalid)
     reported = stop_paid(stats,total)
     cases=p.get("caseUses",{}).get(k,[])
-    partial=partial_stop_uses(stats,[h for _,h,_ in parsed]) if cases and not approvals else {}
+    partial=matched_stop_uses(stats,[h for _,h,_ in parsed]) if cases and not approvals else {}
     if stats and reported is None and not partial:
         flags.append("統計時數不符")
         conflict = True

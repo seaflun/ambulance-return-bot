@@ -900,9 +900,8 @@ class OvertimeConcurrencyTests(unittest.TestCase):
 
 
 class StopReportTests(unittest.TestCase):
-    def test_partial_stop_statistics_keep_official_and_estimate_only_missing_case(self):
+    def split_stop_month(self):
         import sqlite3
-        from ambulance_bot.overtime_rules import project_stops,stop_entries
         db=self.enterContext(contextlib.closing(sqlite3.connect(":memory:")))
         db.execute("CREATE TABLE monthly_annotations(month,ref,text,revision)")
         day=["○"]*31
@@ -915,6 +914,39 @@ class StopReportTests(unittest.TestCase):
         raw=dict(self.p,top=day,lower=lower,basic_hours=176,duty_hours=269,overtime_hours=106,
                  workdays=12,rest_total=26,pending=[28],stats={"2":[[1,0]],"13":[[3,3]],"28":[[1,1]]},
                  details={"2":[one],"13":[["停休","18–21","3","勤務"]],"28":[one,two]})
+        return db,raw,one,two
+
+    def test_formal_statistics_replace_estimates_per_case_and_reconcile_total(self):
+        from ambulance_bot.overtime_rules import project_stops
+        db,raw,one,two=self.split_stop_month()
+        previous=project_stops(db,"115-12",[raw],{})[0]
+        for rows,uses,paid in (([[1,1],[2,2]],["超勤加班費","超勤加班費"],6),
+                               ([[2,0],[1,1]],["超勤加班費","補休"],4),
+                               ([[1,0],[2,2]],["補休","超勤加班費"],5),
+                               ([[3,3]],["超勤加班費","超勤加班費"],6)):
+            with self.subTest(rows=rows):
+                changed=dict(previous,stats={**raw["stats"],"28":rows},pending=[28])
+                current=project_stops(db,"115-12",[changed],{})[0]
+                self.assertEqual(current["pending"],[])
+                self.assertEqual(current["caseUses"]["28"],uses)
+                self.assertNotIn("stopEstimate",current)
+                self.data.update(queried="2026-12-29T09:30:31",people=[current])
+                report=self.report()
+                self.assertEqual([report[k] for k in ("count","hours","paid","comp","pending")],[4,7,paid,7-paid,0])
+                self.assertEqual([r["use"] for r in report["rows"][-2:]],uses)
+                self.assertFalse(any("推算" in r["source"] or r["warning"] for r in report["rows"][-2:]))
+        self.assertEqual(previous["caseUses"]["28"],["超勤加班費","補休"])
+        self.assertIn("stopEstimate",previous)
+        for rows in ([[1,1],[2,None]],[[1,1],[2,1]],[[1,1],[1,1]],[[1,1],[2,2],[2,2]]):
+            changed=dict(previous,stats={**raw["stats"],"28":rows})
+            unresolved=project_stops(db,"115-12",[changed],{})[0]
+            self.assertIn(28,unresolved["pending"])
+            self.assertNotIn("28",unresolved.get("caseUses",{}))
+            self.assertNotIn("stopEstimate",unresolved)
+
+    def test_partial_stop_statistics_keep_official_and_estimate_only_missing_case(self):
+        from ambulance_bot.overtime_rules import project_stops,stop_entries
+        db,raw,one,two=self.split_stop_month()
         def read(**updates):
             return project_stops(db,"115-12",[dict(raw,**updates)],{})[0]
         checked=read()

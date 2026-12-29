@@ -1020,9 +1020,29 @@ test("同日部分統計分別標示已知和工時推算，缺解不取消已�
   const checks=stopChecks(r.p,1,r.stops,3);
   assert.doesNotMatch(checks[0],/推算/);
   assert.match(checks[1],/補休 2 小時（工時推算）/);
+  assert.deepEqual(noteRows(r).filter(row=>row[1].startsWith("停休")).map(row=>!!row[5]),[false,true]);
+  assert.doesNotMatch(notesText([r]),/工時推算/);
+  const single=run({...day,top:["○停1","休2","○"],lower:["停1","",""],details:{1:[day.details[1][0]]},
+    stats:{},stopEstimate:{comp:1,paid:0,days:{1:"補休"}}});
+  assert.equal(noteRows(single).find(row=>row[1].startsWith("停休"))[5],true);
+  assert.match(stopChecks(single.p,1,single.stops,3)[0],/補休 1 小時（工時推算）/);
   const partial=run({...day,pending:[1],caseUses:{1:["超勤加班費",""]}});
   assert.deepEqual(partial.stops.map(s=>s.use),["超勤加班費1小時","用途待核"]);
   assert.equal(partial.calc.overtime,null);
+});
+
+test("分列核定取代補休推算，原超勤少兩小時仍保留正式用途並提醒",()=>{
+  const day={top:["○停1停2","休2","○"],lower:["停1停2","",""],basic_hours:16,duty_hours:25,
+    details:{1:[["停休","08–09","1","火警"],["停休","14–16","2","救護"]]},stats:{1:[[2,2],[1,1]]},
+    caseUses:{1:["超勤加班費","超勤加班費"]}};
+  const result=run({...day,overtime_hours:7});
+  assert.equal(result.calc.overtime,9);
+  assert.deepEqual(result.stops.map(s=>s.use),["超勤加班費1小時","超勤加班費2小時"]);
+  assert.doesNotMatch(stopChecks(result.p,1,result.stops,3).join(""),/推算|待核/);
+  assert.match(result.calc.differences.join(""),/超勤少2小時，試算9/);
+  assert.match(result.calc.lines.join(""),/1 日停休依正式統計計算，超勤相差 2 小時/);
+  assert.doesNotMatch(result.calc.lines.join(""),/1日停休用途/);
+  assert.equal(run({...day,overtime_hours:9}).calc.differences.length,0);
 });
 
 test("推算僅有整月分配時顯示總數，個別日期與用途仍待核",()=>{
