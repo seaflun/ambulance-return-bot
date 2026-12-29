@@ -735,6 +735,8 @@ test("overtime keeps the desktop layout on narrow screens without limiting zoom"
   assert.match(viewport,/\bwidth=1440\b/);
   assert.doesNotMatch(viewport,/initial-scale|maximum-scale|user-scalable=no/);
   assert.match(css,/@media screen\s*\{\s*body\s*\{\s*min-width:\s*1440px/);
+  const preview=css.match(/\.dutyScroll\s*\{([^}]*)\}/g).join("");
+  assert.doesNotMatch(preview,/(?:^|[;{])\s*(?:(?:max-)?height\s*:|overflow(?:-y)?\s*:\s*(?:auto|scroll|hidden))/);
   // The login screen has its own compact layout. The workspace stays desktop-sized.
   assert.doesNotMatch(css.replace(/@media screen and \(max-width:620px\)\{(?:\s*body:has\(#workspace\[hidden\]\)[^{]+\{[^}]*\})+\s*\}/g,""),/@media[^{]*max-width/);
 });

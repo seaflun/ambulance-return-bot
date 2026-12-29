@@ -544,9 +544,8 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #preview td{vertical-align:middle;height:76px}
 #preview tr:hover,#days tr:not(.warn):hover{background:#16324d}
 #days tr.warn:focus-within{background:var(--warn)}
-#daily,#report,.dutyScroll{scrollbar-color:#45647e var(--field)}
+#daily,#report{scrollbar-color:#45647e var(--field)}
 #dutySummary tr:hover td{background:#ffffff06}
-#dutySummary .dutyScroll{scroll-padding:60px 8px 8px 150px}
 #preview .personLink{font-size:15px}
 #preview:not(.notesTable) th:last-child{width:26%}
 #preview:not(.notesTable) th:nth-child(6){width:22%}
@@ -607,13 +606,14 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #teamSections { margin:12px 0; width:100%; height:auto; flex-wrap:nowrap; }
 #teamSections button:enabled:hover:not([aria-pressed=true]),.dutySegment button:enabled:hover:not([aria-pressed=true]) { background-color:var(--tint); color:white; }
 #teamSections button,.dutySegment button { flex:1; border:none; min-height:36px; white-space:nowrap; background:transparent; color:var(--muted); padding:6px 16px; border-radius:10px; }
-.dutyScroll { max-height:65vh; overflow:auto; border:1px solid var(--line); border-radius:14px; }
+.dutyScroll { border:1px solid var(--line); border-radius:14px; }
 #dutySummary table { table-layout:fixed; width:100%; min-width:1150px; border-collapse:separate; border-spacing:0; }
 #dutySummary :is(th,td) { position:static; padding:4px 1px; text-align:center; white-space:nowrap; font-size:14px; }
 #dutySummary th { background:var(--panel); color:var(--ink); }
 #dutySummary thead th { position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; }
 #dutySummary tr th:first-child { position:sticky; left:0; width:145px; z-index:1; border-right:1px solid var(--line); }
-#dutySummary thead tr th:first-child { z-index:3; }
+#dutySummary thead tr th:first-child { z-index:3; border-top-left-radius:13px; }
+#dutySummary thead tr th:last-child { border-top-right-radius:13px; }
 #dutySummary thead small { display:block; font-size:12px; }
 #dutySummary .holiday,#dutySummary .holiday small { color:var(--bad); }
 #dutySummary .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }

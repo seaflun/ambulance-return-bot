@@ -1304,7 +1304,6 @@ function renderDutySummary(report){
       "本次 GSheet 基準未能核對，僅顯示勤務資料。","opWarn"));
   }
   const scroll=el("div",undefined,"dutyScroll"),table=el("table"),tr=el("tr"),thead=el("thead"),body=el("tbody");
-  scroll.tabIndex=0;
   table.setAttribute("aria-label",period+" 勤務第一列");
   tr.append(el("th","番號　姓名"));
   const length=people[0]?.top.length||0;
