@@ -108,6 +108,9 @@ class NoticeCollectionBackendTests(unittest.TestCase):
                 self.assertEqual(view["next_check_at"], "")
             if code == "unconfirmed-private":
                 self.assertEqual(view["error"], "驗證未完成，原因待確認。")
+                self.assertNotIn("error_code", stored["snapshot"]["notice_collection"])
+                self.assertNotIn("error_code", view)
+                self.assertNotIn("error_code", view["history"][0])
         self.put(self.event(run=5, reported="2026-10-22T09:05:00+08:00", records=[self.record()]))
         recovered = self.view(now=datetime(2026, 10, 22, 9, 5, tzinfo=backend.TAIPEI_TIMEZONE))
         self.assertEqual(recovered["state"], "success")
@@ -562,6 +565,28 @@ class NoticeCollectionBackendTests(unittest.TestCase):
                 future = self.view(workstation=station, now=datetime(2026, 10, 22, 9, 10, tzinfo=backend.TAIPEI_TIMEZONE))
                 self.assertEqual((future["state"], future["status_label"]), ("uncertain", "回報時間待確認"))
                 self.assertEqual((future["today_count"], future["shift_count"]), (1, 1))
+
+    def test_notice_verification_failures_keep_only_approved_codes_and_fixed_messages(self):
+        messages = {
+            "mfa_unconfirmed": "入口網驗證畫面無法確認，已停止自動登入。",
+            "mfa_required": "入口網要求二階段認證，已停止自動登入，請由授權人員處理。",
+            "oa_access_paused": "入口網自動作業已暫停，請等候管理人員恢復。",
+            "login_target_mismatch": "登入頁來源或路徑不符，未填入任何帳號密碼。",
+            "account_mismatch": "通報頁登入身分不符，僅允許新坡分隊公務信箱。",
+            "list_wait_timeout": "未讀列表尚未完成載入或資料不完整，已停止本輪收取。",
+        }
+        for index, (code, message) in enumerate(messages.items(), 1):
+            with self.subTest(code=code):
+                raw = self.event(run=index, station=code, state="failed", verification_only=True,
+                                 error_stage="login", error_code=code, message="private text must not survive",
+                                 **{field: None for field in backend.NOTICE_COUNT_FIELDS})
+                report = self.put(raw)["snapshot"]["notice_collection"]
+                self.assertEqual((report.get("error_code"), report["message"]), (code, message))
+                view = self.view(workstation=code)
+                self.assertEqual(view["status_label"], "登入驗證失敗")
+                for item in (view, view["history"][0]):
+                    self.assertEqual((item.get("error_code"), item["error"]), (code, message))
+                self.assertNotIn("private text", json.dumps(view))
 
     def test_browser_startup_timeout_reports_do_not_claim_website_authentication_attempt(self):
         for index, code in enumerate(("browser_driver_resolution_timeout", "browser_driver_service_timeout",

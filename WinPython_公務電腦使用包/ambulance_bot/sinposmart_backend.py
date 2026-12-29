@@ -1931,6 +1931,9 @@ NOTICE_REASONS = {
 }
 NOTICE_ERROR_MESSAGES = {
     "publication_invalid": "通報公布日期時間或已讀狀態無法確認，補查尚未完成。",
+    "oa_access_paused": "入口網自動作業已暫停，請等候管理人員恢復。",
+    "mfa_required": "入口網要求二階段認證，已停止自動登入，請由授權人員處理。",
+    "mfa_unconfirmed": "入口網驗證畫面無法確認，已停止自動登入。",
     "oa_ocr_unavailable": "通報驗證碼辨識元件未就緒，請確認公務電腦執行環境。",
     "oa_captcha_not_ready": "通報驗證碼圖片尚未完整載入，未送出登入。",
     "oa_captcha_unrecognized": "通報驗證碼未能辨識，未送出登入。",
@@ -2310,6 +2313,8 @@ def build_notice_collection_view(events: list[dict[str, Any]], calendar_day: str
                             "status_class": "running" if startup_waiting else NOTICE_STATUS[row_report["state"]][1],
                             "new_count": None if startup_waiting or row_report.get("verification_only") else len(new_rows),
                             "error": row_report["message"], "records": new_rows})
+            if "error_code" in row_report:
+                history[-1]["error_code"] = row_report["error_code"]
     for key, row in manual_ledger.items():
         if key in ledger and not ledger[key].get("published_at"):
             ledger[key]["published_at"] = row["published_at"]
@@ -2396,8 +2401,10 @@ def build_notice_collection_view(events: list[dict[str, Any]], calendar_day: str
                                          "尚未嘗試登入（瀏覽器忙碌）" if state == "waiting" else "本輪登入驗證未完成")
         if not latest["complete"]:
             view.update(state="uncertain", status_label="驗證回報格式待確認", status_class="attention")
-    if latest["complete"] and report.get("error_code") in NOTICE_BROWSER_STARTUP_CODES:
-        view["authentication_label"] = "本輪尚未進入網站登入"
+    if latest["complete"] and "error_code" in report:
+        view["error_code"] = report["error_code"]
+        if report["error_code"] in NOTICE_BROWSER_STARTUP_CODES:
+            view["authentication_label"] = "本輪尚未進入網站登入"
     if latest["at"] > current + timedelta(minutes=5):
         view.update(state="uncertain", status_label="回報時間待確認", status_class="attention")
         if (not (report.get("verification_only") or report.get("error_code") == "browser_startup_waiting")
