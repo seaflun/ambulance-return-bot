@@ -334,7 +334,11 @@
         </div>
         <div class="civilpower-query">
           <span class="mileage-query-message" aria-live="polite" title="{{ civilpower_roster.manual_query_message }}">{{ civilpower_roster.manual_query_message }}</span>
+          {% if roster_paused %}
+          <button class="mileage-query-button" type="button" disabled>義消名冊更新暫停</button>
+          {% else %}
           <button class="mileage-query-button" type="submit" formaction="/admin/civilpower-roster/query" formmethod="post"{% if civilpower_roster.manual_query_active %} disabled aria-busy="true"{% endif %}>{{ "查詢中…" if civilpower_roster.manual_query_active else "查詢義消名冊" }}</button>
+          {% endif %}
         </div>
       </div>
       {% set frequent_member_ids = frequent_civilpower_member_ids | default([]) %}

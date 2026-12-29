@@ -2385,11 +2385,29 @@ def _read_oa_unlocked() -> dict:
     except FileNotFoundError:
         return {}
     if (not isinstance(state, dict) or not _oa_policy_valid(state.get("policy"))
+            or type(state.get("notice_only", False)) is not bool
+            or (state.get("notice_only") and not state["policy"]["paused"])
             or not isinstance(state.get("workstation"), str)
             or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", state["workstation"])
             or any(type(state.get(key)) is not bool for key in ("gui_applied", "worker_applied"))):
         raise ValueError("oa_access_invalid")
     return state
+
+
+def _oa_component_policy(state: dict, component: str) -> dict:
+    # Keep the stored base policy paused so a rollback cannot resume roster queries.
+    policy = state.get("policy", {})
+    if component == "gui" and state.get("notice_only"):
+        return {**policy, "paused": False}
+    return policy
+
+
+def _oa_roster_paused() -> bool:
+    try:
+        with _public_pc_report_lock:
+            return _oa_component_policy(_read_oa_unlocked(), "worker").get("paused", False)
+    except (OSError, ValueError):
+        return True
 
 
 def _oa_delivery_unlocked(component: str, host: str, ack) -> dict:
@@ -2399,11 +2417,12 @@ def _oa_delivery_unlocked(component: str, host: str, ack) -> dict:
         if not state or (component == "gui" and host != state["workstation"]):
             return {}
         key = component + "_applied"
-        applied = ack == state["policy"]
+        policy = _oa_component_policy(state, component)
+        applied = ack == policy
         if state[key] != applied:
             state[key] = applied
             write_json_atomic(_oa_access_path(), state)
-        return {"oa_access": state["policy"]}
+        return {"oa_access": policy}
     except (OSError, ValueError):
         return {}
 
@@ -2414,7 +2433,7 @@ _OA_MIN_GUI_VERSION = "2026.12.28.0157"
 def _oa_receipt_label(state: dict, gui: dict) -> str:
     if not state:
         return "尚未下達指令"
-    paused = state["policy"]["paused"]
+    paused = _oa_component_policy(state, "gui")["paused"]
     same_station = gui.get("workstation") == state["workstation"]
     version = gui.get("app_version") if same_station else None
     if state["gui_applied"] and not (same_station and gui.get("fresh") and gui.get("alive")):
@@ -2428,6 +2447,8 @@ def _oa_receipt_label(state: dict, gui: dict) -> str:
                    f"請更新至 {_OA_MIN_GUI_VERSION} 以上。暫停指令已保存，無須重按。")
     else:
         message = "值班台等待回報，尚未確認自動收通報已暫停。" if paused else "值班台等待回報。"
+    if state.get("notice_only"):
+        return message + ("　義消名冊查詢已暫停" if state["worker_applied"] else "　名冊暫停等待救護端回報")
     return message + ("　救護端已套用" if state["worker_applied"] else "　救護端等待回報")
 
 
@@ -2437,11 +2458,14 @@ def oa_access_view(health: dict) -> dict:
             state = _read_oa_unlocked()
     except (OSError, ValueError):
         return {"error": True, "label": "開關紀錄無法讀取，請檢查後台。", "receipt_label": "無法確認套用狀態。"}
-    policy = state.get("policy", {})
+    policy = _oa_component_policy(state, "gui")
     paused = policy.get("paused", False)
+    notice_only = state.get("notice_only", False)
     gui = health.get("gui") or {}
     return {"revision": policy.get("revision", ""), "paused": paused,
-            "label": ("已下達暫停" if paused else "已下達恢復") if state else "正常開放",
+            "notice_only": notice_only, "roster_paused": _oa_component_policy(state, "worker").get("paused", False),
+            "label": ("已下達恢復通報，名冊維持暫停" if notice_only else
+                      ("已下達暫停" if paused else "已下達恢復") if state else "正常開放"),
             "receipt_label": _oa_receipt_label(state, gui),
             "workstation": state.get("workstation") or gui.get("workstation", ""),
             "gui_applied": state.get("gui_applied", False), "worker_applied": state.get("worker_applied", False)}
@@ -2454,20 +2478,22 @@ def admin_sinposmart_oa_access():
     _require_remote_update_admin_auth()
     action = request.form.get("action")
     workstation = request.form.get("workstation", "")
-    if action not in {"pause", "resume"} or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", workstation):
+    if action not in {"pause", "resume", "resume_notice"} or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", workstation):
         abort(400)
     current_host = duty_gui_heartbeat_store().admin_view()["gui"].get("workstation")
     try:
         with _public_pc_report_lock:
             current = _read_oa_unlocked()
-            policy = current.get("policy", {})
+            policy = _oa_component_policy(current, "gui")
             if (request.form.get("previous_revision") != policy.get("revision", "")
-                    or policy.get("paused", False) == (action == "pause")
+                    or (action == "resume_notice" and current.get("notice_only"))
+                    or (action != "resume_notice" and policy.get("paused", False) == (action == "pause"))
                     or workstation != current.get("workstation", current_host)):
                 return "入口網狀態已變更，請重新整理再操作。", 409
             write_json_atomic(_oa_access_path(), {
                 "workstation": workstation, "gui_applied": False, "worker_applied": False,
-                "policy": {"revision": str(uuid4()), "paused": action == "pause"},
+                "policy": {"revision": str(uuid4()), "paused": action != "resume"},
+                "notice_only": action == "resume_notice",
             })
     except (OSError, ValueError):
         return "入口網開關無法保存，請檢查後台。", 503
@@ -6230,6 +6256,7 @@ def render_vehicle_settings(
         pending_sync_commands=pending_sync_commands or [],
         form_values=dict(form_values or {}),
         civilpower_roster=roster,
+        roster_paused=_oa_roster_paused(),
         frequent_civilpower_member_ids=(
             normalize_frequent_member_ids(frequent_civilpower_member_ids)
             if frequent_civilpower_member_ids is not None
@@ -6745,6 +6772,8 @@ def queue_manual_refresh_command(kind: object, *, vehicle_key: object = "") -> d
         normalized_vehicle_key = str(_manual_vehicle_mileage_target(vehicle_key)["vehicle_key"])
     elif normalized_kind != MANUAL_REFRESH_KIND_CIVILPOWER_ROSTER:
         raise ValueError("不支援的手動查詢")
+    elif _oa_roster_paused():
+        raise ValueError("義消名冊查詢已暫停，保留上次成功名冊。")
     command_key = manual_refresh_command_key(normalized_kind, normalized_vehicle_key)
     if not command_key:
         raise ValueError("手動查詢資料不完整")

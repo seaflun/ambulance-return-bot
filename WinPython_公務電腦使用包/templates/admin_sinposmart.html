@@ -409,15 +409,23 @@
              data-station="{{ oa_access.workstation }}"{% if oa_access.paused %} open{% endif %}>
       <summary>入口網自動登入　<span id="oa-label" class="section-note">{{ oa_access.label }}</span></summary>
       <p id="oa-receipts" role="status" aria-live="polite">{{ oa_access.receipt_label }}</p>
+      {% if oa_access.notice_only %}
+      <p class="section-note">已恢復通報，義消名冊更新仍暫停。若要恢復全部，請先暫停入口網自動登入，再選擇含名冊的恢復選項。</p>
+      {% else %}
       <p class="section-note">暫停自動收通報、民力登入、義消名冊更新和經入口網的超勤查詢。已送出的作業會繼續處理。暫停期間請人工收取通報。</p>
+      {% endif %}
       {% if duty_gui_remote_update_enabled and oa_access.workstation and not oa_access.error %}
       <form class="oa-controls" method="post" action="{{ url_for('admin_sinposmart_oa_access') }}" autocomplete="off">
         <input type="hidden" name="csrf_token" value="{{ remote_update_csrf_token }}">
         <input type="hidden" name="workstation" value="{{ oa_access.workstation }}">
         <input type="hidden" name="previous_revision" value="{{ oa_access.revision }}">
-        <input type="hidden" name="action" value="{{ 'resume' if oa_access.paused else 'pause' }}">
         <label>管理密碼<input type="password" name="admin_token" autocomplete="off" required></label>
-        <button class="button" type="submit">{{ '恢復入口網' if oa_access.paused else '暫停入口網' }}自動登入</button>
+        {% if oa_access.paused %}
+        <button class="button" type="submit" name="action" value="resume_notice">恢復通報，名冊維持暫停</button>
+        <button class="button" type="submit" name="action" value="resume">恢復入口網自動登入（含義消名冊更新）</button>
+        {% else %}
+        <button class="button" type="submit" name="action" value="pause">暫停入口網自動登入</button>
+        {% endif %}
       </form>
       {% elif not oa_access.error %}<p>請確認管理驗證設定及值班台連線。</p>{% endif %}
     </details>
@@ -845,10 +853,10 @@
       function refreshOA(view) {
         if (!oaAccess) return;
         const text = document.getElementById("oa-receipts");
-        const button = oaAccess.querySelector("button");
+        const buttons = oaAccess.querySelectorAll("button");
         const valid = view && !view.error && view.receipt_label && view.revision === oaAccess.dataset.revision
           && view.workstation === oaAccess.dataset.station;
-        if (button) button.disabled = !valid;
+        buttons.forEach(button => { button.disabled = !valid; });
         if (!valid) {
           text.textContent = "入口網設定有變動或連線中斷，請重新整理確認。";
         } else {

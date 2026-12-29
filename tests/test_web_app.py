@@ -11031,6 +11031,54 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
                 self.assertIn("目前狀態待確認", view()["receipt_label"])
                 self.assertNotIn("自動收通報已暫停", view()["receipt_label"])
 
+    def test_oa_resume_notice_keeps_roster_paused_and_receipts_separate(self):
+        _, main = self._lifecycle_pair()
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        os.environ["WORKER_TOKEN"] = "test-token"
+        pulse = self._gui_heartbeat_payload()
+
+        def send(**updates):
+            pulse["sequence"] += 1
+            return self.client.post("/api/sinposmart/heartbeat",
+                                    headers={"X-Credential-Sync-Token": "sync-token"},
+                                    json={**pulse, **updates}).get_json()
+
+        send()
+        path = "/admin/sinposmart/oa-access"
+        fields = dict(action="pause", workstation=pulse["workstation"], previous_revision="",
+                      csrf_token=app_module.remote_update_csrf_token(), admin_token="test-admin-token")
+        self.assertEqual(self.client.post(path, data=fields).status_code, 302)
+        original = send()["oa_access"]
+        fields.update(previous_revision=original["revision"], action="resume_notice")
+        self.assertEqual(self.client.post(path, data={**fields, "admin_token": "bad"}).status_code, 403)
+        self.assertEqual(self.client.post(path, data=fields).status_code, 302)
+        self.assertEqual(self.client.post(path, data=fields).status_code, 409)
+        gui = send(oa_access_ack=original)["oa_access"]
+        worker = self.post_worker_control({**main, "oa_access_ack": original}).get_json()["oa_access"]
+        self.assertNotEqual(original["revision"], gui["revision"])
+        self.assertIs(gui["paused"], False)
+        self.assertEqual(worker, {**gui, "paused": True})
+        self.post_worker_control({**main, "oa_access_ack": gui})
+        send(oa_access_ack=worker)
+        health = self.client.get("/api/sinposmart/health").get_json()["oa_access"]
+        self.assertFalse(health["worker_applied"] or health["gui_applied"])
+        self.post_worker_control({**main, "oa_access_ack": worker})
+        send(oa_access_ack=gui)
+        health = self.client.get("/api/sinposmart/health").get_json()["oa_access"]
+        self.assertTrue(health["worker_applied"] and health["gui_applied"])
+        self.assertTrue(health["roster_paused"] and health["notice_only"])
+        self.assertFalse(health["paused"])
+        response = self.client.post("/worker/manual-refreshes", headers={"X-Worker-Token": "test-token"},
+                                    json={"kind": "civilpower_roster"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("名冊", response.get_json()["detail"])
+        self.assertEqual(self.client.post("/admin/civilpower-roster/query",
+                                         headers={"Host": "100.114.126.58:8080"}).status_code, 200)
+        self.assertFalse(app_module.read_manual_refresh_commands())
+        fields.update(previous_revision=gui["revision"], action="pause")
+        self.assertEqual(self.client.post(path, data=fields).status_code, 302)
+        self.assertTrue(send()["oa_access"]["paused"])
+
     def test_oa_access_toggle_requires_admin_and_tracks_only_matching_receipts(self):
         old, main = self._lifecycle_pair()
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
