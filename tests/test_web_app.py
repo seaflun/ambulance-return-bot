@@ -1056,6 +1056,31 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
         self.assertFalse(path.exists())
 
+    def test_verification_status_only_updates_admin_without_relay_or_account_overwrite(self):
+        os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
+        account = dict(name="測試人員", actor_no="08", duty_pc_save_status="saved")
+        body = dict(verification_status="saved", name="測試人員", actor_no="8", observed_at=100)
+        headers = {"X-Credential-Sync-Token": "sync-token"}
+        endpoint = "/api/credential-sync"
+        view = lambda: app_module.credential_sync_admin_view()["accounts"][0]
+        self.assertEqual(self.client.post(endpoint, json=body).status_code, 403)
+        for invalid in (dict(body, password="forbidden"), dict(body, verification_status="secret"),
+                        dict(body, actor_no=""), dict(body, observed_at=True)):
+            self.assertEqual(self.client.post(endpoint, json=invalid, headers=headers).status_code, 400)
+        self.assertEqual(self.client.post(endpoint, json=body, headers=headers).status_code, 200)
+        record = dict(request_id="fixture", created_at="2026-12-29T12:00:00", account_profiles=[account])
+        app_module._record_credential_sync_attempt_unlocked(record)
+        app_module._record_credential_sync_result_unlocked(record, "saved")
+        self.assertEqual(view()["verification_label"], "已儲存")
+        self.client.post(endpoint, json=dict(body, name="其他人員", observed_at=110), headers=headers)
+        self.assertEqual(view()["verification_label"], "未回報")
+        self.client.post(endpoint, json=dict(body, verification_status="not_saved", observed_at=120), headers=headers)
+        self.client.post(endpoint, json=body, headers=headers)
+        self.assertEqual(view()["verification_label"], "未儲存")
+        self.assertEqual(view()["last_status"], "saved")
+        self.assertEqual(view()["duty_pc_save_status"], "saved")
+        self.assertFalse(app_module.credential_sync_relay_file().exists())
+
     def test_credential_sync_endpoint_queues_for_worker_without_local_save(self):
         os.environ["CREDENTIAL_SYNC_TOKEN"] = "sync-token"
         worker_token = "0123456789abcdef0123456789abcdef"
@@ -11107,6 +11132,14 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         fields.update(previous_revision=gui["revision"], action="pause")
         self.assertEqual(self.client.post(path, data=fields).status_code, 302)
         self.assertTrue(send()["oa_access"]["paused"])
+
+    def test_oa_access_lives_inside_notices_and_reopens_both_panels(self):
+        body = self.client.get("/admin/sinposmart").get_data(as_text=True)
+        self.assertEqual(body.count('id="oa-access"'), 1)
+        section = body[body.index('id="notice-section"'):body.index('id="notice-remote-credentials"')]
+        self.assertIn('id="oa-access"', section)
+        self.assertIn("入口網自動登入", section)
+        self.assertRegex(body, r'(?s)window\.location\.hash === "#oa-access"\)\s*\{\s*notice\.open = true;\s*oaAccess\.open = true;')
 
     def test_oa_access_toggle_requires_admin_and_tracks_only_matching_receipts(self):
         old, main = self._lifecycle_pair()

@@ -6,7 +6,7 @@
 {% macro notice_section(view) %}
   <details class="section notice-section" id="notice-section" aria-label="已收通報"
            data-notice-day="{{ view.date }}" data-notice-source="{{ view.workstation }}"
-           data-fire-day="{{ selected_fire_day or '' }}"{% if request.args.get('notice_day') or request.args.get('notice_workstation') %} open{% endif %}>
+           data-fire-day="{{ selected_fire_day or '' }}"{% if request.args.get('notice_day') or request.args.get('notice_workstation') or oa_access.paused %} open{% endif %}>
     <summary class="section-head">
       <h2 class="section-title">已收通報</h2>
       <div class="section-note notice-overview">
@@ -39,6 +39,32 @@
           <td title="{{ record.write_detail or record.write_label }}">{{ record.write_label }}</td><td title="{{ record.read_detail or record.read_label }}">{{ record.read_label }}</td>
         </tr>{% else %}<tr><td colspan="5">目前沒有通報明細。</td></tr>{% endfor %}</tbody>
       </table></div>
+    <details class="notice-detail-card" id="oa-access" data-revision="{{ oa_access.revision }}"
+             data-station="{{ oa_access.workstation }}"{% if oa_access.paused %} open{% endif %}>
+      <summary>入口網自動登入　<span id="oa-label" class="section-note">{{ oa_access.label }}</span></summary>
+      <div class="notice-detail-content">
+        <p id="oa-receipts" role="status" aria-live="polite">{{ oa_access.receipt_label }}</p>
+        {% if oa_access.notice_only %}
+        <p class="section-note">已恢復通報，義消名冊更新仍暫停。若要恢復全部，請先暫停入口網自動登入，再選擇含名冊的恢復選項。</p>
+        {% else %}
+        <p class="section-note">暫停自動收通報、民力登入、義消名冊更新和經入口網的超勤查詢。已送出的作業會繼續處理。暫停期間請人工收取通報。</p>
+        {% endif %}
+        {% if duty_gui_remote_update_enabled and oa_access.workstation and not oa_access.error %}
+        <form class="oa-controls" method="post" action="{{ url_for('admin_sinposmart_oa_access') }}" autocomplete="off">
+          <input type="hidden" name="csrf_token" value="{{ remote_update_csrf_token }}">
+          <input type="hidden" name="workstation" value="{{ oa_access.workstation }}">
+          <input type="hidden" name="previous_revision" value="{{ oa_access.revision }}">
+          <label>管理密碼<input type="password" name="admin_token" autocomplete="off" required></label>
+          {% if oa_access.paused %}
+          <button class="button" type="submit" name="action" value="resume_notice">恢復通報，名冊維持暫停</button>
+          <button class="button" type="submit" name="action" value="resume">恢復入口網自動登入（含義消名冊更新）</button>
+          {% else %}
+          <button class="button" type="submit" name="action" value="pause">暫停入口網自動登入</button>
+          {% endif %}
+        </form>
+        {% elif not oa_access.error %}<p>請確認管理驗證設定及值班台連線。</p>{% endif %}
+      </div>
+    </details>
     {% set notice_credentials_active = notice_remote_credentials.status in ['pending', 'stored'] %}
     {% set credential_labels = {'pending': '待接收', 'stored': '驗證中', 'verified': '驗證成功', 'failed': '修改失敗', 'expired': '已逾期'} %}
     <details class="notice-password notice-detail-card" id="notice-remote-credentials" aria-label="通報密碼" data-enabled="{{ 'true' if duty_gui_remote_update_enabled else 'false' }}" data-status="{{ notice_remote_credentials.status or '' }}" data-workstation="{{ notice_remote_credentials.workstation }}">
@@ -337,7 +363,7 @@
     .notice-password-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
     .notice-password-fields label { display: grid; gap: .375rem; min-width: 0; }
     .notice-password-fields input { width: 100%; min-width: 0; }
-    #oa-access summary { cursor: pointer; font-weight: 700; }
+    #oa-access summary .section-note { margin-inline-start: auto; }
     #oa-access .oa-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
     #oa-access label { display: grid; gap: .375rem; max-width: 100%; }
     #oa-access input { min-width: 0; }
@@ -404,31 +430,6 @@
              [('fire_day', selected_fire_day)]) }}
       {% endif %}
     {% endcall %}
-
-    <details class="section" id="oa-access" data-revision="{{ oa_access.revision }}"
-             data-station="{{ oa_access.workstation }}"{% if oa_access.paused %} open{% endif %}>
-      <summary>入口網自動登入　<span id="oa-label" class="section-note">{{ oa_access.label }}</span></summary>
-      <p id="oa-receipts" role="status" aria-live="polite">{{ oa_access.receipt_label }}</p>
-      {% if oa_access.notice_only %}
-      <p class="section-note">已恢復通報，義消名冊更新仍暫停。若要恢復全部，請先暫停入口網自動登入，再選擇含名冊的恢復選項。</p>
-      {% else %}
-      <p class="section-note">暫停自動收通報、民力登入、義消名冊更新和經入口網的超勤查詢。已送出的作業會繼續處理。暫停期間請人工收取通報。</p>
-      {% endif %}
-      {% if duty_gui_remote_update_enabled and oa_access.workstation and not oa_access.error %}
-      <form class="oa-controls" method="post" action="{{ url_for('admin_sinposmart_oa_access') }}" autocomplete="off">
-        <input type="hidden" name="csrf_token" value="{{ remote_update_csrf_token }}">
-        <input type="hidden" name="workstation" value="{{ oa_access.workstation }}">
-        <input type="hidden" name="previous_revision" value="{{ oa_access.revision }}">
-        <label>管理密碼<input type="password" name="admin_token" autocomplete="off" required></label>
-        {% if oa_access.paused %}
-        <button class="button" type="submit" name="action" value="resume_notice">恢復通報，名冊維持暫停</button>
-        <button class="button" type="submit" name="action" value="resume">恢復入口網自動登入（含義消名冊更新）</button>
-        {% else %}
-        <button class="button" type="submit" name="action" value="pause">暫停入口網自動登入</button>
-        {% endif %}
-      </form>
-      {% elif not oa_access.error %}<p>請確認管理驗證設定及值班台連線。</p>{% endif %}
-    </details>
 
     {{ notice_section(notice_view) }}
 
@@ -760,7 +761,7 @@
       <details class="section" aria-label="Worker 帳密同步">
         <summary class="section-head">
           <h2 class="section-title">Worker 帳密同步</h2>
-          <div class="section-note">顯示個別帳號上次同步時，值班台與 Worker 的儲存回報。</div>
+          <div class="section-note">驗證僅顯示個人動態碼的最近儲存回報，不代表網站登入成功。</div>
         </summary>
         <div class="credential-sync-list">
           {% for account in credential_sync_status.accounts %}
@@ -769,6 +770,7 @@
             <div class="credential-sync-login">最後登入：{{ account.last_login_at or '近 7 個消防日無登入紀錄' }}</div>
             <div class="credential-sync-statuses">
               <span class="status {{ account.duty_pc_save_class }}">值班台：{{ account.duty_pc_save_label }}</span>
+              <span class="status {{ account.verification_class }}">是否儲存驗證：{{ account.verification_label }}</span>
               <span class="status {{ account.status_class }}">Worker：{{ account.status_label }}</span>
             </div>
           </article>
@@ -849,7 +851,10 @@
       const credentialRefresh = document.getElementById("notice-credentials-refresh");
       const credentialFeedback = document.getElementById("notice-credentials-feedback");
       const oaAccess = document.getElementById("oa-access");
-      if (oaAccess && window.location.hash === "#oa-access") oaAccess.open = true;
+      if (notice && oaAccess && window.location.hash === "#oa-access") {
+        notice.open = true;
+        oaAccess.open = true;
+      }
       function refreshOA(view) {
         if (!oaAccess) return;
         const text = document.getElementById("oa-receipts");

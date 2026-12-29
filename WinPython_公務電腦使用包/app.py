@@ -1449,6 +1449,11 @@ def credential_sync():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"ok": False, "error": "invalid_json"}), 400
+    if "verification_status" in data:
+        # Metadata only. This must never enqueue a Worker login or alter the password sync result.
+        if not record_verification_status(data):
+            return jsonify({"ok": False, "error": "invalid_verification_status"}), 400
+        return jsonify({"ok": True})
     accounts = credential_sync_accounts_from_payload(data)
     if not accounts:
         return jsonify({"ok": False, "error": "missing_credentials"}), 400
@@ -3555,6 +3560,27 @@ def credential_sync_actor_sort_key(actor_no: object) -> tuple[int, int, str]:
     return (1, 0, value)
 
 
+def record_verification_status(data: dict) -> bool:
+    if set(data) != {"name", "actor_no", "verification_status", "observed_at"}:
+        return False
+    name, number = data["name"], data["actor_no"]
+    observed, result = data["observed_at"], data["verification_status"]
+    if (not isinstance(number, str) or not re.fullmatch(r"[0-9]{1,3}", number) or not int(number)
+            or not isinstance(name, str) or not name.strip() or len(name) > 64
+            or not name.isprintable() or result not in ("saved", "not_saved", "unknown", "locked")
+            or type(observed) is not int or not 0 < observed <= 2**63 - 1):
+        return False
+    key = str(int(number))
+    with _credential_sync_relay_lock:
+        status = _read_credential_sync_status_unlocked()
+        reports = status.setdefault("verification_reports", {})
+        previous = reports.get(key, {})
+        if previous.get("observed_at", 0) < observed:
+            reports[key] = {"name": name.strip(), "status": result, "observed_at": observed}
+            _write_credential_sync_status_unlocked(status)
+    return True
+
+
 def credential_sync_admin_view(days: list[dict] | None = None) -> dict[str, list[dict[str, str]]]:
     with _credential_sync_relay_lock:
         status = _expire_credential_sync_status_unlocked()
@@ -3576,6 +3602,12 @@ def credential_sync_admin_view(days: list[dict] | None = None) -> dict[str, list
         last_status = account["last_status"]
         status_label, status_class = labels.get(last_status, ("尚未收到 Worker 回覆", ""))
         duty_pc_label, duty_pc_class = duty_pc_labels[account["duty_pc_save_status"]]
+        report = (status.get("verification_reports") or {}).get(account["actor_no"].lstrip("0"), {})
+        verification = report.get("status") if report.get("name") == account["name"] else None
+        verification_label, verification_class = (
+            ("已儲存，本次無法解鎖", "running") if verification == "locked"
+            else duty_pc_labels.get(verification, duty_pc_labels["unknown"])
+        )
         login_detail = login_details.get(credential_sync_person_name(account["name"]).casefold(), {})
         accounts.append(
             {
@@ -3585,6 +3617,8 @@ def credential_sync_admin_view(days: list[dict] | None = None) -> dict[str, list
                 "status_label": status_label,
                 "status_class": status_class,
                 "duty_pc_save_label": duty_pc_label,
+                "verification_label": verification_label,
+                "verification_class": verification_class,
                 "duty_pc_save_class": duty_pc_class,
             }
         )

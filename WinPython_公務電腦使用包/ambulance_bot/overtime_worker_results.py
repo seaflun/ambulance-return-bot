@@ -543,6 +543,8 @@ def record_month_progress(db, row, data, now, job, phase):
         messages.update({"oa_credentials":"入口網明確拒絕帳號或密碼","oa_captcha":"入口網驗證碼未通過或未完成辨識",
                         "oa_password":"入口網密碼到期或須更新","oa_locked":"入口網帳號鎖定或停用",
                         "oa_timeout":"入口網頁面載入或登入確認逾時","oa_unknown":"入口網登入未完成，未確認是帳密錯誤",
+                        "oa_mfa":"本人尚未授權或本機無法使用個人驗證，請本人到值班台「帳號」確認",
+                        "oa_profile":"已儲存驗證，目前 Windows 帳號無法解鎖，本次未更新本人差勤",
                         "oa_saved":"無法讀取唯一的本人入口網帳號","duty_credentials":"勤務系統明確拒絕帳號或密碼",
                         "duty_login":"勤務登入未完成，未確認是帳密錯誤"})
         match = re.fullmatch(r"base_([a-z]+)((?:_[0-9]{1,3}){6})?",code)
