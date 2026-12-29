@@ -88,7 +88,18 @@ def future_swap_current(db,month,item,now,*,baseline=None):
     return str(d) not in baseline.get(item["name"],{})
 
 
-def future_swap_matches(item,observed,month):
+def before_cutoff(bundle,now):
+    return not bundle.get("book") and type(bundle.get("cutoff"))==int and now<=bundle["cutoff"]
+
+
+SHEET_LEAVE = {"○","⊙","△","補","公","消","喪","病","❤","連△","連○","連補","連公","連喪","連病","連❤"}
+
+
+def open_sheet_matches(item,observed,month):
+    return future_swap_matches(item,observed,month,open_sheet=True)
+
+
+def future_swap_matches(item,observed,month,*,open_sheet=False):
     row=observed.get(item["name"])
     if (not isinstance(row,list) or len(row)!=5 or type(row[0])!=int or not 1<=row[0]<=999
             or not re.fullmatch(r"[\w·・]{1,24}",item["name"])
@@ -98,6 +109,12 @@ def future_swap_matches(item,observed,month):
             or smart_direct_issue(dict(item,role=row[1],lower=""),observed)):
         return False
     hours=[8,9] if int(month.split("-")[0])<116 or row[1]=="隊員" else [8,9,10,11]
+    if open_sheet:
+        top,target=item["top"],item["target"]
+        return (top!=target and (top in SHEET_LEAVE or top==f"休{len(hours)}")
+                and (target in SHEET_LEAVE or target=="" and top in SHEET_LEAVE)
+                and item["before"]==(hours if top.startswith("休") else [])
+                and item["hours"]==([] if target else hours))
     return (item["top"],item["target"],item["before"],item["hours"]) in (
         ("○","",[],hours),(f"休{len(hours)}","○",hours,[]))
 
@@ -126,6 +143,9 @@ def rest_rechecks(people,observed):
 def smart_preview(db,review,data,month,now):
     bundle=json.loads(review["items"])
     items=bundle.pop("direct")
+    opened=before_cutoff(bundle,now)
+    if "cutoff" in bundle and (not opened or data.get("source")!="GSheet" or review["source"] or items):
+        return None
     rows=data.get("smartRows")
     if not isinstance(rows,dict) or data.get("smartDigest")!=review["digest"]:
         return None
@@ -154,7 +174,8 @@ def smart_preview(db,review,data,month,now):
     for token,v in rows.items():
         if (not isinstance(v,dict) or not isinstance(v.get("name"),str) or type(v.get("no"))!=int
                 or type(v.get("day"))!=int or not 1<=v["day"]<=31
-                or not isinstance(v.get("top"),str) or v.get("target") not in ("","○","△","⊙","連△","連○","連公")):
+                or not isinstance(v.get("top"),str) or not isinstance(v.get("target"),str)
+                or v["target"] not in (SHEET_LEAVE|{""} if opened else ("","○","△","⊙","連△","連○","連公"))):
             abort(400)
         for field in ("before","hours"):
             slots=v.get(field,[])
@@ -162,7 +183,15 @@ def smart_preview(db,review,data,month,now):
                 abort(400)
         item=dict(kind="revision",label=data["choices"][token],before=v.get("before",[]),hours=v.get("hours",[]),
                   **{k:v[k] for k in ("no","name","day","top","target")})
-        if v["target"]=="連公":
+        if v.get("openSheet",False) is not opened:
+            abort(400)
+        if opened:
+            if v.get("futureSwap") or not open_sheet_matches(item,observed,month):
+                bundle["blocked"].append(dict(name=item["name"],day=item["day"],reason="結單前預排與勤務明細不符"))
+                continue
+            item["openSheet"]=True
+            item["category"]="結單前預排"
+        elif v["target"]=="連公":
             proof=bundle.get("publicConversions",{}).get(v["name"],{}).get(str(v["day"]))
             if (not proof or v["no"]!=proof["no"] or v["top"]!="連補" or item["hours"] or item["before"]
                     or v.get("futureSwap") or smart_direct_issue(dict(proof,kind="revision"),observed)):
@@ -362,7 +391,7 @@ def record_team_result(db, team, data, now, job, lease, *, response):
                 data={"verified":[]}
                 text="回查與勾選人員、日期或登打結果不符，未更新快照。請先回查，勿重送。"
             elif data.get("confirmedDays"):
-                swaps={(v["name"],v["day"]):v for v in chosen if v.get("futureSwap") is True}
+                swaps={(v["name"],v["day"]):v for v in chosen if v.get("futureSwap") is True or v.get("openSheet") is True}
                 capture_preview(db,team,data,now,future_swaps=swaps)
             incomplete=len(data.get("verified",[]))!=len(chosen)
             if incomplete:
@@ -888,7 +917,7 @@ def archive_preplan(db,team,saved,confirmed,*,future_swaps=None):
             prior = baseline.get(name,{}).get(str(day))
             swap = (future_swaps or {}).get((name,day))
             if swap:
-                if prior or (swap["no"],swap["target"],swap["hours"])!=(live[name][0],code,hours):
+                if (prior and not swap.get("openSheet")) or (swap["no"],swap["target"],swap["hours"])!=(live[name][0],code,hours):
                     continue
                 previous.setdefault(name,{})[str(day)] = swap["top"]
             elif prior:

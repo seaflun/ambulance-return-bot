@@ -156,19 +156,26 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         sheet_initial = team["mode"]=="sheetInitial"
         if revision:
             selected = revision_book(db,team["month"]) if revision_book else None
-            if selected is None:
-                db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
-                           (now,"Excel 掛載或選檔無法確認，請重新讀取勤務表。",team["job"]))
-                return response(task=None)
             smart=db.execute("SELECT * FROM team_review WHERE job=?",(team["job"],)).fetchone()
             if smart:
                 if not data.get("smartSupport") or not data.get("scheduleReview") or not data.get("staffSupport"):
                     return response(task=None)
                 bundle=json.loads(smart["items"])
+                if "cutoff" in bundle:
+                    from .overtime_worker_results import before_cutoff
+                    if not before_cutoff(bundle,now) or data.get("sheetCutoff") is not True:
+                        db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
+                                   (now,"已結單或超勤 Worker 未更新，請重新比對",team["job"]))
+                        return response(task=None)
+                    selected=""
                 if bundle["book"]!=selected or (smart["source"] and not review_current(db,team["month"],smart)):
                     db.execute("UPDATE team SET state='failed',updated=?,info='班表或總表已變動，請重新比對' WHERE job=?",
                                (now,team["job"]))
                     return response(task=None)
+            if selected is None:
+                db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
+                           (now,"Excel 掛載或選檔無法確認，請重新讀取勤務表。",team["job"]))
+                return response(task=None)
             sheet_initial = not selected
         if sheet_initial and (not independent or data.get("sheetInitial") is not True):
             return response(task=None)
@@ -213,6 +220,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                                        adjacent=adjacent_rows(db,period))
             if revision and smart:
                 extra["officeRule"]["allowFutureSwap"]=True
+                if "cutoff" in bundle:
+                    extra["officeRule"].update(cutoff=bundle["cutoff"],sheetSource=bundle["sheetSource"])
                 if bundle.get("publicConversions"):
                     extra["officeRule"]["publicConversions"]={name:list(days) for name,days in bundle["publicConversions"].items()}
         if team["mode"]=="sheet":
@@ -250,6 +259,10 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                 for token in selected_ids:
                     v=bundle["items"][token]
                     if v["kind"]=="revision":
+                        if v.get("openSheet") and v["day"] in extra["protected"].get(v["name"],[]):
+                            db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
+                                       (now,"預排已有差勤異動，請重新比對",team["job"]))
+                            return response(task=None)
                         if v.get("futureSwap") and (v["day"] in extra["protected"].get(v["name"],[])
                                 or not future_swap_current(db,team["month"],v,now,baseline=extra["baseline"])):
                             db.execute("UPDATE team SET state='failed',updated=?,info=? WHERE job=?",
@@ -259,7 +272,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                         extra["revisionDays"].append([v["no"],v["name"],v["day"]])
                         if v.get("schedule"):
                             extra.setdefault("review",[]).append(v["schedule"])
-                        if v.get("target")=="連公":
+                        if v.get("target")=="連公" and not v.get("openSheet"):
                             extra.setdefault("review",[]).append(bundle["publicConversions"][v["name"]][str(v["day"])])
                     else:
                         batches.setdefault(v["kind"],[]).append(v)

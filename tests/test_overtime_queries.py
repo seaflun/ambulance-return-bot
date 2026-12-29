@@ -197,7 +197,7 @@ class FutureSwapTests(unittest.TestCase):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job
         data=dict(channel="independent",books=True,pid=42,version="2026.12.26.1737",leaders=["幹部"],team=True,
                   teamWriter=True,directReview=True,cleanup=True,revisionSupport=True,smartSupport=True,
-                  sheetInitial=True,staffSupport=True,scheduleReview=True)
+                  sheetInitial=True,staffSupport=True,scheduleReview=True,sheetCutoff=True)
         self.db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,?,?,'')",(data["version"],"idle",now))
         team=self.db.execute("SELECT * FROM team").fetchone()
         return claim_worker_job(self.db,data,now,team,book_root=self.folder,storage=lambda:self.folder,
@@ -228,6 +228,45 @@ class FutureSwapTests(unittest.TestCase):
     def select(self,*days):
         self.db.execute("UPDATE team_selection SET selected=?",(json.dumps([str(d)*32 for d in days]),))
         self.db.execute("UPDATE team SET state='confirmed'")
+
+    def test_cutoff_rows(self):
+        from ambulance_bot.overtime_web import cutoff_epoch
+        from ambulance_bot.overtime_worker_results import before_cutoff,open_sheet_matches
+        end=cutoff_epoch("116-01","12/30 24:00結單")
+        self.assertEqual(end,1798646400)
+        for bad in ("","11/30 24:00結單","12/32 24:00結單","12/30 未指定"):
+            with self.assertRaises(ValueError):
+                cutoff_epoch("116-01",bad)
+        bundle=dict(book="",cutoff=end)
+        self.assertTrue(before_cutoff(bundle,end))
+        self.assertFalse(before_cutoff(bundle,end+1))
+        self.assertFalse(before_cutoff(dict(bundle,book="Excel"),end-1))
+        x=dict(kind="revision",no=15,name="甲",day=20,top="△",target="補",hours=[],before=[])
+        live={"甲":[15,"隊員",["△"]*31,[""]*31,["補"]*31]}
+        self.assertTrue(open_sheet_matches(x,live,"116-01"))
+        self.assertFalse(open_sheet_matches(dict(x,target="○"),live,"116-01"))
+        live["甲"][3][19]="停1"
+        self.assertFalse(open_sheet_matches(x,live,"116-01"))
+
+    def test_open_sheet_confirm_and_archive_without_snapshot(self):
+        from ambulance_bot.overtime_worker_results import preplan_baseline
+        self.now=1798646340
+        bundle=dict(book="",cutoff=self.now+60,sheetSource="x"*30,direct={},blocked=[])
+        self.db.execute("UPDATE team_review SET items=?",(json.dumps(bundle),))
+        task=self.claim(self.now)
+        self.assertEqual(task["officeRule"]["cutoff"],self.now+60)
+        self.assertFalse(task["nasBook"])
+        key="1"*32
+        item=dict(name="甲",no=15,day=20,top="△",target="補",before=[],hours=[],openSheet=True)
+        live={"甲":[15,"隊員",["△"]*31,[""]*31,["補"]*31]}
+        self.report(task,ready=True,outcome="ready",smartRows={key:item},smartDigest="",smartBlocked=[],
+                    choices={key:"15 番 20 日 △ → 補"},smartObserved=live)
+        self.select(1)
+        write=self.claim(self.now+1)
+        self.assertEqual(write["revisionDays"],[[15,"甲",20]])
+        self.report(write,ready=False,verified=[[15,20]],confirmedDays=[["甲",20,[]]],
+                    firstRows=[[15,"甲",["補"]*31]],reference=[[15,"甲",["補"]*31]])
+        self.assertEqual(preplan_baseline(self.db,"116-01"),{"甲":{"20":["補","補",[]]}})
 
     def test_future_swap_only_for_smart_dispatch(self):
         self.assertTrue(self.claim(self.now)["officeRule"]["allowFutureSwap"])

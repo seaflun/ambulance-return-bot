@@ -505,6 +505,15 @@ async function revisionPreview(target,book,recheck,notify){
     }
   }
   async function compare(){
+    const now=new Date(Date.now()+8*3600000);
+    const period=(now.getUTCFullYear()-1911)+"-"+String(now.getUTCMonth()+1).padStart(2,"0");
+    if(target.month>period){
+      status("正在核對調假表結單時間…");
+      const source=await api("team",{...target,action:"preview",selected:[],smart:true,book,cutoffOnly:true});
+      checkTarget();
+      if(source.cutoffIssue)throw new Error(source.cutoffIssue);
+      if(!source.useExcel)return source;
+    }
     status("正在確認當月總表…");
     let report=await read();
     checkTarget();
@@ -563,6 +572,7 @@ async function teamRequest(action,recheck){
       ticket=preview.job;
     }else if(action!=="read"){
       const result=await api("team",{...target,action,job,selected,smart:selectable,book});
+      if(result.cutoffIssue)throw new Error(result.cutoffIssue);
       ticket=result.job||job;
       if(result.overBudget){
         if(activity===task)resetActivity();

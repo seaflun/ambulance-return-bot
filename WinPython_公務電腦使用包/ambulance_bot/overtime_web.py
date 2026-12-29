@@ -1,6 +1,6 @@
 """NAS-only overtime queue. No portal credentials or browser sessions cross this boundary."""
 from contextlib import contextmanager, closing
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import base64
 import hashlib
 import io
@@ -118,6 +118,36 @@ def book_list(db, month):
                     and not path.is_symlink() and path.is_file()):
                 files[path.name] = int(path.stat().st_mtime)
     return selected, files, folder
+
+
+TAIWAN = timezone(timedelta(hours=8))
+
+
+def cutoff_epoch(month,text):
+    """H9 is a displayed date ending at 24:00, including that exact instant."""
+    year,number=map(int,month.split("-"))
+    prior=datetime(year+1911,number,1,tzinfo=TAIWAN)-timedelta(days=1)
+    match=re.fullmatch(r"(\d{1,2})/(\d{1,2})\s*24:00結單",text.strip())
+    if not match or int(match[1])!=prior.month:
+        raise ValueError("invalid cutoff")
+    end=prior.replace(day=int(match[2]))+timedelta(days=1)
+    return int(end.timestamp())
+
+
+def adjustment_cutoff(sheet,month):
+    import csv
+    from urllib.parse import urlencode
+    from urllib.request import urlopen
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,100}",sheet):
+        raise ValueError("invalid adjustment sheet")
+    year,number=map(int,month.split("-"))
+    query=urlencode(dict(sheet=f"{year}年{number}月",range="H9",headers=0,tqx="out:csv"))
+    with urlopen(f"https://docs.google.com/spreadsheets/d/{sheet}/gviz/tq?{query}",timeout=8) as response:
+        if response.headers.get_content_type()!="text/csv":
+            raise ValueError("invalid deadline response")
+        (row,)=csv.reader(io.StringIO(response.read(1024).decode("utf-8-sig")))
+        (text,)=row
+    return cutoff_epoch(month,text)
 
 
 def revision_book(db,month):
@@ -1557,6 +1587,26 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
     @app.post("/admin/overtime/team")
     def team_entry():
         payload = browser()
+        window={}
+        period=payload.get("month")
+        if (payload.get("mode")=="revision" and payload.get("smart") is True and payload.get("action")=="preview"
+                and isinstance(period,str) and re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])",period)):
+            today=datetime.now(TAIWAN)
+            if period>f"{today.year-1911:03}-{today.month:02}":
+                # Never hold a SQLite writer across the remote lookup.
+                with transaction(snapshot_only=True,read_at=int(time.time())) as db:
+                    require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"team")
+                pointer=storage()/"overtime"/"adjustment_sheet.txt"
+                if pointer.is_file():
+                    try:
+                        source=pointer.read_text("utf-8-sig").strip()
+                        end=adjustment_cutoff(source,period)
+                    except (OSError,ValueError):
+                        return response(cutoffIssue="無法確認調假表 H9 結單時間，預排待確認，未登打。")
+                    if time.time()<=end:
+                        window=dict(cutoff=end,sheetSource=source)
+            if payload.get("cutoffOnly") is True and not window:
+                return response(useExcel=True)
         now = int(time.time())
         with transaction() as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
@@ -1625,12 +1675,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     operation(db,month,now,actor_name(db),kind,"超勤管理",job=job,
                               status="已完成" if mode in ("rest","rotation","schedule") else "處理中")
                 if smart:
-                    book=revision_book(db,month)
-                    if book is None or book!=(payload.get("book") or ""):
+                    book="" if window else revision_book(db,month)
+                    if book is None or not window and book!=(payload.get("book") or ""):
                         abort(409)
                     prior=db.execute("SELECT * FROM months WHERE month=?",(month,)).fetchone()
                     use_saved=bool(book and correction_source(prior) and safe_result(prior))
-                    if payload.get("restJob"):
+                    if payload.get("restJob") and not window:
                         if not use_saved or prior["job"]!=payload["restJob"]:
                             abort(409)
                         refresh=json.loads(prior["command"])
@@ -1641,7 +1691,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         if book:
                             check_selected_book(db,month)
                         digest=hashlib.sha256(book_bytes(book_list(db,month)[2],book)).hexdigest() if book else ""
-                        bundle=dict(book=book,basis=(book or "GSheet")+" · 無有效全隊查核，僅比對預排",direct={},blocked=[])
+                        basis=(book or "GSheet")+" · 無有效全隊查核，僅比對預排"
+                        if window:
+                            close=datetime.fromtimestamp(window["cutoff"],TAIWAN)-timedelta(days=1)
+                            basis=f"GSheet · {close.month}/{close.day} 24:00 結單，依輪休基準表校正"
+                        bundle=dict(book=book,basis=basis,direct={},blocked=[],**window)
                         db.execute("INSERT OR REPLACE INTO team_review VALUES(1,?,?,?,?)",
                                    (job,"",digest,json.dumps(bundle,ensure_ascii=False)))
                 if mode in ("rest","rotation","schedule") or (smart and use_saved):
@@ -1770,7 +1824,10 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if smart:
                     bundle=json.loads(smart["items"])
                     items=bundle["items"]
-                    if (revision_book(db,month)!=bundle["book"] or (smart["source"] and not review_current(db,month,smart))
+                    from .overtime_worker_results import before_cutoff
+                    if "cutoff" in bundle and not before_cutoff(bundle,time.time()):
+                        abort(409)
+                    if ("cutoff" not in bundle and revision_book(db,month)!=bundle["book"] or (smart["source"] and not review_current(db,month,smart))
                             or any(k not in items for k in ids)):
                         abort(409)
                     swaps=[items[k] for k in ids if items[k].get("futureSwap")]
@@ -2291,6 +2348,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 if data.get("action")=="revisionSource":
                     if team["mode"]!="revision" or team["state"]!="writing" or team["lease"]!=lease:
                         abort(409)
+                    review=db.execute("SELECT items FROM team_review WHERE job=?",(job,)).fetchone()
+                    bundle=json.loads(review[0]) if review else {}
+                    if "cutoff" in bundle:
+                        from .overtime_worker_results import before_cutoff
+                        if not before_cutoff(bundle,time.time()):
+                            abort(409)
+                        return response(revisionBook="")
                     current = revision_book(db,team["month"])
                     if current is None:
                         abort(409)

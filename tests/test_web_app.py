@@ -4790,6 +4790,35 @@ process.stdout.write(JSON.stringify(states));
             self.assertEqual(history[0]["previous"],{"甲":{"1":"○"}})
             self.assertEqual([row["rows"] for row in history],[new,[[23,"甲",["○"]+["休2"]*30]]])
 
+            # Before the deadline the GSheet is authoritative even with a selected Excel.
+            from datetime import datetime,timezone,timedelta
+            pointer=app_module.artifacts_dir/"overtime/adjustment_sheet.txt"
+            pointer.write_text("x"*30,encoding="utf8")
+            import time
+            close=int(time.time())+600
+            with patch.object(web_module,"datetime",wraps=datetime) as clock, patch.object(web_module,"adjustment_cutoff") as deadline:
+                clock.now.return_value=datetime(2026,12,29,tzinfo=timezone(timedelta(hours=8)))
+                deadline.side_effect=ValueError("bad H9")
+                self.assertIn("cutoffIssue",revision("preview",smart=True,book=path.name).json)
+                deadline.side_effect=None
+                deadline.return_value=close
+                self.assertEqual(revision("preview",smart=True,cutoffOnly=True,book=path.name).status_code,200)
+                runner.update(sheetCutoff=True,revisionSupport=True)
+                task=agent(**runner).json["task"]
+                self.assertEqual(task["officeRule"]["cutoff"],close)
+                self.assertEqual(task["revisionBook"],"")
+                self.assertFalse(task["nasBook"])
+                live={"甲":[24,"隊員",["△"]*31,[""]*31,["補"]*31]}
+                item=dict(name="甲",no=24,day=20,top="△",target="補",openSheet=True)
+                self.assertEqual(agent("team_result",job=task["job"],lease=task["lease"],ready=True,
+                                       smartDigest="",source="GSheet",smartObserved=live,smartRows={token:item},
+                                       choices={token:"24 番 甲 20日 △ → 補"},text="校正").status_code,200)
+                self.assertTrue(revision("read").json["can_confirm"])
+                self.assertEqual(revision("confirm",job=task["job"],selected=[token]).status_code,200)
+                task=agent(**runner).json["task"]
+                self.assertEqual(task["selected"],[token])
+                self.assertEqual(check_source(),"")
+
     def test_overtime_terminal_clock(self):
         import json,sqlite3,time
         from contextlib import closing
