@@ -1147,7 +1147,7 @@ function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false)
 }
 
 function noteRows(r){
-  if(!r.events.length)return [[null,"無",""]];
+  if(!r.events.length&&!r.p?.manualNotes?.length)return [[null,"無",""]];
   const rows=[],groups=new Map();
   for(const event of r.events){
     // Approval and audit checks always use the original event. Only the note and its copy use the override.
@@ -1184,6 +1184,10 @@ function noteRows(r){
       row[2]+="、"+date.slice(3);
       if(edit)row[4].push(edit);
     }
+  }
+  if(r.p?.manualNotes?.length){
+    for(const {day,text,date} of r.p.manualNotes)rows.push([day,text,date,null,null,false,true]);
+    rows.sort((a,b)=>a[0]-b[0]);
   }
   return rows;
 }

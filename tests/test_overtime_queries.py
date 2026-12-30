@@ -901,6 +901,38 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertEqual(db.execute("PRAGMA quick_check").fetchone()[0], "ok")
 
 
+    def test_manual_note_route_preserves_month_and_rejects_stale_snapshot(self):
+        import sqlite3
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app=Flask("manual-notes",static_folder=None)
+        web.install_overtime(app,lambda:root,lambda:"test",lambda:False)
+        client=app.test_client()
+        headers={"X-Sinpo-Overtime":"1"}
+        person=dict(name="甲",number="23",personId="a"*32)
+        member=next(iter(web.manual_note_members(dict(people=[person]))))
+        payload=dict(action="manualNote",month="115-12",day=30,job="first",stamp=2,text="補充",member=member)
+        def submit(**extra):
+            return client.post("/admin/overtime/month",headers=headers,json=dict(payload,**extra)).status_code
+        self.assertEqual(submit(),403)
+        client.post("/admin/overtime/access",headers=headers,
+                    json=dict(action="setup",username="lead01",password="local-test-password",admin="test"))
+        path=root/"overtime"/"audit.sqlite"
+        with contextlib.closing(sqlite3.connect(path)) as db,db:
+            db.execute("INSERT INTO months(month,job,state,stamp,result) VALUES('115-12','first','done',2,'saved')")
+        with mock.patch.object(web,"safe_result",return_value=dict(people=[person])), \
+                mock.patch.object(web,"_enrich_month_result"):
+            self.assertEqual(submit(stamp=1),409)
+            self.assertEqual(submit(job="old"),409)
+            self.assertEqual(submit(),200)
+            self.assertEqual(submit(),409)
+            with contextlib.closing(sqlite3.connect(path)) as db,db:
+                self.assertEqual(db.execute("SELECT job,state,result FROM months").fetchall(),[("first","done","saved")])
+                self.assertEqual(db.execute("SELECT text FROM monthly_annotations").fetchall(),[("補充",)])
+                db.execute("UPDATE ot_users SET role='viewer'")
+            self.assertEqual(submit(text="不可寫入"),403)
+
     def test_notice_read_locks_and_upload_recheck_after_decode(self):
         import base64
         import io
@@ -1338,6 +1370,34 @@ class OvertimeQueryTests(unittest.TestCase):
             pass
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
+
+    def test_manual_note_identity_date_and_snapshot(self):
+        from werkzeug.exceptions import BadRequest, Conflict
+        from ambulance_bot.overtime_web import save_manual_note, attach_manual_notes
+        month="116-02"
+        p=dict(name="甲",personId="a"*32,number="23",top=[""]*28,lower=[""]*28)
+        result=dict(people=[p])
+        attach_manual_notes(self.db,result,month)
+        item=dict(member=p["manualMember"],day=28,text="  補充說明  ")
+        save_manual_note(self.db,month,10,"test",result,item)
+        for extra in ({},{"member":"b"*32}):
+            with self.assertRaises(Conflict):
+                save_manual_note(self.db,month,11,"test",result,dict(item,**extra))
+        for extra in (dict(day=0),dict(day=True),dict(day=29),dict(text=" "),dict(text="a\nb"),dict(text="長"*161)):
+            with self.assertRaises(BadRequest):
+                save_manual_note(self.db,month,12,"test",result,dict(item,**extra))
+        save_manual_note(self.db,month,13,"test",result,dict(item,text="另一件"))
+        other=dict(p,personId="b"*32)
+        attach_manual_notes(self.db,dict(people=[other]),month)
+        self.assertFalse(other.get("manualNotes"))
+        p["number"]="24"
+        attach_manual_notes(self.db,result,month)
+        self.assertEqual(sorted(n["text"] for n in p["manualNotes"]),["另一件","補充說明"])
+        self.assertEqual(p["manualNotes"][0]["date"],"02/28")
+        attach_manual_notes(self.db,result,"116-03")
+        self.assertFalse(p.get("manualNotes"))
+        with self.assertRaises(Conflict):
+            save_manual_note(self.db,month,15,"test",dict(people=[p,dict(p)]),item)
 
     def test_personal_review_does_not_claim_or_signal_worker(self):
         import time

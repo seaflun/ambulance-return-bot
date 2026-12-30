@@ -943,6 +943,7 @@ def _make_month_reader(storage, logger, response):
         if result:
             public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
             review_metadata(db,month,row,result,now)
+            attach_manual_notes(db,result,month)
         info = row["info"]
         if result and info and not any(p["pending"] for p in result["people"]):
             info = info.removesuffix("，仍有停休待查")
@@ -2148,7 +2149,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","stopUse","leaveTimes",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","manualNote","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
             if action=="acknowledge":
@@ -2172,6 +2173,13 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            (month,meta["ref"],json.dumps(record,ensure_ascii=False),meta["revision"]+1))
                 operation(db,month,now,actor,"查核確認","確認無誤",number=person["number"],name=person["name"],
                           before="待確認",target=reason.strip(),after=reason.strip())
+                return response()
+            if action=="manualNote":
+                if (not row or row["state"]!="done" or row["job"]!=data.get("job")
+                        or row["stamp"]!=data.get("stamp") or not (saved:=safe_result(row))):
+                    abort(409)
+                _enrich_month_result(db,month,now,saved,storage()/"overtime",app.logger)
+                save_manual_note(db,month,now,actor_name(db),saved,data)
                 return response()
             if action=="publicNote":
                 saved=safe_result(row)
@@ -2470,6 +2478,48 @@ def normalize_leave_times(text,hours):
     if hours is not None and sum(b-a for a,b in spans)!=hours:
         raise ValueError
     return "、".join(f"{a%24:02}-{b%24:02}" for a,b in sorted(spans))
+
+
+def manual_note_members(result):
+    # Keep notes with one verified identity across queries, even if numbers change.
+    from collections import Counter
+    people=result["people"]
+    ids=[p.get("personId") or p.get("trainingId") for p in people]
+    counts=Counter(ids)
+    return {hashlib.sha256(json.dumps([key,p["name"]]).encode()).hexdigest():p
+            for key,p in zip(ids,people) if key and counts[key]==1}
+
+
+def attach_manual_notes(db,result,month):
+    for p in result["people"]:
+        p.pop("manualMember",None)
+        p.pop("manualNotes",None)
+    members=manual_note_members(result)
+    for member,p in members.items():
+        p["manualMember"]=member
+    for ref,text in db.execute("SELECT ref,text FROM monthly_annotations WHERE month=? "
+                               "AND ref LIKE 'manual:%' ORDER BY rowid",(month,)):
+        _,member,day,_=ref.split(":")
+        if member in members:
+            members[member].setdefault("manualNotes",[]).append(
+                dict(day=int(day),date=f"{month[-2:]}/{int(day):02}",text=text))
+
+
+def save_manual_note(db,month,now,actor,result,item):
+    member,day,text=item.get("member"),item.get("day"),item.get("text")
+    year,m=map(int,month.split("-"))
+    if (not isinstance(member,str) or type(day)!=int or not 1<=day<=calendar.monthrange(year+1911,m)[1]
+            or not isinstance(text,str) or not text.strip() or not text.isprintable() or len(text)>160):
+        abort(400)
+    person=manual_note_members(result).get(member)
+    if not person:
+        abort(409)
+    text=text.strip()
+    ref=f"manual:{member}:{day}:{hashlib.sha256(text.encode()).hexdigest()}"
+    if not db.execute("INSERT OR IGNORE INTO monthly_annotations VALUES(?,?,?,1)",(month,ref,text)).rowcount:
+        abort(409)
+    operation(db,month,now,actor,"手動新增備註","手動新增",number=person["number"],name=person["name"],
+              day=day,after=text)
 
 
 def note_anchor(month,member,day,kind):

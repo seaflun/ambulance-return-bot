@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-2026.12.29.1917') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-2026.12.29.1944') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-2026.12.29.1917') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-manual-20261230') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-manual-20261230') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-manual-20261230') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -213,7 +213,7 @@
         <div class="workspacePane panel">
           <div class="bar"><div id="tabs" class="segments" role="group" aria-label="查核報表"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops"><svg aria-hidden="true"><use href="#ot-stats"/></svg>停休統計表</button></div><div id="toolSlot"></div></div>
           <section id="stopReport" aria-label="停休統計表" hidden></section>
-          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="copy" class="primary" hidden>複製全部備註</button></div>
+          <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><button id="addManualNote" type="button" hidden>＋ 手動新增</button><button id="copy" class="primary" hidden>複製全部備註</button></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
             <div class="scroll"><table id="preview"></table></div>
             </section>
@@ -400,6 +400,20 @@
   <h2 id="copyCheckTitle">複製前請核對備註</h2>
   <pre id="copyIssues"></pre>
   <div class="row"><button type="button" id="copyBack" autofocus>返回檢查</button><button type="button" id="copyAnyway" class="primary">仍要複製</button></div>
+</dialog>
+<dialog id="manualNote" aria-labelledby="manualNoteTitle">
+  <form id="manualNoteForm">
+    <h3 id="manualNoteTitle">手動新增備註</h3>
+    <p>只加入超勤備註及複製內容，不更動勤務與工時。</p>
+    <div class="row">
+      <label>人員<select id="manualNoteMember" required></select></label>
+      <label>日期<select id="manualNoteDay" required></select></label>
+    </div>
+    <label>原因<input id="manualNoteReason" required maxlength="160" placeholder="請輸入備註原因" autocomplete="off"></label>
+    <p id="manualNoteError" role="alert"></p>
+    <div class="row"><button id="manualNoteCancel" type="button">取消</button>
+      <button id="manualNoteSave" class="primary" type="submit">儲存備註</button></div>
+  </form>
 </dialog>
 <dialog id="annotation" aria-labelledby="annotationTitle">
   <h3 id="annotationTitle"></h3>

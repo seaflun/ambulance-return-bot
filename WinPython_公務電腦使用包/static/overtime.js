@@ -942,6 +942,7 @@ function gate(initial) {
   closeOperations();
   $("accountButton").hidden=true;$("accountButton").textContent="";
   $("annotation").close();
+  $("manualNote").close();$("manualNoteForm").reset();
   $("accountDialog").close();clearAccount();
   clearBooks();
   resetTeam();$("teamDialog").close();
@@ -2339,6 +2340,48 @@ $("printNotices").onclick=async()=>{
     if(!$("workspace").hidden)window.print();
   }finally{printout.remove();}
 };
+function openManualNote(){
+  const dialog=$("manualNote"),form=$("manualNoteForm"),member=$("manualNoteMember"),day=$("manualNoteDay");
+  const reason=$("manualNoteReason"),message=$("manualNoteError"),save=$("manualNoteSave"),cancel=$("manualNoteCancel");
+  const key=month(),{job,stamp}=current;
+  const people=audits.map(r=>r.p).filter(p=>p.manualMember);
+  if(!people.length||current.state!=="done"||document.body.dataset.otRole==="viewer")return;
+  const [year,m]=key.split("-").map(Number);
+  member.replaceChildren(new Option("選擇人員",""),...people.map(p=>new Option(p.number+" 番　"+p.name,p.manualMember)));
+  day.replaceChildren(new Option("選擇日期",""),...Array.from({length:new Date(year+1911,m,0).getDate()},
+    (_,i)=>new Option(m+" 月 "+(i+1)+" 日",String(i+1))));
+  $("manualNoteTitle").textContent="手動新增備註 · "+year+" 年 "+m+" 月";
+  reason.value=message.textContent="";
+  let busy=false;
+  const enable=locked=>{
+    busy=save.disabled=member.disabled=day.disabled=reason.disabled=cancel.disabled=locked;
+    save.textContent=locked?"儲存中…":"儲存備註";
+  };
+  enable(false);
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  cancel.onclick=()=>dialog.close();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(busy||!dialog.open)return;
+    if(key!==month()||job!==current.job||stamp!==current.stamp||current.state!=="done"){
+      message.textContent="查核資料已變動，請重新開啟備註。";return;
+    }
+    const text=reason.value.trim(),n=Number(day.value);
+    if(!text){message.textContent="請填寫原因。";return;}
+    if(people.find(p=>p.manualMember===member.value)?.manualNotes?.some(v=>v.day===n&&v.text===text)){
+      message.textContent="同一人當天已有這筆備註。";return;
+    }
+    enable(true);
+    try{
+      await api("month",{action:"manualNote",month:key,job,stamp,member:member.value,day:n,text});
+      if(!dialog.open||key!==month())return;
+      dialog.close();
+      await reload();
+    }catch(e){if(dialog.open)message.textContent=e.message;else error(e.message);}
+    finally{enable(false);}
+  };
+  dialog.showModal();
+}
 function teamReport(group){
   const notes=tab==="0";
   const headings=notes?["姓名","日期","備註"]:
@@ -2360,11 +2403,12 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([day,bodyText,date,label,edits,inferred],i)=>{
+      rows.forEach(([day,bodyText,date,label,edits,inferred,manual],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         const actions=el("div",undefined,"noteActions");
+        if(manual)actions.append(el("small","手動新增"));
         if(inferred)actions.append(el("small","工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
         else if(label?.ref)editAnnotation(actions,r.p,label);
@@ -2479,6 +2523,10 @@ function teamReport(group){
     check.showModal();
   };
   exportText=notes?notesText(group):"";
+  const add=$("addManualNote");
+  add.hidden=!notes||document.body.dataset.otRole==="viewer";
+  add.disabled=current.state!=="done"||!audits.some(r=>r.p.manualMember);
+  add.onclick=openManualNote;
   $("copy").hidden=!notes;
   $("copy").disabled=!exportText;
   $("copy").textContent=$("resetFilter").disabled?"複製全部備註":"複製篩選備註";

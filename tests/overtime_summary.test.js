@@ -431,17 +431,26 @@ test("編輯備註按鈕逐列對應內勤連休及一般公假，保留各自�
     append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
     get childElementCount(){return this.children.filter(v=>v.tag).length;},
     setAttribute(k,v){this[k]=v;},focus(){},showModal(){this.open=true;},close(){this.open=false;}});
-  const ctx={el,$:id=>nodes[id]??=el(id),tab:"0",noteRows,notesText,personLink:()=>el("a"),Option:function(){},
+  const ctx={el,$:id=>nodes[id]??=el(id),tab:"0",audits:[{p:{...p,manualMember:"abc"}}],noteRows,notesText,personLink:()=>el("a"),Option:function(){},
     document:{body:{dataset:{otRole:"operator"}}},current:{job:"job",stamp:7,state:"done"},
     month:()=>"115-12",reload:()=>{},api:async(path,payload)=>calls.push(payload)};
   require("node:vm").runInNewContext(src.slice(src.indexOf("function editAnnotation("),src.indexOf("function personLink("))+
-    src.slice(src.indexOf("function teamReport("),src.indexOf("let reasonTarget")),ctx);
+    src.slice(src.indexOf("function openManualNote("),src.indexOf("let reasonTarget")),ctx);
   const label={span:"12/01-12/07",text:"內勤連休",ref:"range",revision:1,start:"2026-12-01",end:"2026-12-07",
     original:["2026-12-01","2026-12-07"]};
   const group=[{p,events:[[1,label.text,label.span,label],[8,"公假","12/08",null,{ref:"day",date:"12/08",original:"公假"}]]}];
   const buttons=cell=>cell.tag==="button"?[cell]:(cell.children||[]).flatMap(buttons);
   const render=()=>{ctx.teamReport(group);return nodes.preview.children[1].children.map(buttons);};
   const rows=render();
+  assert.equal(nodes.addManualNote.hidden,false);
+  nodes.addManualNote.onclick();
+  assert.equal(nodes.manualNoteDay.children.length,32);
+  nodes.manualNoteMember.value="abc";nodes.manualNoteDay.value="30";nodes.manualNoteReason.value="  補充  ";
+  await nodes.manualNoteForm.onsubmit({preventDefault(){}});
+  assert.deepEqual({...calls.shift()},{action:"manualNote",month:"115-12",job:"job",stamp:7,member:"abc",day:30,text:"補充"});
+  ctx.document.body.dataset.otRole="viewer";render();
+  assert.equal(nodes.addManualNote.hidden,true);
+  ctx.document.body.dataset.otRole="operator";render();
   assert.deepEqual(rows.map(row=>row.map(b=>b.text)),[["編輯備註"],["編輯備註"]]);
   rows[1][0].onclick();
   assert.equal(nodes.publicNoteFields.hidden,false);
@@ -1668,4 +1677,13 @@ test("作業進度分辨核對、登打與回查，不用人員順序冒充完�
   assert.equal(ctx.activityWarning(95,95,true),"");
   assert.match(ctx.activityWarning(91,4,false,true),/待命/);
   assert.equal(ctx.activityRow({...entry,status:"回查不符"},""),"回查不符");
+});
+
+test("手動備註依日期排列、保留自動備註及同日多筆，複製防公式",()=>{
+  const p={name:"甲",manualNotes:[{day:2,date:"12/02",text:"同日"},{day:1,date:"12/01",text:"=測試"}]};
+  const r={p,events:[[2,"救護出勤","12/02"]]};
+  assert.deepEqual(noteRows(r).map(v=>v[1]),["=測試","救護出勤","同日"]);
+  assert.equal(notesText([r]),"甲\t12/01\t'=測試\n\t12/02\t救護出勤\n\t12/02\t同日");
+  assert.equal(noteRows({p,events:[]}).length,2);
+  assert.equal(r.events.length,1);
 });
