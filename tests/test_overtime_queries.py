@@ -517,6 +517,18 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         self.assertEqual(run("revision",outcome="unchanged",checkedPeople=1,smartDigest="wrong",
                              smartRows={},smartObserved={})[:2],("failed","失敗"))
 
+    def test_unassigned_leaders_skip_only_pending_rest_days(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        person=dict(name="甲",number="17",personId="a"*32,role="隊員",moves=[],warnings=[],
+                    top=["休2"]*3,lower=[""]*3,workdays=3,rest_total=6,
+                    details={str(i):[["休息","14–16","2",""]] for i in range(1,4)})
+        blocked=[]
+        items=correction_items([person],[(17,"甲",{1:[12,13]})],"rest",116,
+                               expanded=True,blocked=blocked,pending_rest=(2,))
+        self.assertEqual([r["day"] for r in items.values()],[1])
+        self.assertEqual(len(blocked),1)
+        self.assertIn("3 日",blocked[0])
+
     def test_cross_month_rest_changed_after_saved_query(self):
         from ambulance_bot.overtime_corrections import correction_items
         from ambulance_bot.overtime_worker_results import rest_rechecks, smart_direct_issue
@@ -821,7 +833,7 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 db.commit()
             raise web.WorkbookProblem("測試檔案異常")
         with mock.patch.object(web,"book_list",return_value=("a",{"a":1},root)), \
-                mock.patch.object(web,"book_bytes",side_effect=validate):
+                mock.patch.object(web,"checked_book",side_effect=validate):
             response=books()
         self.assertEqual(response.status_code,200)
         self.assertEqual(response.json["bookProblem"],"測試檔案異常")
@@ -1507,7 +1519,7 @@ class OvertimeQueryTests(unittest.TestCase):
         (folder/"rest_sheet.txt").write_text("a"*25,encoding="utf8")
         with mock.patch.multiple(web,safe_result=mock.Mock(return_value=result),
                 book_list=mock.Mock(return_value=("book",["book"],folder)),
-                book_bytes=mock.Mock(return_value=b"fixture"),
+                checked_book=mock.Mock(return_value=(b"fixture",())),
                 book_roster=mock.Mock(return_value=[(8,"甲",{1:[12,13],2:[10,11]})]),
                 rest_edges=mock.Mock(return_value={"2027-02-01":{"甲":[8,9],"乙":[12,13]}})):
             def review(**extra):

@@ -248,12 +248,12 @@ def settled_zero(p,day,plan,base):
     return dict(missed=missed,paid=paid,hours=hours)
 
 
-def rest_exclusions(p,plan,items,blocked,reason,unresolved):
+def rest_exclusions(p,plan,items,blocked,reason,unresolved,pending_rest):
     no=p["number"]
     planned={item["day"] for item in items.values() if item["name"]==p["name"]}
     public=[]
     for d,cell in enumerate(p["top"],1):
-        if d in planned:
+        if d in planned or d in pending_rest:
             continue
         hours=plan.get(d)
         top="".join(cell.split())
@@ -299,7 +299,7 @@ def rest_exclusions(p,plan,items,blocked,reason,unresolved):
         blocked.append(f"{no} 番　{'、'.join(public)} 日　公假分段休息，無一般休息原排，請由公假與訓練管理核對")
 
 
-def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False, blocked=None, expanded=False):
+def correction_items(people, plans, mode, year, rule=None, *, open_month=False, closed=False, blocked=None, expanded=False, pending_rest=()):
     """Only the server snapshot and selected book can provide review candidates."""
     items = {}
     by_person = {(str(no),name):days for no,name,days in plans}
@@ -313,7 +313,7 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                     or by_name and (str(matches[0][0])!=no or p["role"]=="分隊長")):
                 if blocked is not None and mode=="rest":
                     rest_exclusions(p,matches[0][1] if len(matches)==1 else {},items,blocked,
-                                    "勤務、Excel 或歷史姓名無法唯一核對",[])
+                                    "勤務、Excel 或歷史姓名無法唯一核對",[],pending_rest)
                 continue
             no,plan = matches[0]
         else:
@@ -321,7 +321,7 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
         if plan is None or "實習" in p["role"] or (mode=="rest" and any(
                 w.startswith("休息異動表") for w in p.get("warnings",[]))):
             if blocked is not None and mode=="rest":
-                rest_exclusions(p,plan or {},items,blocked,"休息異動表未核實" if plan and "實習" not in p["role"] else "名冊或職稱未符合",[])
+                rest_exclusions(p,plan or {},items,blocked,"休息異動表未核實" if plan and "實習" not in p["role"] else "名冊或職稱未符合",[],pending_rest)
             continue
         protected = {d for a,b,*_ in p["moves"] for d in (a,b)}
         protected.update(d for a,_,_,b in p.get("rest_sheet",[]) for d in (a,b))
@@ -349,6 +349,8 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
                     unresolved.append(day)
             earlier_zero=bool(unresolved or any(r["paid"][0]>=day for r in settled))
             changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
+            if mode=="rest" and day in pending_rest:
+                continue
             if mode=="rest" and changes:
                 if last_duty_unchanged(p,day,plan,changes):
                     continue
@@ -444,7 +446,7 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
         if mode=="rest":
             link_repayments(p,plan,items,base)
         if blocked is not None and mode=="rest":
-            rest_exclusions(p,plan,items,blocked,"",unresolved)
+            rest_exclusions(p,plan,items,blocked,"",unresolved,pending_rest)
     return items
 
 

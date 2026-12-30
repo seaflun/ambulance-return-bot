@@ -242,6 +242,22 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
 });
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
+test("待排休息日期依月份合併連續區間，不略過中間已排日期",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function pendingRestNotice"),src.indexOf("async function books(")),ctx);
+  assert.match(ctx.pendingRestNotice("116-01",[6,7,9,30,31]),/^1\/6～1\/7、1\/9、1\/30～1\/31 尚未填入班長番號/);
+  assert.equal(ctx.pendingRestNotice("116-01",[]),"");
+});
+
+test("未填班長番號僅暫略對應日的原排查核，保留其他日期的差異",()=>{
+  const person={...p,plan:{},notes:{2:"無 Excel 原排"},details:{2:[["休息","14–16","2",""]]}};
+  const check=(pending,plan={})=>auditRow(person,rule,1,3,plan,{},[],{},pending);
+  assert.ok(check([]).issues.includes("缺 Excel 原排"));
+  assert.ok(!check([2]).issues.includes("缺 Excel 原排"));
+  assert.ok(check([3],{2:[12,13]}).issues.some(v=>v.includes("休息時段不同")));
+  assert.ok(!auditRow({...person,plan:{1:2}},rule,1,3,{}, {},[],{},[2]).issues.includes("排休待核"));
+});
 const run=(changes={},day=3)=>auditRow({...p,...changes},rule,12,day);
 test("整段訓練請公假涵蓋連休輪休，保留勤務基準與實際時數",()=>{
   const x={top:["連公","連○","連公"],lower:["公","公","公"],office:{coveredRests:[2]},

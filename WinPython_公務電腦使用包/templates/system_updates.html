@@ -148,6 +148,21 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.31.0033">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.31.0033') }}</p>
+          <h3>勤務表分日查核與預排</h3>
+        </div>
+        <span class="update-card__versions">2026.12.31.0033</span>
+      </header>
+      <ul>
+        <li>勤務表尚未填入班長番號時，顯示待排日期，仍可查詢全隊、預覽預排及校正輪休基準表。</li>
+        <li>休息時段只比對已排日期，待排日不列入休息校正。填妥並儲存後，按「重新搜尋」即可重新比對。</li>
+        <li>輪休基準表人數公式出錯時，直接指出錯誤儲存格。公式異常或休息欄不明原因空白時，仍暫停作業並保留查核結果。</li>
+      </ul>
+    </article>
+
     <article class="update-card" data-release-version="2026.12.30.2327">
       <header class="update-card__header">
         <div>

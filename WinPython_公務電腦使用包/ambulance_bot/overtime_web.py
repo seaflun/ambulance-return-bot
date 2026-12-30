@@ -162,7 +162,7 @@ class WorkbookProblem(Exception):
     """Saved Excel results cannot be used for an overtime query or correction."""
 
 
-def formula_problem(raw,days=31):
+def formula_problem(raw,days=31,*,pending=None):
     import openpyxl
     from openpyxl.utils import get_column_letter
 
@@ -171,15 +171,23 @@ def formula_problem(raw,days=31):
     try:
         for sheet in book:
             if "輪休" in sheet.title:
-                for cell, in sheet.iter_rows(min_row=6,max_row=36,min_col=34,max_col=34):
-                    if cell.data_type=="e":
-                        return f"輪休基準表 {cell.coordinate} 人數公式錯誤（{cell.value}）"
+                # Older books used AH. Newer templates move the headcount column.
+                rows = sheet.iter_rows(min_row=5,max_row=5+days,max_col=max(34,sheet.max_column or 0))
+                columns = {33}
+                for i,cell in enumerate(next(rows,())):
+                    if "".join(str(cell.value or "").split())=="幹部+隊員":
+                        columns.add(i)
+                for row in rows:
+                    for i in sorted(columns):
+                        cell = row[i]
+                        if cell.data_type=="e":
+                            return f"輪休基準表 {cell.coordinate} 人數公式錯誤（{cell.value}）"
         for sheet in book:
             if not re.fullmatch(r"(?:[1-9]|[12]\d|3[01])號",sheet.title):
                 continue
             if int(sheet.title[:-1])>days:
                 continue
-            rows = list(sheet.iter_rows(min_row=5,max_row=33,max_col=max(45,sheet.max_column or 0)))
+            rows = list(sheet.iter_rows(min_row=5,max_row=33,max_col=max(60,sheet.max_column or 0)))
             if len(rows)<2:
                 continue
             if rows[1][44].data_type=="e":
@@ -192,16 +200,23 @@ def formula_problem(raw,days=31):
                 if c.data_type=="e":
                     return f"{sheet.title} {c.coordinate} 休息公式錯誤（{c.value}）"
             if len(slots)==24 and all(c.value in (None,"") for c in slots):
-                empty.append((sheet.title,col+1))
+                # BH5 is the daily sheet's explicit leader assignment status.
+                unassigned = (rows[0][59].value=="請先填入班長番號"
+                              and all(r[52].value in (None,"") for r in rows[4:14]))
+                empty.append((sheet.title,col+1,unassigned))
     finally:
         book.close()
     if empty:
         # Blank cells alone are not proof of a failed formula.
         formulas = openpyxl.load_workbook(io.BytesIO(raw),read_only=True,data_only=False,keep_links=False)
         try:
-            for title,col in empty:
+            for title,col,unassigned in empty:
                 rows = list(formulas[title].iter_rows(min_row=10,max_row=33,min_col=col,max_col=col))
                 if len(rows)==24 and all(c.data_type=="f" for c, in rows):
+                    if unassigned:
+                        if pending is not None:
+                            pending.append(int(title[:-1]))
+                        continue
                     return f"{title} {get_column_letter(col)}10 至 {get_column_letter(col)}33 休息公式結果整欄空白"
         finally:
             formulas.close()
@@ -212,6 +227,10 @@ _book_checks = ()
 
 
 def book_bytes(folder, name):
+    return checked_book(folder,name)[0]
+
+
+def checked_book(folder,name):
     global _book_checks
     path = folder / name
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16*1024*1024:
@@ -230,19 +249,21 @@ def book_bytes(folder, name):
     if re.fullmatch(r"1[0-9]{2}",folder.parent.name) and re.fullmatch(r"(?:[1-9]|1[0-2])月",folder.name):
         days = calendar.monthrange(int(folder.parent.name)+1911,int(folder.name[:-1]))[1]
     key = digest,days
-    for saved,problem in _book_checks:
+    for saved,problem,pending in _book_checks:
         if saved==key:
             break
     else:
         try:
-            problem = formula_problem(raw,days)
+            days_pending = []
+            problem = formula_problem(raw,days,pending=days_pending)
+            pending = tuple(sorted(days_pending))
         except Exception:
             raise WorkbookProblem("Excel 勤務表無法解析") from None
         # Immutable snapshot. Adjacent months must not evict this month's check on every claim.
-        _book_checks = ((key,problem),)+_book_checks[:3]
+        _book_checks = ((key,problem,pending),)+_book_checks[:3]
     if problem:
         raise WorkbookProblem(problem)
-    return raw
+    return raw,pending
 
 
 def check_selected_book(db,month):
@@ -453,7 +474,7 @@ def personal_rest_review(db, data, now, folder):
     selected, files, path = book_list(db, month)
     if selected not in files:
         abort(409)
-    raw = book_bytes(path, selected)
+    raw,pending_rest = checked_book(path,selected)
     if hashlib.sha256(raw).hexdigest() != data["digest"]:
         abort(409)
     plans = book_roster(raw, month, with_hours=True)
@@ -461,7 +482,7 @@ def personal_rest_review(db, data, now, folder):
         abort(409)
     candidates = correction_items(saved["people"], plans, "rest", int(month[:3]), saved.get("rule"),
                                   open_month=current_duty_month(month, now), closed=month < fire_month(now),
-                                  expanded=True)
+                                  expanded=True,pending_rest=pending_rest)
     review = [{k:v for k,v in item.items() if k not in ("personId", "label")}
               for item in candidates.values() if item["no"] == no and item["name"] == name]
     edges = {stamp:{name:people[name]} for stamp, people in rest_edges(db, month).items() if name in people}
@@ -969,13 +990,14 @@ def month_books(db, month, row, data, action, now, *, team_row, response):
     if not isinstance(name, str) or name not in files:
         abort(400)
     try:
-        members = book_roster(book_bytes(folder, name), month)
+        raw,pending = checked_book(folder,name)
+        members = book_roster(raw, month)
     except WorkbookProblem:
         raise
     except Exception:
         abort(422)
     if action == "roster":
-        return response(members=members)
+        return response(members=members,pendingRest=pending)
     active = team_row(db, now)
     if ((row and row["state"] in ("queued","running")) or
             (active and active["month"] == month and active["state"] in
@@ -985,17 +1007,17 @@ def month_books(db, month, row, data, action, now, *, team_row, response):
         db.execute("UPDATE team SET state='done',info='勤務表已切換，請重新預覽'")
     selected = name
     db.execute("INSERT OR REPLACE INTO books VALUES(?,?)", (month,name))
-    return book_response(selected,files,folder,False,response)
+    return book_response(selected,files,folder,response,pending)
 
 
-def book_response(selected,files,folder,validate,response):
+def book_response(selected,files,folder,response,pending=None):
     problem = ""
-    if validate and selected in files:
+    if pending is None and selected in files:
         try:
-            book_bytes(folder,selected)
+            _,pending = checked_book(folder,selected)
         except WorkbookProblem as exc:
             problem = str(exc)
-    return response(bookProblem=problem,files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
+    return response(bookProblem=problem,pendingRest=pending or (),files=[dict(name=n,mtime=files[n]) for n in sorted(files)],
                     selected=selected if selected in files else "", mounted=BOOK_ROOT.is_dir())
 
 
@@ -1756,7 +1778,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                     if action=="counts":
                         # Counts are advisory. Release the SQLite writer before parsing the workbook.
                         db.rollback()
-                    raw = book_bytes(folder,filename)
+                    raw,pending_rest = checked_book(folder,filename)
                     saved = safe_result(prior)
                     if not saved or not correction_source(prior):
                         abort(409)
@@ -1766,7 +1788,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                         def candidates(kind):
                             return correction_items(saved["people"],plans,kind,int(month[:3]),saved.get("rule"),
                                                     open_month=current_duty_month(month,now),closed=month<fire_month(now),
-                                                    expanded=smart,blocked=excluded if kind=="rest" and action=="preview" else None)
+                                                    pending_rest=pending_rest,expanded=smart,blocked=excluded if kind=="rest" and action=="preview" else None)
                         if action=="counts":
                             return response(counts={kind:len(candidates(kind)) for kind in ("rest","schedule","rotation")})
                         if smart:
@@ -1965,7 +1987,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             with transaction(read_at=int(time.time()),snapshot_only=True) as db:
                 require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"books")
                 selected,files,folder = book_list(db,month)
-            return book_response(selected,files,folder,True,response)
+            return book_response(selected,files,folder,response)
         if data.get("action")=="operations":
             filters=data.get("filters",{})
             if (not isinstance(filters,dict) or set(filters)-{"actor","person","kind","status","day"}
@@ -2119,9 +2141,9 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 selected, files, folder = book_list(db, month)
                 if selected != data.get("name") or selected not in files:
                     abort(409)
-            raw = book_bytes(folder, selected)
+            raw,pending = checked_book(folder,selected)
             try:
-                return response(plans=read_plan(raw, month))
+                return response(plans=read_plan(raw, month),pendingRest=pending)
             except Exception:
                 abort(422)
         now = int(time.time())

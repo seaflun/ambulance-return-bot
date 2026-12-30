@@ -4948,6 +4948,7 @@ process.stdout.write(JSON.stringify(states));
         with mock.patch("ambulance_bot.overtime_web.BOOK_ROOT",Path.cwd()), \
                 mock.patch("ambulance_bot.overtime_web.book_list",return_value=("sample",{"sample":1},Path.cwd())), \
                 mock.patch("ambulance_bot.overtime_web.book_bytes",return_value=b"abc"), \
+                mock.patch("ambulance_bot.overtime_web.checked_book",return_value=(b"abc",())), \
                 mock.patch("ambulance_bot.overtime_web.book_roster",return_value=[(2,"甲",{1:[12,13],2:[14,15]})]):
             worker()
             self.assertEqual(team("preview").status_code,409)
@@ -5207,6 +5208,10 @@ process.stdout.write(JSON.stringify(states));
         sheet["AH6"] = "#NAME?"
         self.assertIn("AH6",check())
         sheet["AH6"] = "2+7"
+        sheet["AP5"] = "幹部\n+\n隊員"
+        sheet["AP6"] = "#NAME?"
+        self.assertIn("AP6 人數公式錯誤（#NAME?）",check())
+        sheet["AP6"] = "2+8"
         day["AS6"] = "#REF!"
         self.assertIn("1號",check())
         day["AS6"] = "2+7"
@@ -5215,6 +5220,13 @@ process.stdout.write(JSON.stringify(states));
         for row in range(10,34):
             day[f"G{row}"] = f'=IF(BE{row}="","",BE{row})'
         self.assertIn("休息",check())
+        day["BH5"] = "請先填入班長番號"
+        self.assertFalse(check())
+        day["BA9"] = 3
+        self.assertIn("休息",check())
+        day["BA9"] = None
+        day["G10"] = "#REF!"
+        self.assertIn("G10",check())
         day["G10"] = "2"
         self.assertFalse(check())
         day.title = "31號"

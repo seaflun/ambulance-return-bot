@@ -26,6 +26,17 @@ function clearBooks(){
   for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
   $("bookRefresh").disabled=false;
 }
+function pendingRestNotice(period,days){
+  if(!days?.length)return "";
+  const ranges=[], month=Number(period.slice(-2));
+  for(const day of days){
+    const last=ranges.at(-1);
+    if(last&&last[1]+1===day)last[1]=day;
+    else ranges.push([day,day]);
+  }
+  return ranges.map(([a,b])=>month+"/"+a+(a===b?"":"～"+month+"/"+b)).join("、")+
+    " 尚未填入班長番號，休息時段尚未產生，暫不比對這些日期的休息時間。";
+}
 async function books(action="books"){
   const seq=++bookSeq, requested=month(), name=$("bookPick").value;
   bookBusy=true;sheetOnly=false;
@@ -40,7 +51,7 @@ async function books(action="books"){
         el("li",no+" 番　"+person+"　"+(kind==="實習生"?"實習生（排除）":kind))));
       const count=result.members.filter(row=>row[2]!=="實習生").length;
       $("bookCaption").textContent=name+" · 共 "+result.members.length+" 人，扣除實習生後 "+count+" 人";
-      $("bookState").textContent="";
+      $("bookState").textContent=pendingRestNotice(requested,result.pendingRest);
       $("bookDialog").showModal();
       return;
     }
@@ -55,7 +66,7 @@ async function books(action="books"){
     bookReady=!!result.selected||!result.mounted;
     sheetOnly=result.mounted&&!result.selected&&!result.files.length;
     $("bookState").textContent=!result.mounted?"NAS 尚未掛載，暫由公務機尋找勤務表":
-      result.selected?(action==="selectBook"?"已儲存當月勤務表，請按「重新讀取 Excel」更新比對，或查詢全隊。":""):
+      result.selected?pendingRestNotice(requested,result.pendingRest)||(action==="selectBook"?"已儲存當月勤務表，請按「重新讀取 Excel」更新比對，或查詢全隊。":""):
       result.files.length?"找不到指定檔案，請選擇勤務表":"本月尚無 Excel 勤務表，可使用「預排與校正」依 GSheet 預排登打。";
   }catch(e){
     if(seq!==bookSeq)return;
@@ -1479,7 +1490,7 @@ function overview(){
   const {people}=data(),end=people[0].top.length;
   loadRest();
   ({through,audits}=monthlyAudit(data(),restCache?.plans,current.publicReasons,current.restReasons,
-    current.limits,restCache&&!restCache.failed&&!restCache.plans));
+    current.limits,restCache&&!restCache.failed&&!restCache.plans,restCache?.pendingRest));
   const done=audits.filter(r=>r.state==="done").length, total=people.length;
   $("progressCount").textContent=done+" / "+total+" 人";
   $("progressBar").max=total;
@@ -2663,6 +2674,8 @@ function loadRest(){
   const cache=restCache={name};
   api("month",{action:"restPlan",name,month:month()}).then(result=>{
     cache.plans=result.plans;
+    cache.pendingRest=result.pendingRest;
+    if(cache===restCache)$("bookState").textContent=pendingRestNotice(month(),result.pendingRest);
   }).catch(()=>{cache.failed=true;}).finally(()=>{
     if(cache===restCache&&data())overview();
   });
@@ -2746,7 +2759,7 @@ function render(){
     restCache?.failed?"原排讀取失敗，請重新搜尋勤務表。":restCache?.plans?"姓名、番號未唯一對應，無法比對原排。":
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
   $("days").replaceChildren(...p.top.map((upper,i)=>{
-    const d=i+1, row=el("tr"), msg=[];
+    const d=i+1, row=el("tr"), msg=[], unassigned=restCache?.pendingRest?.includes(d);
     if(!upper.trim())msg.push("基準表空白");
     else if(!/[○⊙]/.test(upper)&&!/休\s*\d/.test(upper)&&/[公△補●]\s*\d/.test(upper))msg.push("缺休息紀錄");
     const training=p.training?.[d];
@@ -2785,13 +2798,13 @@ function render(){
     const delayed=reason&&!adjustment?.monthEnd&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.remaining[d]||0;
     const unscheduled=audit.unscheduled[d]||0;
-    if(p.gaps[d]&&!repayment&&!audit.rotationDays.has(d)){
+    if(!unassigned&&p.gaps[d]&&!repayment&&!audit.rotationDays.has(d)){
       if(d>through)msg.push("休息 · "+states.future);
       else if(unscheduled)msg.push("尚缺 "+unscheduled+" 小時");
       else if(!remaining)msg.push("已補足");
     }
     if(audit.rotationDays.has(d))msg.push("登打錯誤：輪休日不可登記休息");
-    else if(!(audit.restExempt.has(d)&&p.notes[d]==="空白或混合假別，待核")&&
+    else if(!unassigned&&!(audit.restExempt.has(d)&&p.notes[d]==="空白或混合假別，待核")&&
       !travelPassed(p,d)&&plan?.[d]!=="公假"&&!hourlyDay(p,d)&&p.notes[d]&&!/^原排\d+，實登\d+$/.test(p.notes[d])&&!(plan?.[d]&&p.notes[d]==="無 Excel 原排"))msg.push(p.notes[d]);
     for(const [a,b,h] of audit.moves){
       if(a===d&&!delayed)msg.push((b>through?"預計補於 ":"補於 ")+b+" 日 "+h+" 小時");
@@ -2809,8 +2822,8 @@ function render(){
     const {actual,expected,different,split,start,included}=restComparison(p,d,plan);
     if(different&&!delayed&&!covered)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
-    else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.monthEnd?[]:adjustment?.rows);
+    else if(!unassigned&&!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
+    const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":unassigned?"待排班":restText(expected,adjustment?.monthEnd?[]:adjustment?.rows);
     const recorded=included?restText(actual)+"（含"+restText(actual.filter(h=>h>=start))+" 路程）":
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";

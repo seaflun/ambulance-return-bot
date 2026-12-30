@@ -916,7 +916,7 @@ function limitRest(p,limits,rule,moves,plan){
   }
   return {need,allocations};
 }
-function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}){
+function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={},pendingRest=[]){
   const invalid=p.summary.includes("遞補無效");
   const moves=invalid?[]:[...p.moves,...autoMoves(p,plan,reasons)];
   const inferred=invalid?[]:uniqueRepayments(p,plan,moves,rule.extra||0,reasons);
@@ -994,6 +994,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(!conflict&&hourlyDay(p,day)&&Array.isArray(plan[day])&&plan[day].length&&
        plan[day].join()!==actualRest(p,day)?.join())conflict="小時假與 Excel 休息時段待核";
     if(conflict)when(day,conflict);
+    if(pendingRest.includes(day))return;
     const moved=moves.reduce((s,[from,to,h])=>s+(from===day&&to<=through?h:0),0);
     const missing=Math.max(0,(p.gaps[day]||0)-moved);
     remaining[day]=missing;
@@ -1046,6 +1047,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   if(p.summary.includes("職稱待核")||!p.number)issues.add("名冊待核");
   const publicRests=p.top.filter((cell,i)=>plan?.[i+1]==="公假"&&/公/.test(cell)&&/休\d/.test(cell));
   if(!Object.keys(p.plan).length&&p.workdays!==0&&
+     !(pendingRest.length&&p.top.some((cell,i)=>pendingRest.includes(i+1)&&cell.includes("休"))&&
+       p.top.every((cell,i)=>!cell.includes("休")||pendingRest.includes(i+1)||plan[i+1]==="公假"))&&
      !(publicRests.length===p.workdays&&p.top.every((cell,i)=>!cell.includes("休")||
        (plan?.[i+1]==="公假"&&cell.includes("公")))))issues.add("缺 Excel 原排");
   const unresolved=new Set(p.pending);
@@ -1119,7 +1122,7 @@ function matchingPlan(p,plans){
   const matches=plans?.filter(([no,name])=>name===p.name&&(p.personId||no===Number(p.number)));
   return matches?.length===1?matches[0][2]:undefined;
 }
-function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false){
+function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false,pendingRest=[]){
   const {people,rule,queried}=data;
   const first=String(1911+Number(data.month.slice(0,3)))+"-"+data.month.slice(-2);
   const local=String(queried||"");
@@ -1131,7 +1134,7 @@ function monthlyAudit(data,plans,publicReasons,restReasons,limits,waiting=false)
   const through=asOf<first?0:asOf>first?end:Math.min(end,Number(stamp.slice(8))||0);
   const audits=people.map((p,index)=>{
     const plan=matchingPlan(p,plans);
-    const r=auditRow({...p,publicReasons:publicReasons?.[index]},rule,data.month.slice(-2),through,plan,limits||{},data.redDays,restReasons?.[index]);
+    const r=auditRow({...p,publicReasons:publicReasons?.[index]},rule,data.month.slice(-2),through,plan,limits||{},data.redDays,restReasons?.[index],pendingRest);
     if(!plan&&r.state==="done"&&p.workdays){
       r.state="review";
       r.issues.push(waiting?"班表讀取中":"休息時段待比對");
