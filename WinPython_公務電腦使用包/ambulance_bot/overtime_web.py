@@ -2149,7 +2149,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
-            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","manualNote","stopUse","leaveTimes",
+            if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","manualNote","manualNoteEdit","manualNoteDelete","stopUse","leaveTimes",
                           "noticeSearch","noticeUpload") and deployment_hold(db,storage()/"overtime"/"maintenance",now):
                 abort(503)
             if action=="acknowledge":
@@ -2174,7 +2174,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 operation(db,month,now,actor,"查核確認","確認無誤",number=person["number"],name=person["name"],
                           before="待確認",target=reason.strip(),after=reason.strip())
                 return response()
-            if action=="manualNote":
+            if action in ("manualNote","manualNoteEdit","manualNoteDelete"):
                 if (not row or row["state"]!="done" or row["job"]!=data.get("job")
                         or row["stamp"]!=data.get("stamp") or not (saved:=safe_result(row))):
                     abort(409)
@@ -2497,29 +2497,62 @@ def attach_manual_notes(db,result,month):
     members=manual_note_members(result)
     for member,p in members.items():
         p["manualMember"]=member
-    for ref,text in db.execute("SELECT ref,text FROM monthly_annotations WHERE month=? "
+    for ref,text,revision in db.execute("SELECT ref,text,revision FROM monthly_annotations WHERE month=? "
                                "AND ref LIKE 'manual:%' ORDER BY rowid",(month,)):
         _,member,day,_=ref.split(":")
         if member in members:
             members[member].setdefault("manualNotes",[]).append(
-                dict(day=int(day),date=f"{month[-2:]}/{int(day):02}",text=text))
+                dict(day=int(day),date=f"{month[-2:]}/{int(day):02}",text=text,ref=ref,revision=revision))
 
 
 def save_manual_note(db,month,now,actor,result,item):
+    members=manual_note_members(result)
+    action=item.get("action","manualNote")
+    before=""
+    if action in ("manualNoteEdit","manualNoteDelete"):
+        old,revision=item.get("ref"),item.get("revision")
+        if (not isinstance(old,str) or not re.fullmatch(r"manual:[a-f0-9]{64}:[1-9][0-9]?:[a-f0-9]{64}",old)
+                or type(revision)!=int or not 0<revision<2**53):
+            abort(400)
+        _,key,prior_day,_=old.split(":")
+        prior=members.get(key)
+        match=(month,old,revision)
+        criteria=" WHERE month=? AND ref=? AND revision=?"
+        row=db.execute("SELECT text FROM monthly_annotations"+criteria,match).fetchone()
+        if not prior or not row:
+            abort(409)
+        before=f"{prior['number']} 番 {prior['name']} {month[-2:]}/{int(prior_day):02} {row[0]}"
+        if action=="manualNoteDelete":
+            if not db.execute("DELETE FROM monthly_annotations"+criteria,match).rowcount:
+                abort(409)
+            operation(db,month,now,actor,"刪除手動備註","手動新增",number=prior["number"],name=prior["name"],
+                      day=int(prior_day),before=before)
+            return
     member,day,text=item.get("member"),item.get("day"),item.get("text")
     year,m=map(int,month.split("-"))
     if (not isinstance(member,str) or type(day)!=int or not 1<=day<=calendar.monthrange(year+1911,m)[1]
             or not isinstance(text,str) or not text.strip() or not text.isprintable() or len(text)>160):
         abort(400)
-    person=manual_note_members(result).get(member)
+    person=members.get(member)
     if not person:
         abort(409)
     text=text.strip()
     ref=f"manual:{member}:{day}:{hashlib.sha256(text.encode()).hexdigest()}"
-    if not db.execute("INSERT OR IGNORE INTO monthly_annotations VALUES(?,?,?,1)",(month,ref,text)).rowcount:
+    # A deleted note can be added again with the same ref. Keep old dialogs stale.
+    version=secrets.randbits(48)+2
+    if action=="manualNoteEdit":
+        if ref==old:
+            return
+        changed=db.execute("UPDATE OR IGNORE monthly_annotations SET ref=?,text=?,revision=?"+criteria,
+                           (ref,text,version,*match))
+        kind="修改手動備註"
+    else:
+        changed=db.execute("INSERT OR IGNORE INTO monthly_annotations VALUES(?,?,?,?)",(month,ref,text,version))
+        kind="手動新增備註"
+    if not changed.rowcount:
         abort(409)
-    operation(db,month,now,actor,"手動新增備註","手動新增",number=person["number"],name=person["name"],
-              day=day,after=text)
+    operation(db,month,now,actor,kind,"手動新增",number=person["number"],name=person["name"],
+              day=day,before=before,after=text)
 
 
 def note_anchor(month,member,day,kind):

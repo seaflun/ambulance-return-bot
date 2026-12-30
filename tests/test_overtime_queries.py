@@ -932,6 +932,61 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT text FROM monthly_annotations").fetchall(),[("補充",)])
                 db.execute("UPDATE ot_users SET role='viewer'")
             self.assertEqual(submit(text="不可寫入"),403)
+            self.assertEqual(submit(action="manualNoteDelete"),403)
+            self.assertEqual(submit(action="manualNoteEdit"),403)
+
+    def test_manual_note_edit_delete_only_the_selected_revision(self):
+        from flask import Flask
+        from ambulance_bot import overtime_web as web
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app=Flask("edit-manual-notes",static_folder=None)
+        web.install_overtime(app,lambda:root,lambda:"test",lambda:False)
+        client=app.test_client()
+        headers={"X-Sinpo-Overtime":"1"}
+        client.post("/admin/overtime/access",headers=headers,
+                    json=dict(action="setup",username="lead01",password="local-test-password",admin="test"))
+        month="115-12"
+        a=dict(name="甲",number="23",personId="a"*32)
+        b=dict(name="乙",number="24",personId="b"*32)
+        result=dict(people=[a,b])
+        def submit(action,**data):
+            payload=dict(month=month,job="first",stamp=2,action=action)
+            return client.post("/admin/overtime/month",headers=headers,json={**payload,**data}).status_code
+        import sqlite3
+        with contextlib.closing(sqlite3.connect(root/"overtime"/"audit.sqlite")) as db,db, \
+                mock.patch.object(web,"safe_result",return_value=result), \
+                mock.patch.object(web,"_enrich_month_result"):
+            db.execute("INSERT INTO months(month,job,state,result,stamp) VALUES(?, 'first','done','saved',2)",(month,))
+            db.execute("INSERT INTO monthly_annotations VALUES(?,?,?,?)",(month,"office:1","原有公假",1))
+            db.commit()
+            web.attach_manual_notes(db,result,month)
+            first=dict(member=a["manualMember"],day=30,text="補充")
+            self.assertEqual(submit("manualNote",**first),200)
+            self.assertEqual(submit("manualNote",**dict(first,text="保留")),200)
+            db.execute("UPDATE monthly_annotations SET revision=1 WHERE text='補充'")
+            db.commit()
+            web.attach_manual_notes(db,result,month)
+            def identity(note):
+                return {k:note[k] for k in ("ref","revision")}
+            old=identity(a["manualNotes"][0])
+            edit=dict(old,member=b["manualMember"],day=31,text="修正")
+            self.assertEqual(submit("manualNoteEdit",**{**old,**first,"text":"保留"}),409)
+            self.assertEqual(submit("manualNoteEdit",**dict(edit,day=32)),400)
+            self.assertEqual(submit("manualNoteDelete",**dict(old,stamp=1)),409)
+            self.assertEqual(submit("manualNoteDelete",ref="office:1",revision=1),400)
+            self.assertEqual(submit("manualNoteEdit",**edit),200)
+            self.assertEqual(submit("manualNoteDelete",**old),409)
+            web.attach_manual_notes(db,result,month)
+            self.assertEqual([n["text"] for n in a["manualNotes"]],["保留"])
+            moved=b["manualNotes"][0]
+            self.assertEqual((moved["date"],moved["text"]),("12/31","修正"))
+            self.assertEqual(submit("manualNoteDelete",**identity(moved)),200)
+            self.assertEqual(submit("manualNoteDelete",**identity(moved)),409)
+            self.assertEqual(submit("manualNote",**first),200)
+            self.assertEqual(submit("manualNoteDelete",**old),409)
+            self.assertEqual(db.execute("SELECT text FROM monthly_annotations ORDER BY rowid").fetchall(),
+                             [("原有公假",),("保留",),("補充",)])
+            self.assertEqual(db.execute("SELECT result FROM months").fetchone()[0],"saved")
 
     def test_notice_read_locks_and_upload_recheck_after_decode(self):
         import base64
@@ -2048,6 +2103,24 @@ class OvertimeRuleTests(unittest.TestCase):
                     self.assertNotIn("16",p["travel"])
             mixed(prior={"state":"通報衝突","hours":["09-12"]})
             self.assertNotIn("16",p["travel"])
+
+    def test_last_duty_rest_matches_excel_without_pending_correction(self):
+        from ambulance_bot.overtime_corrections import correction_items
+        person=dict(name="甲",number="26",role="隊員",top=["○"]*29+["休2","○"],lower=[""]*31,
+                    workdays=1,rest_total=2,details={"30":[["休息","20–22","2",""]]},moves=[],
+                    rest_changes=[[30,[20],"missed","救護出勤","2026-12-30",""]],
+                    rest_sheet=[[30,1,"救護出勤",0]],warnings=[])
+        def blocked(extra=None):
+            denied=[]
+            items=correction_items([person],[(26,"甲",{30:[20,21],**(extra or {})})],"rest",115,blocked=denied)
+            return [s for s in denied if "30 日" in s]+[v["day"] for v in items.values() if v["day"]==30]
+        self.assertEqual(blocked(),[])
+        self.assertTrue(blocked({31:[14,15]}))
+        person["top"][30]="休2"
+        self.assertTrue(blocked())
+        person["top"][30]="○"
+        person["details"]["30"][0][1]="19–21"
+        self.assertTrue(blocked())
 
     def test_paired_rest_preview(self):
         from ambulance_bot.overtime_corrections import correction_items

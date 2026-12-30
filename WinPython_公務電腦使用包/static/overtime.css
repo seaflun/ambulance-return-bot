@@ -244,7 +244,12 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;margin:16px 0}
 #tabs button{min-height:44px;white-space:normal}
 #report{min-width:0}
-#report>.row{justify-content:space-between;margin-top:0}
+#report>.row{display:flex;align-items:center;margin-top:0}
+#report .reportActions{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
+#preview.notesTable .publicNoteEdit.manualDelete{color:var(--bad)}
+#manualNoteSave.manualDelete{background:var(--bad);color:#26080d;border-color:transparent}
+#manualNoteForm.confirmDelete select:disabled{opacity:1;color:var(--ink)}
+#manualDeleteReason{overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.5;color:var(--ink)}
 #days td{overflow-wrap:anywhere}
 #report{margin-bottom:32px}
 #preview:not(.notesTable) th:last-child{width:22%}

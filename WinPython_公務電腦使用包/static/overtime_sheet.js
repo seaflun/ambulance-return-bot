@@ -527,6 +527,17 @@ function restText(hours,changes=[]){
     (a>=24?"翌日 ":"")+clock(a)+"-"+(a<24&&b>=24?"翌日 ":"")+clock(b)).join("\n");
 }
 
+// A sparse/partial schedule cannot prove that the last possible duty has passed.
+function noLaterDuty(p,day,plan){
+  if(p.top.length<28||p.gaps[day]||p.moves.some(([a,b])=>a===day||b===day))return false;
+  for(let d=day+1;d<=p.top.length;d++){
+    const top=p.top[d-1].replace(/\s/g,"").replace("請","△");
+    const lower=p.lower[d-1].replace(/\s/g,"").replace("請","△");
+    if(!/^連?[○⊙消△補❤喪病公]$/.test(top)||!["",top,top.slice(-1)].includes(lower)||
+       Array.isArray(plan[d])&&plan[d].length||p.plan?.[d]||p.historyCodes?.[d]==="")return false;
+  }
+  return true;
+}
 function changeTarget(p,day,plan){
   const rows=(p.rest_changes||[]).filter(r=>r[0]===day);
   if(!rows.length)return null;
@@ -550,10 +561,14 @@ function changeTarget(p,day,plan){
   }
   const target=original.filter(h=>!cut.has(h)), actual=actualRest(p,day);
   const count=Array.from(p.top[day-1].matchAll(/休\s*(\d+)/g),m=>+m[1]).reduce((n,h)=>n+h,0);
+  if(!course&&rows.every(r=>["missed","away"].includes(r[2])&&!r[5])&&
+     count===original.length&&actual?.join(",")===original.join(",")&&noLaterDuty(p,day,plan)){
+    return {rows,target:original,verified:true,monthEnd:true};
+  }
   if(!course&&cut.size&&rows.some(r=>r[2]==="paid")&&
      rows.every(r=>r[2]==="paid"?r[5]:r[2]==="missed"&&!r[5])&&
      count===original.length&&actual?.join(",")===original.join(",")){
-    return {rows,target:original,verified:true,waiting:true};
+    return {rows,target:original,verified:true,waiting:true,monthEnd:noLaterDuty(p,day,plan)};
   }
   return {rows,target,before,verified:count===target.length&&actual?.join(",")===target.join(",")};
 }
@@ -565,7 +580,7 @@ function repaymentStatus(p,plan,through){
   const days=new Set(rows.filter(r=>r[2]==="missed"||r[2]==="away"&&!r[5]).map(r=>r[0]));
   for(const d of days){
     const source=changeTarget(p,d,plan);
-    if(!source||source.pending||p.summary.includes("遞補無效"))continue;
+    if(!source||source.pending||source.monthEnd&&d<=through||p.summary.includes("遞補無效"))continue;
     const missed=source.rows.filter(r=>r[2]==="missed"||r[2]==="away"&&!r[5]);
     const due=missed.reduce((n,r)=>n+r[1].length,0);
     const countMatches=(day,slots)=>
@@ -623,7 +638,7 @@ function changeNotes(p,plan,record,reasons,through,joined){
   for(const [d,slots,kind,why,from,to] of p.rest_changes||[]){
     if(kind!=="missed"||joined.has(d))continue;
     const source=changeTarget(p,d,plan);
-    if(!source?.verified||source.waiting)continue;
+    if(!source?.verified||source.waiting||source.monthEnd)continue;
     const date=iso=>iso.slice(5).replace("-","/");
     const cause=date(from)+"因"+(kind==="missed"&&reasons?.[d]||why)+"未休"+slots.length+"小時";
     if(!p.moves.some(([src])=>src===d)){
@@ -963,7 +978,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   else if(p.basic_hours!=null&&(calc.overtime===null||p.duty_hours==null||p.overtime_hours==null))issues.add("工時待核");
   p.top.forEach((cell,i)=>{
     const day=i+1, isOff=/[○⊙]/.test(cell);
-    if(!repayments[day]&&p.rest_changes?.some(r=>r[0]===day&&r[2]==="away"&&!r[5]))issues.add(day+" 日跨月待補");
+    const adjustment=changeTarget(p,day,plan);
+    if(!adjustment?.monthEnd&&!repayments[day]&&p.rest_changes?.some(r=>r[0]===day&&r[2]==="away"&&!r[5]))issues.add(day+" 日跨月待補");
     if(!cell.trim())(day>through?later:errors).add(day+" 日基準表空白");
     else if(!isOff&&!/休\s*\d/.test(cell)&&/[公△補●]\s*\d/.test(cell))
       (day>through?later:errors).add(day+" 日缺休息紀錄");
@@ -984,7 +1000,6 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     const planned=Math.min(missing,moves.reduce((s,[a,b,h])=>s+(a===day&&b>through?h:0),0));
     unscheduled[day]=missing-planned;
     const comparison=restComparison(p,day,plan);
-    const adjustment=changeTarget(p,day,plan);
     if(!conflict&&!missing&&(verifiedMixedPublic(p,day,comparison)||verifiedDeparture(p,day)))restExempt.add(day);
     if(missing){
       if(day>through)later.add("休息時數");
@@ -1186,7 +1201,7 @@ function noteRows(r){
     }
   }
   if(r.p?.manualNotes?.length){
-    for(const {day,text,date} of r.p.manualNotes)rows.push([day,text,date,null,null,false,true]);
+    for(const note of r.p.manualNotes)rows.push([note.day,note.text,note.date,null,null,false,note]);
     rows.sort((a,b)=>a[0]-b[0]);
   }
   return rows;

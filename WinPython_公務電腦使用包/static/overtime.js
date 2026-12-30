@@ -319,6 +319,8 @@ async function api(path, payload) {
       if(r.status===409)throw new Error("同一人訓練日期重疊，或資料已變更。請重新核對訓練與名冊。");
       if(r.status===400)throw new Error("請核對日期、參訓人員及確認依據。人工確認限本月有請假且差勤空白的日期，不含指定輪休。");
     }
+    if(r.status===409&&["manualNote","manualNoteEdit","manualNoteDelete"].includes(payload.action))
+      throw new Error("備註重複或資料已變動，請重新讀取月份後再操作。");
     if(r.status===409&&payload.action==="restSheet")throw new Error("無法接續讀取異動表，請確認勤務表、查詢進度與公務機狀態。");
     if(r.status===409&&path==="team"&&payload.mode==="revision")throw new Error("校正狀態、來源或操作權限未通過核對，請檢查最新結果。");
     if(r.status===409&&payload.action==="excelOnly")throw new Error("請核對所選勤務表、超勤 Worker 與總表狀態，並先結束預排或校正。");
@@ -2340,7 +2342,7 @@ $("printNotices").onclick=async()=>{
     if(!$("workspace").hidden)window.print();
   }finally{printout.remove();}
 };
-function openManualNote(){
+function openManualNote(person=null,note=null,remove=false){
   const dialog=$("manualNote"),form=$("manualNoteForm"),member=$("manualNoteMember"),day=$("manualNoteDay");
   const reason=$("manualNoteReason"),message=$("manualNoteError"),save=$("manualNoteSave"),cancel=$("manualNoteCancel");
   const key=month(),{job,stamp}=current;
@@ -2350,12 +2352,24 @@ function openManualNote(){
   member.replaceChildren(new Option("選擇人員",""),...people.map(p=>new Option(p.number+" 番　"+p.name,p.manualMember)));
   day.replaceChildren(new Option("選擇日期",""),...Array.from({length:new Date(year+1911,m,0).getDate()},
     (_,i)=>new Option(m+" 月 "+(i+1)+" 日",String(i+1))));
-  $("manualNoteTitle").textContent="手動新增備註 · "+year+" 年 "+m+" 月";
-  reason.value=message.textContent="";
+  const title=remove?"刪除手動備註":note?"修改手動備註":"手動新增備註";
+  $("manualNoteTitle").textContent=title+" · "+year+" 年 "+m+" 月";
+  $("manualNoteHint").textContent=remove?"請確認要刪除這筆備註。刪除後，複製的內容也會移除這一筆。":
+    "只更新超勤備註及複製內容，不更動勤務與工時。";
+  member.value=person?.manualMember||"";
+  day.value=note?String(note.day):"";
+  reason.value=note?.text||"";
+  reason.hidden=remove;
+  $("manualDeleteReason").hidden=!remove;
+  $("manualDeleteReason").textContent=remove?reason.value:"";
+  message.textContent="";
+  form.classList.toggle("confirmDelete",remove);
+  save.classList.toggle("manualDelete",remove);
   let busy=false;
   const enable=locked=>{
-    busy=save.disabled=member.disabled=day.disabled=reason.disabled=cancel.disabled=locked;
-    save.textContent=locked?"儲存中…":"儲存備註";
+    busy=save.disabled=cancel.disabled=locked;
+    member.disabled=day.disabled=reason.disabled=locked||remove;
+    save.textContent=remove?(locked?"刪除中…":"確認刪除"):locked?"儲存中…":note?"儲存修改":"儲存備註";
   };
   enable(false);
   dialog.oncancel=e=>{if(busy)e.preventDefault();};
@@ -2368,12 +2382,17 @@ function openManualNote(){
     }
     const text=reason.value.trim(),n=Number(day.value);
     if(!text){message.textContent="請填寫原因。";return;}
-    if(people.find(p=>p.manualMember===member.value)?.manualNotes?.some(v=>v.day===n&&v.text===text)){
+    if(!remove&&people.find(p=>p.manualMember===member.value)?.manualNotes?.some(v=>
+      v.ref!==note?.ref&&v.day===n&&v.text===text)){
       message.textContent="同一人當天已有這筆備註。";return;
     }
     enable(true);
     try{
-      await api("month",{action:"manualNote",month:key,job,stamp,member:member.value,day:n,text});
+      const action=remove?"manualNoteDelete":note?"manualNoteEdit":"manualNote";
+      const payload={action,month:key,job,stamp};
+      if(note)Object.assign(payload,{ref:note.ref,revision:note.revision});
+      if(!remove)Object.assign(payload,{member:member.value,day:n,text});
+      await api("month",payload);
       if(!dialog.open||key!==month())return;
       dialog.close();
       await reload();
@@ -2381,6 +2400,7 @@ function openManualNote(){
     finally{enable(false);}
   };
   dialog.showModal();
+  if(remove)cancel.focus();
 }
 function teamReport(group){
   const notes=tab==="0";
@@ -2408,7 +2428,20 @@ function teamReport(group){
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
         const actions=el("div",undefined,"noteActions");
-        if(manual)actions.append(el("small","手動新增"));
+        if(manual){
+          actions.append(el("small","手動新增"));
+          if(document.body.dataset.otRole!=="viewer"&&manual.ref&&manual.revision){
+            for(const remove of [false,true]){
+              const title=remove?"刪除":"修改";
+              const button=el("button",title,remove?"publicNoteEdit manualDelete":"publicNoteEdit");
+              button.type="button";
+              button.disabled=current.state!=="done";
+              button.setAttribute("aria-label",title+"手動備註，"+r.p.name+" "+date+" "+bodyText);
+              button.onclick=()=>openManualNote(r.p,manual,remove);
+              actions.append(button);
+            }
+          }
+        }
         if(inferred)actions.append(el("small","工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
         else if(label?.ref)editAnnotation(actions,r.p,label);
@@ -2526,7 +2559,7 @@ function teamReport(group){
   const add=$("addManualNote");
   add.hidden=!notes||document.body.dataset.otRole==="viewer";
   add.disabled=current.state!=="done"||!audits.some(r=>r.p.manualMember);
-  add.onclick=openManualNote;
+  add.onclick=()=>openManualNote();
   $("copy").hidden=!notes;
   $("copy").disabled=!exportText;
   $("copy").textContent=$("resetFilter").disabled?"複製全部備註":"複製篩選備註";
@@ -2726,8 +2759,9 @@ function render(){
     if(office?.pending[d])msg.push(office.pending[d]);
     if(audit.suggestDays.includes(d))msg.push("分段公假接連補，建議改為連公");
     for(const label of office?.labels||[])if(label.day===d)msg.push(label.span+" "+label.text);
+    const adjustment=changeTarget(p,d,plan);
     for(const [day,slots,kind,why,from,to] of p.rest_changes||[]){
-      if(day===d&&(kind==="return"||kind==="away"))
+      if(day===d&&!adjustment?.monthEnd&&(kind==="return"||kind==="away"))
         msg.push(from+" 因"+why+"未休 "+slots.length+" 小時，"+(to?"跨月補於 "+to:"跨月待補")+"（本月依原排登打）");
     }
     const repayment=audit.repayments[d];
@@ -2736,7 +2770,6 @@ function render(){
       msg.push(repayment.text);
       if(repayment.label==="待幹部補登")row.className="warn";
     }
-    const adjustment=changeTarget(p,d,plan);
     const reason=current.restReasons?.[selected]?.[d]||audit.moves.find(([src])=>src===d)?.[3]||
       (adjustment?.rows||[]).filter(r=>r[2]==="missed").map(r=>r[3]).join("、");
     if(adjustment?.pending)msg.push("異動表與原班表不符，請核對勤務日及時段");
@@ -2746,10 +2779,10 @@ function render(){
     const away=verifiedDeparture(p,d);
     const leaveProblem=leaveIssue(p,d);
     if(leaveProblem)msg.push(leaveProblem);
-    for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!repayment&&!audit.moves.some(([src])=>src===day))
+    for(const [day,h,why,to] of p.rest_sheet||[])if(day===d&&!adjustment?.monthEnd&&!repayment&&!audit.moves.some(([src])=>src===day))
       msg.push("異動表 · "+why+" "+h+" 小時"+(to?"，"+to+" 日補回待核":"，待補回"));
     const linked=audit.moves.filter(([from])=>from===d);
-    const delayed=reason&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
+    const delayed=reason&&!adjustment?.monthEnd&&!carried(p,d)&&!audit.rotationDays.has(d)&&(!adjustment||adjustment.verified);
     const remaining=audit.remaining[d]||0;
     const unscheduled=audit.unscheduled[d]||0;
     if(p.gaps[d]&&!repayment&&!audit.rotationDays.has(d)){
@@ -2777,7 +2810,7 @@ function render(){
     if(different&&!delayed&&!covered)msg.unshift(split?"一般休息與班表不同，班表待核對":"休息時段不同");
     else if(expected&&!actual)msg.unshift("無登打時段可比對");
     else if(!travel&&!publicDay&&!hourlyDay(p,d)&&!expected&&actual?.length&&plan&&!msg.includes("無 Excel 原排"))msg.unshift("無原排時段可比對");
-    const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.rows);
+    const planned=travel&&!split?"路程假":hourlyDay(p,d)&&p.duty_slots?.[d]?.length?restText(p.duty_slots[d])+" 服勤":publicDay?"公假":restText(expected,adjustment?.monthEnd?[]:adjustment?.rows);
     const recorded=included?restText(actual)+"（含"+restText(actual.filter(h=>h>=start))+" 路程）":
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";

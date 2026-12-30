@@ -448,8 +448,28 @@ test("編輯備註按鈕逐列對應內勤連休及一般公假，保留各自�
   nodes.manualNoteMember.value="abc";nodes.manualNoteDay.value="30";nodes.manualNoteReason.value="  補充  ";
   await nodes.manualNoteForm.onsubmit({preventDefault(){}});
   assert.deepEqual({...calls.shift()},{action:"manualNote",month:"115-12",job:"job",stamp:7,member:"abc",day:30,text:"補充"});
-  ctx.document.body.dataset.otRole="viewer";render();
+  group[0].p={...ctx.audits[0].p,manualNotes:[{day:30,date:"12/30",text:"補充",ref:"row",revision:1}]};
+  const manual=render()[2];
+  assert.deepEqual(manual.map(b=>b.text),["修改","刪除"]);
+  manual[0].onclick();
+  assert.equal(nodes.manualNoteReason.value,"補充");
+  assert.equal(nodes.manualNoteDay.value,"30");
+  nodes.manualNoteReason.value="調整";
+  await nodes.manualNoteForm.onsubmit({preventDefault(){}});
+  assert.deepEqual({...calls.shift()},{action:"manualNoteEdit",month:"115-12",job:"job",stamp:7,
+    ref:"row",revision:1,member:"abc",day:30,text:"調整"});
+  manual[1].onclick();
+  assert.equal(nodes.manualNoteSave.textContent,"確認刪除");
+  assert.equal(nodes.manualNoteReason.disabled,true);
+  nodes.manualNoteCancel.onclick();
+  assert.equal(calls.length,0);
+  manual[1].onclick();
+  await nodes.manualNoteForm.onsubmit({preventDefault(){}});
+  assert.deepEqual({...calls.shift()},{action:"manualNoteDelete",month:"115-12",job:"job",stamp:7,ref:"row",revision:1});
+  ctx.document.body.dataset.otRole="viewer";
+  assert.deepEqual(render()[2],[]);
   assert.equal(nodes.addManualNote.hidden,true);
+  group[0].p=p;
   ctx.document.body.dataset.otRole="operator";render();
   assert.deepEqual(rows.map(row=>row.map(b=>b.text)),[["編輯備註"],["編輯備註"]]);
   rows[1][0].onclick();
@@ -542,6 +562,32 @@ test("cross-month repayment stays out of official remarks",()=>{
   assert.doesNotMatch(JSON.stringify(check("06-08").events),/跨月|救護/);
   assert.doesNotMatch(JSON.stringify(check("05-07").events),/11.27/);
 });
+test("26 番月底無後續勤務，原排相符即可結案，改班或資料衝突時重查",()=>{
+  const top=Array(31).fill("○"),lower=Array(31).fill("");
+  top[0]=top[1]="⊙";top[29]="休2";
+  const loss=[30,[20],"missed","救護出勤","2026-12-30",""];
+  const item={...p,number:"26",top,lower,plan:{30:2},rest_changes:[loss],rest_sheet:[[30,1,loss[3],0]],
+    details:{30:[["休息","20–22","2",""]]}};
+  const check=(overrides={},day=30,plan={30:[20,21]})=>auditRow({...item,...overrides},rule,12,day,plan);
+  for(const row of [check(),check({},31),check({rest_changes:[[30,[20],"away",...loss.slice(3)]],rest_sheet:[]},31)]){
+    assert.equal(row.state,"done");
+    assert.equal(row.hours,2);
+    assert.deepEqual(row.repayments,{});
+    assert.deepEqual(row.events,[]);
+    assert.deepEqual(row.errors,[]);
+  }
+  assert.equal(loss[2],"missed");
+  assert.equal(check({top:[...top.slice(0,30),"休2"]}).repayments[30].owed,1);
+  assert.ok(check({top:[...top.slice(0,30),""]}).repayments[30]);
+  assert.ok(check({},30,{30:[20,21],31:[14,15]}).repayments[30]);
+  assert.ok(check({historyCodes:{31:""}}).repayments[30]);
+  assert.ok(check({details:{30:[["休息","19–21","2",""]]}}).errors.length);
+  assert.ok(check({warnings:["休息異動表未核實"]}).issues.length);
+  assert.ok(check({warnings:["29日勤務登打錯誤：原有錯誤"]}).errors.length);
+  assert.equal(check({rest_changes:[[30,[20],"away",loss[3],loss[4],"2027-01-04"]]}).state,"done");
+  assert.ok(check({rest_changes:[[...loss.slice(0,5),"2026-12-31"]]}).issues.length);
+});
+
 test("異動表原日仍照原排且未指定補回日，僅提醒幹部，月底轉異常",()=>{
   const item={...p,rest_sheet:[[2,1,"救護出勤",0]],rest_changes:[[2,[10],"missed","救護出勤","2026-12-02",""]],
     details:{2:[["休息","10–12","2",""]]}};
@@ -1487,13 +1533,20 @@ test("幹部已排補回且勤務符合 Excel，同日新未休尚未安排時�
     rest_sheet:[[22,1,"勤務",28],[28,1,"救護",0]],rest_changes:[[22,[10],"missed",...pair],
     [28,[18],"paid",...pair],[28,[16],"missed","救護",pair[2],""]],
     details:{22:[["休息","11–12","1",""]],28:[["休息","16–19","3",""]]}};
-  const r=auditRow(item,rule,12,28,{22:[10,11],28:[16,17,18]});
+  const plan={22:[10,11],28:[16,17,18]};
+  const final=auditRow(item,rule,12,28,plan);
+  assert.equal(final.repayments[22].label,"已補回");
+  assert.equal(final.repayments[28],undefined);
+  assert.equal(final.events.filter(v=>v[0]===28).length,0);
+  top[30]="休2";
+  const r=auditRow(item,rule,12,28,plan);
   assert.equal(r.repayments[22].label,"已補回");
   assert.equal(r.repayments[28].label,"待幹部補登");
   assert.equal(r.repayments[28].owed,1);
   assert.match(r.repayments[28].text,/保留休3/);
   assert.doesNotMatch(JSON.stringify(r.issues),/未休待校正|扣除/);
-  assert.equal(r.hours,4);
+  assert.equal(final.hours,4);
+  assert.equal(r.hours,6);
   assert.equal(r.errors.length,0);
 });
 
@@ -1685,5 +1738,7 @@ test("手動備註依日期排列、保留自動備註及同日多筆，複製�
   assert.deepEqual(noteRows(r).map(v=>v[1]),["=測試","救護出勤","同日"]);
   assert.equal(notesText([r]),"甲\t12/01\t'=測試\n\t12/02\t救護出勤\n\t12/02\t同日");
   assert.equal(noteRows({p,events:[]}).length,2);
+  assert.equal(noteRows(r)[0][6],p.manualNotes[1]);
+  assert.equal(noteRows(r)[2][6],p.manualNotes[0]);
   assert.equal(r.events.length,1);
 });

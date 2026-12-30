@@ -25,6 +25,26 @@ def before_edit(plan,changes,base):
     return plan
 
 
+def last_duty_unchanged(p,day,plan,changes):
+    """Keep the original full rest when only full days off remain. Never change the sheet."""
+    if (len(p["top"])<28 or not changes or not all(r[2] in ("missed","away") and not r[5] for r in changes)
+            or p["lower"][day-1].strip() or not re.fullmatch(r"(休\d+)+","".join(p["top"][day-1].split()))
+            or any(day in move[:2] for move in p["moves"]) or p.get("gaps",{}).get(str(day))
+            or not isinstance(plan.get(day),list) or not plan[day] or rest_signature(p,day)!=plan[day]):
+        return False
+    slots=[h for r in changes for h in r[1]]
+    if not slots or len(slots)!=len(set(slots)) or not set(slots)<=set(plan[day]):
+        return False
+    for d in range(day+1,len(p["top"])+1):
+        top="".join(p["top"][d-1].split()).replace("請","△")
+        lower="".join(p["lower"][d-1].split()).replace("請","△")
+        if (not re.fullmatch(r"連?[○⊙消△補❤喪病公]",top) or lower not in ("",top,top[-1])
+                or isinstance(plan.get(d),list) and plan[d] or p.get("plan",{}).get(str(d))
+                or p.get("historyCodes",{}).get(str(d))==""):
+            return False
+    return True
+
+
 def change_review(p,day,top,lower,plan,changes,base,total,floor,closed):
     if (pending_on_repayment(changes) or lower or not re.fullmatch(r"(休\d+)+",top) or not isinstance(plan,list) or not plan
             or any(day in move[:2] for move in p["moves"]) or floor is None
@@ -246,6 +266,8 @@ def rest_exclusions(p,plan,items,blocked,reason,unresolved):
         changes=[r for r in p.get("rest_changes",[]) if r[0]==d]
         if isinstance(hours,list) and hours:
             cut={h for r in changes if r[2] in ("missed","return") for h in r[1]}
+            if not reason and last_duty_unchanged(p,d,plan,changes):
+                continue
             if (not reason and actual==hours and pending_on_repayment(changes)
                     and not p["lower"][d-1].strip() and re.fullmatch(r"(休\d+)+",top)
                     and not any(d in move[:2] for move in p["moves"])):
@@ -328,6 +350,8 @@ def correction_items(people, plans, mode, year, rule=None, *, open_month=False, 
             earlier_zero=bool(unresolved or any(r["paid"][0]>=day for r in settled))
             changes = [r for r in p.get("rest_changes",[]) if r[0]==day]
             if mode=="rest" and changes:
+                if last_duty_unchanged(p,day,plan,changes):
+                    continue
                 item = change_review(p,day,top,lower,plan.get(day),changes,base,total,floor,closed)
                 if item:
                     item.update(no=int(no),name=name,role=p["role"],day=day,top=top,lower=lower,
