@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-readback-2142') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-identity-2236') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-month-rest-20261231') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-readback-2142') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-identity-2236') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -90,8 +90,8 @@
       </section>
       <div class="taskLine taskFooter"><span id="taskHint"></span><button type="button" id="taskResult" hidden>查看結果</button></div>
     </dialog>
-    <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
-      <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
+    <div class="title row hero">
+      <div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><span class="pickerSelect"><select aria-label="民國年" id="year"></select></span><span class="pickerSelect"><select aria-label="月份" id="month"></select></span></div>
         <button type="button" id="monthClose" hidden disabled>結案</button>
@@ -222,7 +222,7 @@
           <div class="bar"><div id="tabs" class="segments" role="group" aria-label="查核報表"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops"><svg aria-hidden="true"><use href="#ot-stats"/></svg>停休統計表</button></div><div id="toolSlot"></div></div>
           <section id="stopReport" aria-label="停休統計表" hidden></section>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><div class="reportActions">
-              <div id="reportMode" class="segments" role="group" aria-label="基準表顯示方式">
+              <div id="reportMode" class="segments reportSwitch" role="group" aria-label="基準表顯示方式">
                 <button type="button" data-mode="hours" aria-pressed="true">工時統計</button>
                 <button type="button" data-mode="month" aria-pressed="false">整月總覽</button>
               </div>

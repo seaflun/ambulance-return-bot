@@ -242,17 +242,6 @@ if(!consoleEntry)$("restartWorker").onclick=async()=>{
   }catch(e){error(e.message);}
   officers();
 };
-function terrain(){
- const c=$('terrain'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio;
- c.width=w*d;c.height=h*d;const ctx=c.getContext('2d');ctx.scale(d,d);
- const curve=(x,t)=>[w*(x+.06*t),h*(.68+.32*t-.13*Math.sin(x*12+t*3)-.44*Math.exp(-((x-.43+.15*t)**2)/.009)*(.95-t*.85)-.21*Math.exp(-((x-.66)**2)/.006)+.03*Math.sin(x*43+t*5))];
- function draw(points,col,l=.75){ctx.beginPath();points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.strokeStyle=col;ctx.lineWidth=l;ctx.stroke()}
- for(let i=0;i<21;i++)draw(Array.from({length:201},(_,j)=>curve(j/200,i/20)),i===0?'#65e6ff9c':'rgba(35,191,255,'+(.31-i*.012)+')',i===0?1.3:.7);
- for(let i=0;i<90;i++)draw(Array.from({length:21},(_,j)=>curve(i/90,j/20)),'#31cbff23');
- for(let i of [.24,.32,.4,.46,.58,.71]){
- const [x,y]=curve(i,0);draw([[x,y],[x,y-16]],'#56e5ff70');ctx.fillStyle='#77edff';ctx.shadowColor='#00d9ff';ctx.shadowBlur=7;ctx.beginPath();ctx.arc(x,y,2,0,7);ctx.fill();ctx.shadowBlur=0}
-}
-new ResizeObserver(terrain).observe($("terrain"));
 const taipeiTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Taipei",timeStyle:"medium"});
 function tick(){ $("taipei").textContent=taipeiTime.format(new Date()); }
 tick();
@@ -1708,6 +1697,23 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
     dialog.showModal();input.focus();
   };
 }
+function reportHeader(){
+  const th=el("th");
+  th.scope="col";
+  const title=el("span",undefined,"reportIdentity");
+  title.append(el("span","番號"),el("span","姓名"));
+  th.append(title);
+  return th;
+}
+function reportMember(r){
+  const button=personLink(r);
+  button.classList.add("dutyName","reportIdentity");
+  button.prepend(el("b",memberNumber(r.p)));
+  return button;
+}
+function memberNumber(p){
+  return p.number?String(p.number).padStart(2,"0"):"—";
+}
 function personLink(r,side=false){
   const {p,state,issues,index}=r;
   const button=el("button",p.name);
@@ -1725,7 +1731,7 @@ function personLink(r,side=false){
   }
   if(side){
     const hint=state==="error"?"登打錯誤":issues[0]||states[state];
-    button.prepend(el("b",p.number?String(p.number).padStart(2,"0"):"—"));
+    button.prepend(el("b",memberNumber(p)));
     button.setAttribute("aria-label",[p.number?p.number+" 番":"",p.name,hint].join(" "));
     if(r.shortage)button.classList.add("shortage");
     button.setAttribute("aria-pressed",String(tab==="daily"&&index===selected));
@@ -2544,7 +2550,7 @@ function renderMonthOverview(group){
   const [year,m]=period.split("-").map(Number);
   const table=el("table"),header=el("thead"),dates=el("tr");
   table.setAttribute("aria-label",period+" 勤務基準表整月總覽");
-  dates.append(el("th","番號　姓名"));
+  dates.append(reportHeader());
   const length=people[0].top.length;
   for(let day=1;day<=length;day++){
     const h=el("th",day,redDays?.includes(day)?"holiday":"");
@@ -2552,7 +2558,6 @@ function renderMonthOverview(group){
     const status=excelDayStatus(day,restCache,bookProblem);
     if(status)h.dataset.excel=status;
     const future=day>through;
-    if(future)h.classList.add("futureDay");
     const notes=[status?"Excel "+status:"",future?states.future:""].filter(Boolean);
     if(notes.length){
       h.title=m+" 月 "+day+" 日 · "+notes.join(" · ");
@@ -2564,9 +2569,7 @@ function renderMonthOverview(group){
   let close;
   for(const r of group){
     const rows=el("tbody"),top=el("tr"),bottom=el("tr"),name=el("th");
-    const label=personLink(r);
-    label.classList.add("dutyName");
-    label.prepend(el("small",String(r.p.number||"—").padStart(2,"0")));
+    const label=reportMember(r);
     name.scope="rowgroup";name.rowSpan=2;name.append(label);top.append(name);
     rows.append(top,bottom);table.append(rows);
     monthCells(r).forEach((cell,i)=>{
@@ -2629,8 +2632,9 @@ function teamReport(group){
   }
   $("monthOverview").replaceChildren();
   const headings=notes?["姓名","日期","備註"]:
-    ["番號","姓名","休假與休息","勤務時數","公假","停休","查核結果"];
+    ["休假與休息","勤務時數","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
+  if(!notes)tr.append(reportHeader());
   for(const title of headings)tr.append(el("th",title));
   head.append(tr);
   const append=(row,value,span=1)=>{
@@ -2680,7 +2684,7 @@ function teamReport(group){
       continue;
     }
     const row=el("tr");
-    append(row,r.p.number);append(row,personLink(r));
+    append(row,reportMember(r));
     const rest=el("div"), hours=el("div");
     rest.append(metric("月輪休",r.monthly,r.quota),
                 metric("休息",r.hours,r.expected??"待核",r.shortage?"shortage":""));
@@ -3293,10 +3297,14 @@ function renderStopReport(root,r,options,valid){
   }
   const header=el("div",undefined,"stopHead");
   header.append(el("h2",period+(annual?" 年度累計":" 停休統計表")));
+  const periods=el("div",undefined,"segments reportSwitch");
+  periods.setAttribute("role","group");
+  periods.setAttribute("aria-label","停休統計期間");
   for(const [scope,label] of [[false,"當月"],[true,"年度累計"]]){
-    const b=stopButton(label,()=>{stopAnnual=scope;showStopReport();},annual===scope?"primary":"plain");
-    b.setAttribute("aria-pressed",String(annual===scope));header.append(b);
+    const b=stopButton(label,()=>{stopAnnual=scope;showStopReport();},"");
+    b.setAttribute("aria-pressed",String(annual===scope));periods.append(b);
   }
+  header.append(periods);
   const download=stopButton("匯出 Excel",async()=>{
     download.disabled=true;
     try{

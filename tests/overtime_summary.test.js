@@ -12,6 +12,45 @@ test("整月與個人共用假日，缺少班表假日才採用辦公日曆",()=
   assert.equal(ctx.holidayDays({},null).length,0);
 });
 
+test("切換工時與整月保留相同番號姓名按鈕，未到勤務日只在日期提示說明",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const nodes={},el=(tag,textContent,className="")=>({
+    tag,textContent,className,children:[],dataset:{},classList:{toggle(){},names:[],add(...args){this.names.push(...args);}},
+    append(...args){this.children.push(...args);},prepend(item){this.children.unshift(item);},
+    replaceChildren(...args){this.children=args;},setAttribute(k,v){this[k]=v;},
+    get lastChild(){return this.children.at(-1);}
+  });
+  const r={p:{number:1,name:"王小明",top:["休"],unitMonth:true},state:"future",issues:[],later:[],
+    calc:{differences:[],lines:[]},stops:[],leave:[],evidence:[]};
+  const ctx={el,$:id=>nodes[id]??=el(id),current:{},through:0,tab:"1",reportMode:"hours",
+    data:()=>({month:"116-01",people:[r.p]}),states:{future:"待勤務日確認"},mark(){},
+    restCache:{plans:{},pendingRest:[]},bookProblem:"",monthCells:()=>[],futureNotes:()=>[]};
+  const part=(start,end)=>src.slice(src.indexOf(start),src.indexOf(end));
+  require("node:vm").runInNewContext(part("function reportHeader(","function list(")+
+    part("function holidayDays(","let reportMode=")+part("function teamReport(","let reasonTarget"),ctx);
+  ctx.teamReport([r]);
+  const [header,body]=nodes.preview.children;
+  const hours=body.children[0].children[0].children[0];
+  ctx.reportMode="month";
+  ctx.teamReport([r]);
+  const [dates,rows]=nodes.monthOverview.children[0].children;
+  const month=rows.children[0].children[0].children[0];
+  for(const link of [hours,month]){
+    assert.equal(link.tag,"button");
+    assert.equal(link.children[0].textContent,"01");
+    assert.equal(link.children[1].textContent,"跨單位");
+    assert.equal(typeof link.onclick,"function");
+  }
+  assert.equal(hours.className,month.className);
+  assert.deepEqual(hours.classList.names,month.classList.names);
+  assert.ok(hours.classList.names.includes("reportIdentity"));
+  assert.equal(header.children[0].children.length,6);
+  const day=dates.children[0].children[1];
+  assert.ok(!day.classList.names.includes("futureDay"));
+  assert.match(day.title,/待勤務日確認/);
+  assert.equal(day.dataset.excel,"已排");
+});
+
 test("日期色條只採用已核對的 Excel，分開待排及公式錯誤",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const ctx={};
