@@ -105,7 +105,7 @@ test("勤務表公式異常暫停查詢與校正，保留舊結果及換檔入�
   $("leader").options=[{}];$("leader").value="甲";
   const result={mounted:true,selected:"測試.xlsm",files:[{name:"測試.xlsm",mtime:1}],
     bookProblem:"輪休基準表 AH6 人數公式錯誤（#NAME?）"};
-  const ctx={$,month:()=>"115-12",dailyState(){},overview(){},Option:class{},current:{state:"done",result:saved},
+  const ctx={$,month:()=>"115-12",dailyState(){},filingState(){},overview(){},Option:class{},current:{state:"done",result:saved},
     data:()=>saved,workerPaused:false,working:false,api:async()=>result};
   const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
   require("node:vm").runInNewContext(part("let restCache=",'$("bookRefresh").onclick=')+
@@ -325,7 +325,7 @@ test("超勤輪詢一日、斷線恢復、資料異動及過期回應",async()=>
   let draws=0, ticks=0, elapsed=0, count=0;
   const live={state:"running",job:"job",result:{people:[{personId:"1",name:"甲"}],queried:"2026-12-16T09:00"}};
   const read=async()=>({...live,progress:{count:++count}});
-  const ctx={sameBusyReport,activity:null,version:0,timer:null,current:{},selected:0,restCache:null,
+  const ctx={sameBusyReport,filingLocked:()=>false,activity:null,version:0,timer:null,current:{},selected:0,restCache:null,
     api:read,month:()=>"115-12",data:()=>ctx.current.result,
     $:()=>({classList:{toggle(){}},querySelector:()=>({})}),placeTools(){},queryState(){},
     renderDutySummary(report){assert.equal(report,undefined);},overview(){draws++;},liveProgress(){ticks++;},error(message){errors.push(message);},

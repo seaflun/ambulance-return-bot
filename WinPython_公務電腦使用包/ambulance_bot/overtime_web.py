@@ -59,6 +59,7 @@ from .overtime_notices import (
     save_notice_links,
 )
 from .overtime_queue import (
+    close_status, month_locked,
     due_months,
     stats_sync_info,
     schedule_query,
@@ -823,7 +824,7 @@ def _enrich_month_result(db,month,now,result,folder,logger,*,sources=None):
 _SCHEMA_CHECK = """
     SELECT COUNT(*) FROM sqlite_master
     WHERE type = 'table' AND name IN (
-        'access', 'annual_rules', 'books', 'daily', 'hour_limits', 'months', 'notice_images',
+        'month_close', 'access', 'annual_rules', 'books', 'daily', 'hour_limits', 'months', 'notice_images',
         'notice_links', 'notice_search', 'officers', 'person_checks', 'public_reasons',
         'query_blocked', 'query_faults', 'query_progress', 'query_worker', 'rest_corrections',
         'rest_reasons', 'runs', 'team', 'team_review', 'team_selection', 'timing',
@@ -836,8 +837,10 @@ _SCHEMA_CHECK = """
 def _ensure_schema(db):
     # Check in SQLite rather than allocating a Python row for each table on every poll.
     # Application tables and the two partial notice indexes.
-    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 37:
+    if db.execute(_SCHEMA_CHECK).fetchone()[0] == 38:
         return
+    db.execute("CREATE TABLE IF NOT EXISTS month_close (month TEXT PRIMARY KEY,job TEXT UNIQUE,state TEXT,"
+               "leader TEXT,actor TEXT,lease TEXT,updated INTEGER,info TEXT,snapshot TEXT,notes TEXT,receipt TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS preview_sources (month TEXT PRIMARY KEY,job TEXT UNIQUE, "
                "lease TEXT,state TEXT,created INTEGER,checked INTEGER,payload TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS smart_history (job TEXT,token TEXT,month TEXT,stamp INTEGER,actor TEXT,"
@@ -930,6 +933,12 @@ def _make_month_reader(storage, logger, response):
 
     def read_month(db, month, row, now, *, known=None):
         nonlocal previous_report
+        closing=close_status(db,month)
+        if closing and closing["state"] in ("queued","running","closed"):
+            frozen=json.loads(closing["snapshot"])
+            frozen.pop("ok",None)
+            frozen.update(closure=dict(state=closing["state"],info=closing["info"],job=closing["job"]))
+            return response(**frozen)
         def first_row():
             saved = saved_preview(db,month)
             # Only a replacement report supersedes a readback. Timeouts and
@@ -977,6 +986,10 @@ def _make_month_reader(storage, logger, response):
             preview = first_row()
             if preview:
                 values["dutyPreview"] = preview
+        if result and row["state"]=="done":
+            values["closeTag"]=hashlib.sha256(json.dumps(values,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+            if closing and closing["state"]=="failed":
+                values["closure"]=dict(state="failed",info=closing["info"],job=closing["job"])
         payload = _poll_payload(month, known, values, progress)
         if snapshot is not None and result:
             previous_report = (snapshot, payload["reportTag"])
@@ -1643,6 +1656,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             operation(db,month,now,actor,actions[action],"超勤管理",before=old,target=new,after=new)
 
     def expire(db, now):
+        db.execute("UPDATE month_close SET state='failed',lease='',info='結案未收到回覆，請核對 NAS 後重試' "
+                   "WHERE (state='queued' AND updated<?) OR (state='running' AND updated<?)", (now-120,now-300))
         db.execute("UPDATE months SET state='failed',updated=?,info='查詢逾時，請確認公務機是否上線',lease='' "
                    "WHERE " + _EXPIRED_MONTH, (now,*_expired_cutoffs(now)))
 
@@ -1668,6 +1683,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 # Never hold a SQLite writer across the remote lookup.
                 with transaction(snapshot_only=True,read_at=int(time.time())) as db:
                     require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),"team")
+                    if month_locked(db,period):
+                        abort(423)
                 pointer=storage()/"overtime"/"adjustment_sheet.txt"
                 if pointer.is_file():
                     try:
@@ -1683,6 +1700,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         with transaction() as db:
             auth = db.execute("SELECT * FROM access WHERE id=1").fetchone()
             nonce = require_session(db,auth,"read" if payload.get("action")=="read" else "team")
+            if payload.get("action")!="read" and isinstance(period,str) and month_locked(db,period):
+                abort(423)
             owner = hmac.digest(auth["secret"].encode(), nonce.encode(), "sha256")
             row = team_row(db, now)
             selection = db.execute("SELECT * FROM team_selection WHERE id=1 AND job=?", (row["job"],)).fetchone() if row else None
@@ -1969,11 +1988,94 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     read_month = _make_month_reader(storage, app.logger, response)
 
+    def month_closing(db, month, row, action, data, now):
+        prior = close_status(db, month)
+        actor = actor_name(db)
+        if deployment_hold(db,storage()/"overtime"/"maintenance",now):
+            abort(503)
+        if action=="reopenMonth":
+            if not prior or prior["state"]!="closed" or prior["job"]!=data.get("closeJob"):
+                abort(409)
+            db.execute("UPDATE month_close SET state='open',updated=?,info='',snapshot='',notes='' WHERE month=?",
+                       (now,month))
+            operation(db,month,now,actor,"解除結案","超勤管理",job=prior["job"])
+            return response()
+        if (month_locked(db,month) or not row or row["state"]!="done" or row["job"]!=data.get("job")
+                or row["stamp"]!=data.get("stamp") or not safe_result(row)):
+            abort(409)
+        team=team_row(db,now)
+        if team and team["month"]==month and team["state"] in ("queued","previewing","ready","confirmed","writing"):
+            abort(409)
+        leaders=db.execute("SELECT names FROM officers WHERE id=1 AND updated>=?",(now-90,)).fetchone()
+        leader=data.get("leader")
+        if not leaders or not leader or leader not in json.loads(leaders[0]):
+            abort(409)
+        snapshot=read_month(db,month,row,now).get_json()
+        if not snapshot.get("closeTag") or snapshot["closeTag"]!=data.get("closeTag"):
+            abort(409)
+        people=snapshot["result"]["people"]
+        notes=data.get("notes")
+        if (not isinstance(notes,list) or len(notes)!=len(people)
+                or not any(p["name"]==leader and p["role"] in ("副分隊長","小隊長","副小隊長","分隊長") for p in people)):
+            abort(400)
+        for p,group in zip(people,notes):
+            if (not isinstance(group,list) or not 1<=len(group)<=256
+                    or any(not isinstance(pair,list) or len(pair)!=2 or
+                           not all(isinstance(v,str) and len(v)<=2048 for v in pair) or not pair[1].strip()
+                           for pair in group)):
+                abort(400)
+        selected,files,folder=book_list(db,month)
+        if selected in files:
+            try:
+                raw,pending=checked_book(folder,selected)
+                snapshot["frozenRest"]=dict(plans=read_plan(raw,month),pendingRest=pending)
+            except (ValueError,OSError,KeyError,WorkbookProblem,IndexError):
+                pass  # A missing workbook must not replace the official exports.
+        job=secrets.token_hex(16)
+        db.execute("INSERT OR REPLACE INTO month_close VALUES(?,?,'queued',?,?,'',?,'等待超勤 Worker',?,?, '')",
+                   (month,job,leader,actor,now,json.dumps(snapshot,ensure_ascii=False),json.dumps(notes,ensure_ascii=False)))
+        operation(db,month,now,actor,"申請結案","超勤管理",job=job)
+        return response()
+
+    def close_result(db,data,now):
+        record=db.execute("SELECT * FROM month_close WHERE job=? AND lease=? AND state='running'",
+                          (data.get("job"),data.get("lease"))).fetchone()
+        if not record:
+            abort(409)
+        if data["action"]=="closeProgress":
+            text={"download":"正在下載兩份原檔","verify":"正在核對人員、每日勤務與時數",
+                  "publish":"正在寫入 NAS 並逐檔驗證"}.get(data.get("stage"))
+            if not text:
+                abort(400)
+            db.execute("UPDATE month_close SET info=?,updated=? WHERE job=?",(text,now,record["job"]))
+            return response()
+        state,location="failed",""
+        info={"download":"下載失敗，請確認幹部帳號及勤務系統",
+              "verify":"原檔與總表不符或格式異常，請重新查詢全隊後再結案",
+              "publish":"NAS 寫入或回讀失敗，請檢查清冊資料夾"}.get(data.get("stage"),"匯出未完成")
+        if data.get("success") is True:
+            proofs=data.get("hashes")
+            if not isinstance(proofs,list) or len(proofs)!=3 or not all(
+                    isinstance(v,str) and re.fullmatch("[a-f0-9]{64}",v) for v in proofs):
+                abort(400)
+            year,number=record["month"].split("-")
+            location=f"{year}年/{number}"
+            sequence=data.get("sequence")
+            if type(sequence)!=int or sequence<1:
+                abort(400)
+            state,info="closed",f"已結案 · 每月超勤清冊/{location} · 第 {sequence} 版"
+            location=json.dumps(dict(path=location,sequence=sequence,hashes=proofs),ensure_ascii=False)
+        db.execute("UPDATE month_close SET state=?,info=?,updated=?,lease='',receipt=? WHERE job=?",
+                   (state,info,now,location,record["job"]))
+        operation(db,record["month"],now,record["actor"],"結案完成" if state=="closed" else "結案失敗",
+                  "超勤管理",job=record["job"])
+        return response()
+
     @app.post("/task-entry/overtime/month", endpoint="console_ot_month")
     @app.post("/admin/overtime/month")
     def overtime_month():
         upload=request.headers.get("X-Notice-Upload")=="1"
-        data = browser(8500000 if upload else 32768)
+        data = browser(8500000 if upload else 262144)
         if upload and data.get("action")!="noticeUpload":
             abort(400)
         if console_entry() and data.get("action") == "restartWorker":
@@ -1981,6 +2083,11 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         month = data.get("month")
         if not isinstance(month,str) or not re.fullmatch(r"1\d\d-(?:0[1-9]|1[012])", month):
             abort(400)
+        if data.get("action") in ("books","previewSources","previewExcel","restPlan"):
+            with transaction(read_at=int(time.time()),snapshot_only=True) as db:
+                require_session(db,db.execute("SELECT * FROM access WHERE id=1").fetchone(),data["action"])
+                if month_locked(db,month):
+                    abort(423)
         if data.get("action")=="books":
             # Cold workbook validation can exceed SQLite's busy timeout. Close
             # even the read transaction before parsing so leaders can commit.
@@ -2169,6 +2276,12 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                 row = None  # Attachment and search status lookups do not consume the monthly report.
             else:
                 row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
+            if action in ("closeMonth","reopenMonth"):
+                if console_entry() or session_info(db,auth)[1]["role"]!="owner":
+                    abort(403)
+                return month_closing(db,month,row,action,data,now)
+            if action not in ("read","leaders","schedule","restartWorker","noticeImage") and month_locked(db,month):
+                abort(423)
             if decoded is not None and (not row or row["job"] != pending["job"]):
                 abort(409)
             if action in ("query","duty","verify","missing","review","rules","signed","selectedRest","excelOnly","restSheet","trainingSave","trainingArchive","unitMonth","acknowledge","officeNote","publicNote","manualNote","manualNoteEdit","manualNoteDelete","stopUse","leaveTimes",
@@ -2405,6 +2518,8 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
             hold=deployment_hold(db,storage()/"overtime"/"maintenance",now)
             if hold and data.get("action")=="claim":
                 return response(task=None)
+            if data.get("action") in ("closeProgress","closeResult"):
+                return close_result(db,data,now)
             if data.get("action")=="noticeSearchResult":
                 notice_search_result(db,data,now)
                 return response()

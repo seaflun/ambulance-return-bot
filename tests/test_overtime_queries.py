@@ -843,6 +843,7 @@ class OvertimeConcurrencyTests(unittest.TestCase):
         from ambulance_bot import overtime_queue as queue
         with tempfile.TemporaryDirectory() as folder, contextlib.closing(sqlite3.connect(":memory:")) as db:
             db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE month_close(month PRIMARY KEY,state)")
             db.execute("CREATE TABLE months(month PRIMARY KEY,job,state,lease,updated,command,result,stamp,info)")
             db.execute("INSERT INTO months VALUES('115-12','old','done','',1,'{}','saved',1,'')")
             marker = Path(folder)/"readback.once"
@@ -1462,6 +1463,67 @@ class OvertimeQueryTests(unittest.TestCase):
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
 
+    def test_month_export_needs_receipt_and_locks_until_reopened(self):
+        import time
+        from ambulance_bot.overtime_queue import claim_close
+        self.gui_allowed=True
+        now=int(time.time())
+        headers={"X-Sinpo-Overtime":"1"}
+        month="115-12"
+        def post(action,**fields):
+            return self.client.post("/admin/overtime/month",headers=headers,json=dict(month=month,action=action,**fields))
+        def reply(**data):
+            return self.client.post("/api/sinposmart/overtime",json=dict(action="closeResult",**data))
+        self.assertEqual(post("closeMonth").status_code,403)
+        self.db.execute("INSERT INTO access VALUES(1,'test','test',0,0)")
+        self.db.execute("INSERT INTO ot_users VALUES('lead','owner',NULL,1,0,0,0)")
+        self.db.execute("INSERT INTO months VALUES(?,?,'done','',?,'{}','{}',?,'')",(month,'a'*32,now,now))
+        self.db.execute("INSERT INTO officers VALUES(1,?,?)",('["甲"]',now))
+        self.db.commit()
+        import inspect
+        auth=inspect.getclosurevars(self.client.application.view_functions["overtime_month"]).nonlocals
+        sign=inspect.getclosurevars(auth["session_info"]).nonlocals["session_signer"]
+        import hashlib
+        nonce="a"*64
+        self.db.execute("INSERT INTO ot_sessions VALUES(?,?,?)",(hashlib.sha256(nonce.encode()).hexdigest(),"lead",now+60))
+        self.db.commit()
+        self.client.set_cookie("ot_session",sign("test").dumps(nonce))
+        person=dict(name="甲",role="小隊長",top=["休2"]*31,workdays=12,rest_total=24,duty_hours=250,overtime_hours=80)
+        args=dict(leader="甲",stamp=now,job="a"*32,notes=[[["","無"]]])
+        with mock.patch.object(self.web,"safe_result",return_value=dict(people=[person])), \
+                mock.patch.object(self.web,"_enrich_month_result",return_value={}), \
+                mock.patch.object(self.web,"review_metadata"), mock.patch.object(self.web,"day_reasons",return_value={}):
+            self.assertEqual(post("closeMonth",closeTag="stale",**args).status_code,409)
+            tag=post("read").get_json()["closeTag"]
+            self.assertEqual(post("closeMonth",closeTag=tag,**args).status_code,200)
+            self.assertEqual(post("query").status_code,423)
+            with self.transaction():
+                self.assertIsNone(claim_close(self.db,now,["乙"]))
+                ticket=claim_close(self.db,now,["甲"])
+                self.assertIsNone(claim_close(self.db,now,["甲"]))
+            keys=dict(job=ticket["job"],lease=ticket["lease"])
+            self.assertEqual(reply(**keys,success=True).status_code,400)
+            self.assertEqual(reply(**keys,success=True,hashes=["a"*64]*3,sequence=2).status_code,200)
+            self.assertEqual(reply(**keys,success=False).status_code,409)
+            self.assertEqual(post("books").status_code,423)
+            frozen=post("read").get_json()["closure"]
+            self.assertEqual(frozen["state"],"closed")
+            self.assertIn("第 2 版",frozen["info"])
+            self.assertEqual(post("reopenMonth",closeJob="old").status_code,409)
+            self.assertEqual(post("reopenMonth",closeJob=keys["job"]).status_code,200)
+            self.assertNotIn("closure",post("read").get_json())
+
+    def test_closed_month_excludes_daily_run_and_reopen_restores_it(self):
+        from ambulance_bot.overtime_queue import schedule_query
+        with self.transaction() as db, mock.patch("ambulance_bot.overtime_queue.due_months",
+                                                  return_value=[("2027-01-02","115-12")]):
+            db.execute("INSERT INTO daily VALUES(1,'甲')")
+            db.execute("INSERT INTO month_close(month,state) VALUES('115-12','closed')")
+            self.assertIsNone(schedule_query(db,1,["甲"]))
+            self.assertFalse(db.execute("SELECT * FROM runs").fetchall())
+            db.execute("UPDATE month_close SET state='open'")
+            self.assertEqual(schedule_query(db,1,["甲"])["month"],"115-12")
+
     def test_manual_note_identity_date_and_snapshot(self):
         from werkzeug.exceptions import BadRequest, Conflict
         from ambulance_bot.overtime_web import save_manual_note, attach_manual_notes
@@ -1895,7 +1957,7 @@ class OvertimeQueryTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(":memory:")) as other:
             other.execute("CREATE TABLE local_note (title TEXT)")
             self.web._ensure_schema(other)
-            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 37)
+            self.assertEqual(other.execute(self.web._SCHEMA_CHECK).fetchone()[0], 38)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM training_periods").fetchone()[0],0)
             self.assertEqual(other.execute("SELECT COUNT(*) FROM local_note").fetchone()[0], 0)
 

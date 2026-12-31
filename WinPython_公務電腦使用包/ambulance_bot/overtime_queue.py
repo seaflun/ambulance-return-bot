@@ -17,6 +17,28 @@ from .overtime_rules import safe_result
 TEAM_ACK_TIMEOUT = "公務機未確認接收校正資料，已停止。請先回查，勿重送"
 
 
+def close_status(db, month):
+    return db.execute("SELECT * FROM month_close WHERE month=?", (month,)).fetchone()
+
+
+def month_locked(db, month):
+    return bool(db.execute("SELECT 1 FROM month_close WHERE month=? AND state IN ('queued','running','closed')",
+                           (month,)).fetchone())
+
+
+def claim_close(db, now, names):
+    row = db.execute("SELECT * FROM month_close WHERE state='queued' ORDER BY updated LIMIT 1").fetchone()
+    if not row or row["leader"] not in names:
+        return None
+    lease = secrets.token_hex(24)
+    db.execute("UPDATE month_close SET state='running',updated=?,lease=?,info='正在下載兩份原檔' WHERE job=?",
+               (now, lease, row["job"]))
+    people = json.loads(row["snapshot"])["result"]["people"]
+    fields = ("name","role","top","workdays","rest_total","duty_hours","overtime_hours")
+    return dict(job=row["job"], lease=lease, month=row["month"], leader=row["leader"],
+                people=[{k:p[k] for k in fields} for p in people], notes=json.loads(row["notes"]))
+
+
 def due_months(now):
     local = datetime.fromtimestamp(now, timezone(timedelta(hours=8)))
     if local.hour < 2:
@@ -55,6 +77,8 @@ def schedule_query(db, now, names):
     if not config or config[0] not in names:
         return None
     for day, month in due_months(now):
+        if month_locked(db, month):
+            continue
         if db.execute("SELECT 1 FROM runs WHERE month=? AND day=?", (month,day)).fetchone():
             continue
         job = secrets.token_hex(16)
@@ -81,7 +105,7 @@ def claim_person_checks(db, now):
     row = db.execute("SELECT * FROM months WHERE month=?", (month,)).fetchone()
     previous = safe_result(row)
     targets = json.loads(request_row["targets"])
-    if (request_row["expires"] < now or not previous or not targets or
+    if (month_locked(db,month) or request_row["expires"] < now or not previous or not targets or
             any(sum([p.get("personId",str(p["number"])),p["name"]] == target for p in previous["people"]) != 1
                 for target in targets)):
         db.execute("UPDATE person_checks SET state='expired' WHERE job=?", (job,))
@@ -115,6 +139,8 @@ def apply_annual_rule(db, month, rule, now):
     rows = db.execute("SELECT * FROM months WHERE month LIKE ? AND month<>?",
                       (month[:3]+"-%", month)).fetchall()
     for other in rows:
+        if month_locked(db,other["month"]):
+            continue
         if other["state"] in ("queued", "running") or not safe_result(other):
             continue
         enqueue(db, dict(action="rules", month=other["month"], refresh=True), now, secrets.token_hex(16))
@@ -141,7 +167,8 @@ def deployment_hold(db,folder,now,*,signal_ready=True):
         return False
     if not signal_ready:
         return True
-    active=(db.execute("SELECT 1 FROM team WHERE state IN ('previewing','writing')").fetchone()
+    active=(db.execute("SELECT 1 FROM month_close WHERE state IN ('queued','running')").fetchone()
+             or db.execute("SELECT 1 FROM team WHERE state IN ('previewing','writing')").fetchone()
             or db.execute("SELECT 1 FROM months WHERE state='running'").fetchone()
             or db.execute("SELECT 1 FROM query_worker WHERE state IN ('busy','updating')").fetchone()
             or db.execute("SELECT 1 FROM notice_images WHERE state='running' AND created>=?",(now-180,)).fetchone()
@@ -237,7 +264,7 @@ def claim_readback(db,folder,now,names,version):
         prior = db.execute("SELECT * FROM months WHERE job=? AND state IN ('done','failed')",
                            (request["source"],)).fetchone()
         result = safe_result(prior)
-        if not result or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
+        if not result or month_locked(db,prior["month"]) or db.execute("PRAGMA quick_check").fetchone()[0]!="ok":
             return None
         command = dict(month=prior["month"])
         if request["action"]=="selectedRest":

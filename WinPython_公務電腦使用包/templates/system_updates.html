@@ -148,6 +148,19 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.31.2015">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.31.2015') }}</p>
+          <h3>超勤月份結案與 NAS 清冊匯出</h3>
+        </div>
+        <span class="update-card__versions">2026.12.31.2015</span>
+      </header>
+      <ul>
+        <li>管理者可在年月旁選擇結案。超勤 Worker 用幹部帳號下載兩份原檔，核對全隊勤務與時數，將基準表、統計表及全隊備註存入 NAS 年月資料夾。</li>
+        <li>三份清冊回讀成功後停止該月查詢及每日更新。可解除結案再修正，重新結案時三份檔名使用相同的 -2、-3 等版號，保留歷次原檔。</li>
+      </ul>
+    </article>
     <article class="update-card" data-release-version="2026.12.31.1405">
       <header class="update-card__header">
         <div>

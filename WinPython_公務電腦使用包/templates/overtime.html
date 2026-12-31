@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-month-view-20261231') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-close-1231') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-month-rest-20261231') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-month-view-20261231') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-close-1231') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -94,6 +94,7 @@
       <div><div class="eyebrow"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><span class="pickerSelect"><select aria-label="民國年" id="year"></select></span><span class="pickerSelect"><select aria-label="月份" id="month"></select></span></div>
+        <button type="button" id="monthClose" hidden disabled>結案</button>
       <details id="bookMenu"><summary><svg aria-hidden="true"><use href="#ot-server"/></svg>NAS 勤務表</summary>
       <section class="panel" id="bookCard">
         <label for="bookPick"><strong>NAS 勤務表</strong></label>
@@ -116,6 +117,13 @@
         <button id="rules"><svg><use href="#sliders"/></svg>全隊查核規則</button>
       </div>
     </div>
+    <div id="monthReceipt" role="status" hidden></div>
+    <dialog id="filingDialog" aria-labelledby="filingTitle">
+      <h2 id="filingTitle"></h2><strong id="filingSummary"></strong>
+      <p id="filingBody"></p><p id="filingCaution"></p>
+      <div class="row"><button id="filingCancel" type="button" autofocus>取消</button>
+        <button id="filingConfirm" class="primary" type="button">結案並匯出</button></div>
+    </dialog>
     <div id="toolHome"></div>
     <div class="dutyTools" id="tools">
       <button id="noticeOpen" type="button">公假與訓練管理</button>

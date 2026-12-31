@@ -7,7 +7,7 @@ from time import monotonic
 
 from flask import abort
 
-from .overtime_queue import TEAM_ACK_TIMEOUT, schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
+from .overtime_queue import claim_close, TEAM_ACK_TIMEOUT, schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
 from .overtime_corrections import review_current
 from .overtime_rules import bind_current, safe_result, stop_settings, stop_balance
 
@@ -322,6 +322,10 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
         queued = json.loads(row["command"])
         if queued["action"]=="query" and queued.get("leader") not in names:
             row = None
+    if not row and independent and data.get("monthClose") is True:
+        closing = claim_close(db, now, names)
+        if closing:
+            return response(task=None, monthClose=closing)
     if not row and independent and data.get("personDuty") is True:
         row = claim_readback(db,storage()/"overtime"/"maintenance",now,names,runner["version"])
     if not row and data.get("completedList") is True:

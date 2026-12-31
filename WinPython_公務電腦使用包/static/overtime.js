@@ -162,7 +162,59 @@ async function schedule(leader){
 }
 $("enableDaily").onclick=()=>schedule($("leader").value);
 $("disableDaily").onclick=()=>schedule("");
+function filingLocked(){
+  return ["queued","running","closed"].includes(current.closure?.state);
+}
+function filingState(){
+  const c=current.closure, locked=filingLocked(), closed=c?.state==="closed";
+  const button=$("monthClose"), owner=!consoleEntry&&account?.role==="owner";
+  document.body.classList.toggle("monthLocked",locked);
+  button.hidden=!owner&&!locked;
+  button.disabled=!owner||working||(!closed&&(locked||!current.closeTag||!$("leader").value||
+    workerPaused||bookBusy||!!(restCache&&!restCache.failed&&!restCache.plans)));
+  button.textContent=closed?"已結案 ▾":locked?"結案中…":"結案";
+  button.title=closed?"查看結案資訊或解除結案":"以所選幹部下載原檔，核對後匯出三份 Excel";
+  $("monthReceipt").hidden=!c;
+  $("monthReceipt").textContent=c?.info||"";
+  $("monthReceipt").classList.toggle("failed",c?.state==="failed");
+}
+$("monthClose").onclick=()=>{
+  const period=month(), leader=$("leader").value, tag=current.closeTag, closed=current.closure?.state==="closed";
+  const job=current.job, stamp=current.stamp, closeJob=current.closure?.job;
+  const dialog=$("filingDialog"), submit=$("filingConfirm");
+  const total=audits.reduce((v,r)=>v+Number(r.p.overtime_hours||0),0);
+  const pending=audits.filter(r=>r.state!=="done").length;
+  $("filingTitle").textContent=period+(closed?" 已結案":" 月份結案");
+  $("filingSummary").textContent=closed?current.closure.info:
+    leader+" · 全隊 "+audits.length+" 人 · 超勤 "+total.toLocaleString()+" 小時";
+  $("filingBody").textContent=closed?
+    "解除後恢復查詢、校正及每日更新。已匯出的檔案保留，重新結案時新增同版號的三份清冊。":
+    "從勤務系統下載勤務基準表及超勤統計表，連同全隊備註存入 NAS。已有檔案時加上 -2、-3 等版號。成功後停止本月查詢與修改。";
+  $("filingCaution").textContent=!closed&&pending?"還有 "+pending+" 人尚未顯示完成，請確認後再結案。":"";
+  submit.textContent=closed?"解除結案":"結案並匯出";
+  submit.onclick=async()=>{
+    if(month()!==period||tag!==current.closeTag||closeJob!==current.closure?.job){
+      dialog.close();error("月份或總表已更新，請重新確認。");return;
+    }
+    const payload=closed?{action:"reopenMonth",closeJob}:
+      {action:"closeMonth",job,stamp,leader,closeTag:tag,
+       notes:audits.map(r=>noteRows(r).map(([,body,date])=>[String(date??""),String(body)]))};
+    submit.disabled=true;
+    try{
+      await api("month",{...payload,month:period});
+      dialog.close();
+      if(month()===period)openMonth();
+    }catch(e){
+      dialog.close();
+      error(e.message);
+    }finally{submit.disabled=false;}
+  };
+  dialog.showModal();
+};
+$("filingCancel").onclick=()=>$("filingDialog").close();
+
 function queryState(){
+  filingState();
   dailyState();
   const busy=["queued","running"].includes(current.state);
   $("rules").disabled=busy||working||!current.state;
@@ -322,6 +374,9 @@ async function api(path, payload) {
       ...(payload.action==="noticeUpload"?{"X-Notice-Upload":"1"}:{})},body:JSON.stringify(payload)});
   if (!r.ok) {
     if ((path==="month"||path==="team"||payload.action==="renew") && r.status===403) gate(false);
+    if(r.status===423)throw new Error("本月結案中或已結案，請重新讀取月份。");
+    if(["closeMonth","reopenMonth"].includes(payload.action)&&r.status===409)
+      throw new Error("總表、幹部或作業狀態已變動，請重新讀取月份再確認。");
     if(path==="access"&&r.status===409)throw new Error("帳號已存在或不可變更，請確認帳號。");
     if(path==="access"&&r.status===403)throw new Error("帳號、密碼或登入權限不正確。");
     if(r.status===503)throw new Error("服務更新中或暫時無法接單，請稍後查看作業狀態。");
@@ -1248,7 +1303,7 @@ function openMonth(){
   renderDutySummary(null);
   $("results").hidden=$("empty").hidden=true;placeTools();$("status").textContent="讀取查詢狀態…";
   $("query").disabled=true; $("cancel").hidden=true;$("time").textContent="每月勤務查核";
-  clearBooks();books();reload();
+  clearBooks();filingState();reload(false,true);
 }
 async function refreshPreviewSources(){
   const report=current.dutyPreview,period=month(),seq=version,selection=bookSeq;
@@ -1386,7 +1441,7 @@ function renderDutySummary(report){
   populate(all);
 }
 
-async function reload(poll=false){
+async function reload(poll=false,initial=false){
   const seq=++version;
   clearTimeout(timer);
   try{
@@ -1411,7 +1466,12 @@ async function reload(poll=false){
       if(index<0){selected=0;tab=lastReport;}
       else selected=index;
     }
+    const wasLocked=filingLocked();
     current=next;
+    if(filingLocked()){
+      clearBooks();
+      restCache=current.frozenRest||null;
+    }else if(initial||wasLocked)books();
     liveProgress(current);
     const busy=["queued","running"].includes(current.state);
     $("empty").querySelector("h2").textContent=current.state==="invalid"?"已隱藏舊查詢結果":"這個月尚未查詢";
@@ -1421,7 +1481,7 @@ async function reload(poll=false){
     queryState();
     $("transfer").disabled=busy||!data();
     renderDutySummary(current.dutyPreview);
-    if(current.dutyPreview&&!poll)refreshPreviewSources();
+    if(!filingLocked()&&current.dutyPreview&&!poll)refreshPreviewSources();
     $("empty").hidden=!!data()||busy||!!current.dutyPreview;
     $("results").hidden=!data();placeTools();
     if(data()){
@@ -1430,7 +1490,7 @@ async function reload(poll=false){
       if(selected>=data().people.length)selected=0;
       overview();
     }
-    if(busy)timer=setTimeout(()=>reload(true),2500);
+    if(busy||["queued","running"].includes(current.closure?.state))timer=setTimeout(()=>reload(true),2500);
   }catch(e){if(seq===version){error(e.message);$("query").disabled=true;$("status").textContent="讀取失敗，進度暫停更新";
     if(activity&&!activity.team&&!activity.finished&&activity.accepted){
       activity.network="進度暫時無法讀取，正在重新連線，請勿重複送出。";
@@ -1498,6 +1558,7 @@ function overview(){
   loadRest();
   ({through,audits}=monthlyAudit(data(),restCache?.plans,current.publicReasons,current.restReasons,
     current.limits,restCache&&!restCache.failed&&!restCache.plans,restCache?.pendingRest));
+  filingState();
   const done=audits.filter(r=>r.state==="done").length, total=people.length;
   $("progressCount").textContent=done+" / "+total+" 人";
   $("progressBar").max=total;
@@ -2797,6 +2858,7 @@ function personPlan(p){
   return matchingPlan(p,restCache?.plans);
 }
 function loadRest(){
+  if(filingLocked())return;
   const name=$("bookPick").value;
   if(!name||bookBusy||!bookReady||restCache)return;
   const cache=restCache={name};

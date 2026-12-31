@@ -821,3 +821,14 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 @keyframes otSpin{to{transform:rotate(360deg)}}
 @keyframes otPulse{from{opacity:.5}to{opacity:1}}
 @keyframes otSweep{to{background-position:-380px 0}}
+
+/* The archived month remains readable, including full-team notes and filters. */
+#monthClose{color:var(--accent);background:#103145;border:1px solid #296580;min-width:62px}
+#monthReceipt{margin:0 0 14px;color:#63dfbf;font-size:14px;text-align:right}
+#monthReceipt.failed,#filingCaution{color:#ffd281}
+#filingDialog{max-width:440px;padding:24px}
+#filingDialog strong{color:var(--accent)}
+#filingDialog p{line-height:1.7}
+#filingDialog .row{justify-content:flex-end;gap:10px}
+.monthLocked #monthClose{color:#63dfbf;background:#103338;border-color:#25695b;opacity:1}
+.monthLocked :is(#bookMenu,.picker.officer,.queryGroup,#teamCard,#noticeOpen,#verify,#duty,#transfer,#rules,#addManualNote,.restReasonLink){display:none!important}
