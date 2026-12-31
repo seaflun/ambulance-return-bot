@@ -3929,9 +3929,10 @@ process.stdout.write(JSON.stringify(states));
         db.execute("insert into monthly_annotations values(?,?,?,1)",("115-12",ref,"補休"))
         self.assertTrue(choice()["fallback"])
         person["stats"]=p["stats"]
-        self.assertTrue(choice()["conflict"])
+        self.assertFalse(list(stop_settings(db,"115-12",[person])))
         person["stats"]={"1":[[1,0]]}
-        self.assertFalse(choice()["conflict"])
+        self.assertFalse(list(stop_settings(db,"115-12",[person])))
+        self.assertEqual(db.execute("SELECT text FROM monthly_annotations WHERE ref=?",(ref,)).fetchone()[0],"補休")
         for change in [dict(details={}),dict(lower=["停2"]),dict(approvals={"1":[[1,"補休"]]}),
                        dict(stats={"1":[[1,None]]}),dict(stats={"1":[[1,0],[1,1]]})]:
             self.assertFalse(confirmed_stop(dict(p,**change),1))

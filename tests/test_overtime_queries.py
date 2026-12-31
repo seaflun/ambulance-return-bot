@@ -1067,6 +1067,26 @@ class StopReportTests(unittest.TestCase):
                  details={"2":[one],"13":[["停休","18–21","3","勤務"]],"28":[one,two]})
         return db,raw,one,two
 
+    def test_stop_sources_by_case(self):
+        from ambulance_bot.overtime_rules import project_stops,stop_entries
+        db,p,one,two=self.split_stop_month()
+        def check(stats,approvals=(),**changes):
+            raw=dict(p,stats={**p["stats"],"28":stats},approvals={"28":list(approvals)},**changes)
+            q=project_stops(db,"115-12",[raw],{})[0]
+            rows=list(stop_entries(q,28,None))
+            self.assertEqual([r["purposeSource"] for r in rows],[r["source"] for r in q["stopSources"]["28"]])
+            return [(r["use"],r["purposeSource"]) for r in rows]
+        paid=("超勤加班費","停休統計表")
+        self.assertEqual(check([[1,1]]),[paid,("補休","工時推算")])
+        self.assertEqual(check([[1,1]],role="分隊長",personId=""),[paid,("補休","工時推算")])
+        self.assertEqual(check([[1,1]],overtime_hours=None),[paid,("用途待核","勤務基準表")])
+        self.assertEqual(check([[1,1],[2,2]]),[paid,paid])
+        self.assertEqual(check([[3,1]]),[("超勤加班費","統計拆分推算"),("補休","統計拆分推算")])
+        second=[2,"補休","14–16","出勤"]
+        self.assertEqual(check([[1,1]],[second]),[paid,("補休","個人差勤查核")])
+        self.assertEqual(check([[1,1],[2,0]],[second])[1],("補休","停休統計表"))
+        self.assertEqual(check([[1,1],[2,2]],[second]),[paid,("用途待核","資料不符")])
+
     def test_formal_statistics_replace_estimates_per_case_and_reconcile_total(self):
         from ambulance_bot.overtime_rules import project_stops
         db,raw,one,two=self.split_stop_month()
@@ -1170,8 +1190,12 @@ class StopReportTests(unittest.TestCase):
             db.execute("INSERT INTO monthly_annotations VALUES('115-12',?,'超勤加班費',1)",(ref,))
             self.assertNotIn("stopEstimate",read())
             self.assertEqual(read()["stopChoices"]["1"]["use"],"超勤加班費")
+            self.assertEqual(read()["stopSources"]["1"][0]["source"],"手動指定")
             raw["stats"]={"1":[[2,0]]}
-            self.assertEqual(read()["pending"],[1])
+            updated=read()
+            self.assertFalse(updated["pending"])
+            self.assertEqual(updated["stopSources"]["1"][0]["use"],"補休")
+            self.assertNotIn("stopChoices",updated)
 
     def test_hours_estimate_rejects_unverified_month(self):
         from ambulance_bot.overtime_rules import estimate_stops
@@ -1598,7 +1622,7 @@ class OvertimeQueryTests(unittest.TestCase):
         person.update(stats={"1":[[2,2]]},pending=[])
         finish_month_job(db,row,dict(result=result),12,"job",response=dict)
         saved = db.execute("SELECT * FROM months").fetchone()
-        self.assertIn("仍有停休待查",saved["info"])
+        self.assertNotIn("仍有停休待查",saved["info"])
         self.assertEqual(json.loads(saved["result"])["people"][0]["pending"],[])
 
     def test_smart_claim_deadline_and_lost_response(self):

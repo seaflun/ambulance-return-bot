@@ -1096,6 +1096,20 @@ test("缺統計時依工時推算唯一用途，標明來源且不寫入複製�
   }
 });
 
+test("停休來源逐案標示，不進入正式複製文字，正式統計與核准單不符保留衝突",()=>{
+  const day={top:["○停1停2","休2","○"],lower:["停1停2","",""],basic_hours:16,duty_hours:25,
+    details:{1:[["停休","08–09","1","火警"],["停休","14–16","2","救護"]]},stats:{1:[[1,1]]}};
+  const a={source:"停休統計表",span:"08–09",hours:1,use:"超勤加班費"};
+  const b={source:"工時推算",span:"14–16",hours:2,use:"補休"};
+  const r=run({...day,stopSources:{1:[a,b]}});
+  assert.deepEqual(r.stops.map(s=>s.source),["停休統計表","工時推算"]);
+  assert.deepEqual(noteRows(r).filter(v=>v[1].startsWith("停休")).map(v=>v[7]),["停休統計表","工時推算"]);
+  assert.doesNotMatch(notesText([r]),/停休統計表|工時推算/);
+  assert.match(stopChecks(r.p,1,r.stops,3)[0],/停休統計表/);
+  const changed=run({...day,pending:[1],stopSources:{1:[a,{...b,source:"資料不符",use:"用途待核"}]}});
+  assert.deepEqual(changed.stops.map(s=>s.use),["超勤加班費1小時","用途待核"]);
+});
+
 test("同日部分統計分別標示已知和工時推算，缺解不取消已確認用途",()=>{
   const day={top:["○停1停2","休2","○"],lower:["停1停2","",""],basic_hours:16,duty_hours:25,
     details:{1:[["停休","08–09","1","火警"],["停休","14–16","2","救護"]]},stats:{1:[[1,1]]}};

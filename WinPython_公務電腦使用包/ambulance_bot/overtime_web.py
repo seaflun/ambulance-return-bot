@@ -1235,9 +1235,9 @@ def stop_workbook(report, title):
                 *[m["reasons"].get(c,0) for m in report["months"]]] for c in cats]
     sheet("原因分析",["停休原因","時數","占比",*[m["month"] for m in report["months"]]],
           reasons,[26,16,16]+[16]*len(report["months"]))
-    keys = ("date","number","name","team","span","raw","hours","use","category","reason","warning","source")
-    sheet("原始停休明細",["勤務日","番號","姓名","班別","時段","原時數","計入時數","用途","原因分類","基準表事由","查核","來源"],
-          [[e[k] for k in keys] for e in report["rows"]],[16,10,15,12,19,12,12,16,16,48,42,18])
+    keys = ("date","number","name","team","span","raw","hours","use","category","reason","warning","source","purposeSource")
+    sheet("原始停休明細",["勤務日","番號","姓名","班別","時段","原時數","計入時數","用途","原因分類","基準表事由","查核","來源","用途來源"],
+          [[e[k] for k in keys] for e in report["rows"]],[16,10,15,12,19,12,12,16,16,48,42,18,18])
     stream = io.BytesIO()
     book.save(stream)
     return stream.getvalue()

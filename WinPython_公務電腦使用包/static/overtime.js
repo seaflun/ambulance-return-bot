@@ -26,6 +26,13 @@ function clearBooks(){
   for(const id of ["bookMembers","bookPick","bookCaption","bookState"]) $(id).replaceChildren();
   $("bookRefresh").disabled=false;
 }
+function stopSourceBadge(source){
+  const badge=el("small",source||"勤務基準表");
+  const tone=source==="資料不符"?"conflict":source==="手動指定"?"manual":
+    source?.includes("推算")?"estimate":source==="停休統計表"||source==="個人差勤查核"?"official":"pending";
+  badge.className="stopSource "+tone;
+  return badge;
+}
 function pendingRestNotice(period,days){
   if(!days?.length)return "";
   const ranges=[], month=Number(period.slice(-2));
@@ -1552,7 +1559,7 @@ function editAnnotation(cell,p,item,stop=false,leave=false){
     const payload={action:edits?"publicNote":leave?"leaveTimes":stop?"stopUse":"officeNote",month:key,job:current.job,stamp:current.stamp};
     if(!edits)Object.assign(payload,{ref:item.ref,revision:item.revision});
     $("annotationTitle").textContent=p.name+" · "+(stop?key+" 月 "+item.day+" 日停休 "+item.hours+" 小時":item.span+" 連休備註");
-    $("annotationHint").textContent=stop?(item.span?"僅設定本案 "+item.span+" 用途，不修改差勤。":"只設定本日停休用途，不修改差勤。統計或本人單有差異時保留待核。"):"僅修改本月備註，原文為「"+item.default+"」";
+    $("annotationHint").textContent=stop?((item.span?"只設定本案 "+item.span:"只設定本日停休")+" 用途，不修改差勤。重新查到正式資料後會取代手動指定。"):"僅修改本月備註，原文為「"+item.default+"」";
     $("publicNoteFields").hidden=!edits;
     if(edits){
       $("annotationTitle").textContent=p.name+" · "+(edits.length===1?item.span+" ":"")+"公假備註";
@@ -2434,7 +2441,7 @@ function teamReport(group){
   for(const r of group){
     if(notes){
       const rows=noteRows(r);
-      rows.forEach(([day,bodyText,date,label,edits,inferred,manual],i)=>{
+      rows.forEach(([day,bodyText,date,label,edits,inferred,manual,source],i)=>{
         const row=el("tr");
         if(!i)append(row,personLink(r),rows.length);
         if(date)append(row,date);
@@ -2453,7 +2460,7 @@ function teamReport(group){
             }
           }
         }
-        if(inferred)actions.append(el("small","工時推算"));
+        if(source||inferred)actions.append(stopSourceBadge(source||"工時推算"));
         if(edits)editAnnotation(actions,r.p,{span:date,text:bodyText,edits});
         else if(label?.ref)editAnnotation(actions,r.p,label);
         if(actions.childElementCount){
@@ -2491,9 +2498,10 @@ function teamReport(group){
     const stops=el("div");
     for(const stop of r.stops){
       const time=stop.time.replace("("," ").replace(/\)$/,"").replace(/(\d)-(?=\d)/g,"$1–");
-      const use=stopUseText(r.p,stop);
+      const use=stop.source?stop.use.replace(/(\d+)小時$/," $1 小時"):stopUseText(r.p,stop);
       const line=el("div",[time,stop.reason,use].join("｜"));
       line.className="stopItem";
+      if(stop.source)line.append(stopSourceBadge(stop.source));
       const index=r.stops.filter(s=>s.day===stop.day).indexOf(stop);
       const single=r.p.stopCases?.[stop.day]?.find(s=>s.index===index);
       if(single)editAnnotation(line,r.p,{...single,day:stop.day},true);
@@ -2813,7 +2821,7 @@ function render(){
     for(const [kind,time,h,why] of p.details[d]||[])if(!away&&!["休息","輪休","月輪休","停休"].includes(kind))msg.push((kind.includes("公假")?"基準表登打 ":"")+kind+" "+time+" "+why);
     const inferred=trainingBreaks(p,d);
     if(inferred)msg.push(inferred);
-    msg.push(...stopChecks(p,d,audit.stops,through));
+    const stopLines=stopChecks(p,d,audit.stops,through);
     if(audit.rotationDays.has(d)||(d<=through&&(p.pending.includes(d)||unscheduled>0)))row.className="warn";
     const travel=travelPassed(p,d);
 
@@ -2827,7 +2835,14 @@ function render(){
     const recorded=included?restText(actual)+"（含"+restText(actual.filter(h=>h>=start))+" 路程）":
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
-    for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||"—"])row.append(el("td",v));
+    for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||(stopLines.length?"":"—")])row.append(el("td",v));
+    const dayStops=audit.stops.filter(s=>s.day===d);
+    stopLines.forEach((line,i)=>{
+      const source=dayStops[i]?.source;
+      const entry=el("div",source?line.replace("（"+source+"）",""):line);
+      if(source)entry.append(stopSourceBadge(source));
+      row.cells[5].append(entry);
+    });
     if(p.leaveTimes?.[d])editAnnotation(row.cells[2],p,p.leaveTimes[d],false,true);
     for(const item of p.stopCases?.[d]||[])editAnnotation(row.cells[5],p,{...item,day:d},true);
     if(p.stopChoices?.[d])editAnnotation(row.cells[5],p,{...p.stopChoices[d],day:d},true);
@@ -3113,9 +3128,9 @@ function renderStopReport(root,r,options,valid){
       return select;
     }
     if(!rows.length)details.append(el("p","沒有符合的停休紀錄。"));
-    else table(details,["勤務日","人員","班別","時段","計入","用途","基準表事由","分類","核對"],rows.map(e=>[
+    else table(details,["勤務日","人員","班別","時段","計入","用途","基準表事由","分類","核對","用途來源"],rows.map(e=>[
       e.date,personText(e),e.team,e.span||"待核",e.hours?e.hours+"h":"未計入（原 "+e.raw+"h）",
-      e.use+(e.source?.includes("工時推算")?"（工時推算）":""),e.reason||"待補",classify(e),e.warning||"符合"
+      e.use,e.reason||"待補",classify(e),e.warning||"符合",stopSourceBadge(e.purposeSource)
     ])).classList.add("stopDetails");
     details.scrollIntoView({block:"nearest"});
   }

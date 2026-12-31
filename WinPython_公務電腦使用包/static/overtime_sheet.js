@@ -316,7 +316,8 @@ function estimatedStop(p,d){
   if(use==="補休"||use==="超勤加班費")return use;
 }
 function stopUseText(p,stop){
-  return stop.use.replace(/(\d+)小時$/," $1 小時")+(stop.inferred||estimatedStop(p,stop.day)?"（工時推算）":"");
+  const source=stop.source||(stop.inferred||estimatedStop(p,stop.day)?"工時推算":"");
+  return stop.use.replace(/(\d+)小時$/," $1 小時")+(source?"（"+source+"）":"");
 }
 function stopChecks(p,d,stops,through){
   const approved=p.approvals[d]||[], stats=p.stats[d]||[], pending=p.pending.includes(d);
@@ -326,7 +327,7 @@ function stopChecks(p,d,stops,through){
     return "停休 "+time+"｜"+s.reason+"｜"+use;
   });
   if(!checks.length)return pending?[d>through?"停休 · 待勤務日確認":"停休待查"]:[];
-  if(approved.length){
+  if(approved.length&&!p.stopSources?.[d]){
     const spans=(p.details[d]||[]).filter(x=>x[0]==="停休"&&x[1]).map(x=>x[1]);
     const key=t=>String(t).replace(/:00\b|\s/g,"").replace(/[~～–—]/g,"-");
     if(spans.length&&spans.map(key).sort().join(",")!==approved.map(x=>key(x[2])).sort().join(","))
@@ -364,13 +365,15 @@ function monthlyEvents(p,month,plan,reasons,through){
     events.push(event);
     if(out)out.push(date(d)+" "+body);
   }
-  function stop(d,h,t,why,use,inferred=false){
+  function stop(d,h,t,why,use,inferred=false,source=""){
     const span="("+(t||"時段待核")+")", reason=why||"事由待補";
-    const estimated=inferred||!!estimatedStop(p,d);
-    stops.push({day:d,time:date(d)+span,reason,use,inferred:estimated});
+    const estimated=source?source==="工時推算":inferred||!!estimatedStop(p,d);
+    stops.push({day:d,time:date(d)+span,reason,use,inferred:estimated,source});
     record(d,"停休"+(h||"待核")+"小時"+span+"   "+reason+"("+use+")");
     // Keep the badge on this event only, outside the text copied to the duty system.
     if(estimated)events.at(-1)[5]=true;
+    events.at(-1)[7]=source||(estimated?"工時推算":use==="用途待核"?"勤務基準表":
+      p.approvals[d]?.length?"個人差勤查核":p.stats[d]?.length?"停休統計表":"手動指定");
   }
   p.top.forEach((upper,i)=>{
     const d=i+1, lower=p.lower[i], details=p.details[d]||[], grouped=new Map();
@@ -416,7 +419,16 @@ function monthlyEvents(p,month,plan,reasons,through){
     const approved=p.approvals[d]||[], stats=p.stats[d]||[], entries=details.filter(x=>x[0]==="停休");
     if(!approved.length&&!stats.length&&!entries.length&&!/停/.test(upper+lower))return;
     const pending=p.pending.includes(d);
-    if(approved.length){
+    const evidence=p.stopSources?.[d];
+    if(evidence?.length){
+      for(const item of evidence){
+        const matches=row=>period(row[1])===period(item.span)&&+row[2]===item.hours;
+        const form=approved.find(a=>period(a[2])===period(item.span)&&+a[0]===item.hours);
+        const why=entries.find(matches)?.[3]||form?.[3];
+        const use=item.use==="用途待核"?item.use:item.use+item.hours+"小時";
+        stop(d,item.hours,period(item.span),stopReason(why),use,false,item.source);
+      }
+    }else if(approved.length){
       for(const [h,use,t,why] of approved){
         const existing=entries.filter(x=>period(x[1])===period(t)&&+x[2]===+h);
         const entered=existing.length===1?clean(existing[0][3]):"";
@@ -700,7 +712,11 @@ function reconcileHours(p,settings,redDays){
     if(!stopped&&!lower&&!approvals.length&&!stats.length)continue;
     if(p.pending.includes(d)||lower!==stopped){comp=null;continue;}
     if(comp===null)continue;
-    if(p.caseUses?.[d]&&!approvals.length){
+    if(p.stopSources?.[d]?.length){
+      const items=p.stopSources[d];
+      if(items.some(e=>e.use==="用途待核")||items.reduce((n,e)=>n+e.hours,0)!==stopped)comp=null;
+      else comp+=items.reduce((n,e)=>n+(e.use==="補休"?e.hours:0),0);
+    }else if(p.caseUses?.[d]&&!approvals.length){
       const cases=(p.details[d]||[]).filter(e=>e[0]==="停休");
       comp+=cases.reduce((sum,e,i)=>sum+(p.caseUses[d][i]==="補休"?+e[2]:0),0);
     }else if(approvals.length){
@@ -1041,7 +1057,8 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     restIssue=true;
     if(!gap)(open?later:issues).add(hours<expected?"月休息缺 "+(expected-hours)+"h":"加休待核");
   }
-  if(p.summary.includes("統計與本人用途不符")||p.reports?.[2]?.includes("統計與本人用途不符"))
+  if(stops.some(s=>s.source==="資料不符"))errors.add("停休資料不符");
+  if(!p.stopSources&&(p.summary.includes("統計與本人用途不符")||p.reports?.[2]?.includes("統計與本人用途不符")))
     errors.add("統計與核准單不符");
   if(p.summary.includes("休息總時數不符"))errors.add("休息總時數不符");
   if(p.summary.includes("職稱待核")||!p.number)issues.add("名冊待核");

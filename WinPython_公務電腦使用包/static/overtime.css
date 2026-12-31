@@ -155,6 +155,11 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #limits .monthlyLimit label{margin:0}
 #monthlyLimitHint{line-height:1.55;color:var(--muted)}
 .metricLine .limitException{margin-left:6px;color:var(--accent);font-size:12px;font-weight:600}
+small.stopSource{display:inline-flex;align-items:center;white-space:nowrap;line-height:1.5;font-size:13px;font-weight:600;border-radius:7px;padding:2px 8px;margin-inline-start:6px;color:#ffce80;background:#ffa52a1c}
+small.stopSource.official{color:#70e6be;background:#21c7971c}
+small.stopSource.estimate{color:#85d9ff;background:#36aef81f}
+small.stopSource.manual{color:#d5baff;background:#ad83fe20}
+small.stopSource.conflict{color:#ffabab;background:#ff696924}
 #preview .stopItem{font-variant-numeric:tabular-nums;line-height:1.65}
 #preview .stopItem+.stopItem{margin-top:5px;padding-top:5px;border-top:1px solid var(--line)}
 #preview.notesTable{min-width:0;table-layout:fixed}
