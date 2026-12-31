@@ -2152,6 +2152,22 @@ class OvertimeRuleTests(unittest.TestCase):
             return [s for s in denied if "30 日" in s]+[v["day"] for v in items.values() if v["day"]==30]
         self.assertEqual(blocked(),[])
         self.assertTrue(blocked({31:[14,15]}))
+        person["top"][30]="○\n停2"
+        person["lower"][30]="停2"
+        person["details"]["31"]=[["輪休","08–20","8",""],["停休","08–10","2","救護出勤"]]
+        self.assertEqual(blocked(),[])
+        self.assertTrue(blocked({31:[14,15]}))
+        person["lower"][30]="停1"
+        self.assertTrue(blocked())
+        person["top"][30]="⊙\n停1\n停2"
+        person["lower"][30]="停1\n停2"
+        self.assertTrue(blocked())
+        person["details"]["31"]=[["月輪休","08–20","8",""],["停休","08–09","1","救護出勤"],["停休","14–16","2","火警出勤"]]
+        self.assertEqual(blocked(),[])
+        person["details"]["31"].append(["休息","18–19","1",""])
+        self.assertTrue(blocked())
+        person["lower"][30]=""
+        person["details"].pop("31")
         person["top"][30]="休2"
         self.assertTrue(blocked())
         person["top"][30]="○"

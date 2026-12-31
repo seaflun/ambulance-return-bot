@@ -543,8 +543,17 @@ function restText(hours,changes=[]){
 function noLaterDuty(p,day,plan){
   if(p.top.length<28||p.gaps[day]||p.moves.some(([a,b])=>a===day||b===day))return false;
   for(let d=day+1;d<=p.top.length;d++){
-    const top=p.top[d-1].replace(/\s/g,"").replace("請","△");
-    const lower=p.lower[d-1].replace(/\s/g,"").replace("請","△");
+    let top=p.top[d-1].replace(/\s/g,"").replace("請","△");
+    let lower=p.lower[d-1].replace(/\s/g,"").replace("請","△");
+    // Match last_duty_unchanged without removing callouts from the actual record.
+    const rotation=/^(連?[○⊙])((?:停[1-9]\d?)+)$/.exec(top);
+    if(rotation&&lower===rotation[2]){
+      const details=p.details?.[d]||[],hours=lower.match(/\d+/g).reduce((n,h)=>n+Number(h),0);
+      if(hours>24||details.some(r=>!["輪休","月輪休","連休(輪休)","停休"].includes(r[0]))||
+         details.some(r=>r[0]==="停休"&&!/^[1-9]\d?$/.test(r[2]))||
+         details.length&&details.reduce((n,r)=>n+(r[0]==="停休"?Number(r[2]):0),0)!==hours)return false;
+      top=rotation[1];lower="";
+    }
     if(!/^連?[○⊙消△補❤喪病公]$/.test(top)||!["",top,top.slice(-1)].includes(lower)||
        Array.isArray(plan[d])&&plan[d].length||p.plan?.[d]||p.historyCodes?.[d]==="")return false;
   }

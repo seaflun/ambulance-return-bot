@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.31.1405">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.31.1405') }}</p>
+          <h3>修正月底輪休日停休造成的未補回誤報</h3>
+        </div>
+        <span class="update-card__versions">2026.12.31.1405</span>
+      </header>
+      <ul>
+        <li>月底只剩輪休且當日有停休時，若勤務與差勤停休相符且沒有可補回的休息時段，保留前次勤務的原排休息，未補時數留待跨月處理。</li>
+        <li>總表與智慧校正採用相同判斷，保留停休用途及工時。後續改為上班或停休時數不符時仍需核對。</li>
+      </ul>
+    </article>
+
     <article class="update-card" data-release-version="2026.12.31.1328">
       <header class="update-card__header">
         <div>

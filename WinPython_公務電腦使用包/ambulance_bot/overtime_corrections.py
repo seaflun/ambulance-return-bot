@@ -38,6 +38,16 @@ def last_duty_unchanged(p,day,plan,changes):
     for d in range(day+1,len(p["top"])+1):
         top="".join(p["top"][d-1].split()).replace("請","△")
         lower="".join(p["lower"][d-1].split()).replace("請","△")
+        # A callout on a rotation day does not create a regular rest slot.
+        rotation = re.fullmatch(r"(連?[○⊙])((?:停[1-9][0-9]?)+)",top)
+        if rotation and lower==rotation[2]:
+            details = p.get("details",{}).get(str(d),[])
+            hours = sum(map(int,re.findall(r"停([0-9]+)",lower)))
+            if (hours>24 or any(r[0] not in ("輪休","月輪休","連休(輪休)","停休") for r in details)
+                    or any(not re.fullmatch(r"[1-9][0-9]?",str(r[2])) for r in details if r[0]=="停休")
+                    or details and sum(int(r[2]) for r in details if r[0]=="停休")!=hours):
+                return False
+            top,lower = rotation[1],""
         if (not re.fullmatch(r"連?[○⊙消△補❤喪病公]",top) or lower not in ("",top,top[-1])
                 or isinstance(plan.get(d),list) and plan[d] or p.get("plan",{}).get(str(d))
                 or p.get("historyCodes",{}).get(str(d))==""):

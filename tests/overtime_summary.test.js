@@ -617,6 +617,22 @@ test("26 番月底無後續勤務，原排相符即可結案，改班或資料�
     assert.deepEqual(row.events,[]);
     assert.deepEqual(row.errors,[]);
   }
+  const rotation={top:[...top.slice(0,30),"○\n停2"],lower:[...lower.slice(0,30),"停2"],
+    details:{...item.details,31:[["輪休","08–20","8",""],["停休","08–10","2","救護出勤"]]},stats:{31:[[2,2]]}};
+  const settled=check(rotation,31);
+  assert.deepEqual(settled.repayments,{});
+  assert.equal(settled.stops.length,1);
+  assert.equal(settled.stops[0].day,31);
+  assert.equal(settled.stops[0].use,"超勤加班費2小時");
+  assert.equal(settled.events.some(e=>e[0]===30),false);
+  const multiple={top:[...top.slice(0,30),"⊙\n停1\n停2"],lower:[...lower.slice(0,30),"停1\n停2"],
+    details:{...item.details,31:[["月輪休","08–20","8",""],["停休","08–09","1","救護出勤"],["停休","14–16","2","火警出勤"]]}};
+  assert.deepEqual(check(multiple,31).repayments,{});
+  assert.ok(check({...multiple,details:rotation.details},31).repayments[30]);
+  assert.ok(check({...rotation,details:{...item.details,31:[["休息","08–10","2",""]]}},31).repayments[30]);
+  assert.ok(check({...rotation,lower:[...lower.slice(0,30),"停1"]},31).repayments[30]);
+  assert.ok(check(rotation,31,{30:[20,21],31:[14,15]}).repayments[30]);
+  assert.ok(check({...rotation,top:[...top.slice(0,30),"休2停2"]},31).repayments[30]);
   assert.equal(loss[2],"missed");
   assert.equal(check({top:[...top.slice(0,30),"休2"]}).repayments[30].owed,1);
   assert.ok(check({top:[...top.slice(0,30),""]}).repayments[30]);
