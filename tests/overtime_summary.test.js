@@ -3,6 +3,28 @@ const test=require("node:test"), assert=require("node:assert/strict");
 const {auditRow,noteRows,notesText,stopChecks,attendanceText}=require("../WinPython_公務電腦使用包/static/overtime_sheet.js");
 const rule={monthly:2,member:2,officer:2,extra:0};
 
+test("整月與個人共用假日，缺少班表假日才採用辦公日曆",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function holidayDays("),src.indexOf("function excelDayStatus(")),ctx);
+  assert.deepEqual(ctx.holidayDays({redDays:[]},[25]),[25]);
+  assert.deepEqual(ctx.holidayDays({redDays:[1,2]},[3]),[1,2]);
+  assert.equal(ctx.holidayDays({},null).length,0);
+});
+
+test("日期色條只採用已核對的 Excel，分開待排及公式錯誤",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function excelDayStatus("),src.indexOf("function renderMonthOverview(")),ctx);
+  const rest={plans:{},pendingRest:[6,8]};
+  assert.equal(ctx.excelDayStatus(5,rest,""),"已排");
+  assert.equal(ctx.excelDayStatus(6,rest,""),"待排");
+  assert.equal(ctx.excelDayStatus(7,rest,""),"已排");
+  assert.equal(ctx.excelDayStatus(5,null,""),"");
+  assert.equal(ctx.excelDayStatus(6,null,"6號 G10 至 G33 休息公式結果整欄空白"),"公式異常");
+  assert.equal(ctx.excelDayStatus(6,null,"16號 G10 公式錯誤"),"");
+});
+
 test("開啟預排預覽自動查詢兩份來源，跨年切換丟棄過期回覆",async()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const shown=[],calls=[];
@@ -730,9 +752,10 @@ test("個人查核只列一筆黃色待補登，保留原始時段，業務可�
   const nodes={},el=(tag,text)=>({textContent:text,cells:[],append(...v){this.cells.push(...v);},
     replaceChildren(...v){this.cells=v;}});
   const ctx={el,$:id=>nodes[id]??=el(),person:()=>item,personPlan:()=>plan,month:()=>"115-12",
-    selected:0,through:2,audits:[audit],current:{},restCache:{},showLeaveError(){},loadRest(){}};
+    selected:0,through:2,audits:[audit],current:{},data:()=>({redDays:[]}),restCache:{},showLeaveError(){},loadRest(){}};
   const src=read("overtime");
   vm.runInNewContext(read("overtime_sheet")+"\n"+src.slice(src.indexOf("const states="),src.indexOf("const abnormal="))+
+    src.slice(src.indexOf("function holidayDays("),src.indexOf("function excelDayStatus("))+
     src.slice(src.indexOf("function render(){"),src.indexOf("async function copyNotes("))+"\nrender();this.match=business.repayment[1](audits[0]);",ctx);
   const day=nodes.days.cells[1];
   assert.ok(ctx.match);

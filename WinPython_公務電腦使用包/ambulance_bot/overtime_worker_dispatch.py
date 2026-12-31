@@ -7,7 +7,7 @@ from time import monotonic
 
 from flask import abort
 
-from .overtime_queue import claim_close, TEAM_ACK_TIMEOUT, schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
+from .overtime_queue import month_locked, claim_close, TEAM_ACK_TIMEOUT, schedule_query, claim_person_checks, annual_rule, claim_readback, hour_limits
 from .overtime_corrections import review_current
 from .overtime_rules import bind_current, safe_result, stop_settings, stop_balance
 
@@ -66,6 +66,44 @@ def record_worker_state(db, data, now, team, hold, *, worker_release, response):
     return response(restart=restart,release=worker_release())
 
 
+def _recover_readback(db,now,runner,names):
+    """A later idle poll can replace one lost read lease, never a team write."""
+    if runner["updated"]<now-30:
+        return
+    row=db.execute("SELECT m.*,p.changed,p.started,p.code FROM months m JOIN query_progress p "
+                   "ON p.job=m.job AND p.month=m.month WHERE m.updated<? AND p.changed<=? "
+                   "AND (m.state='running' OR (m.state='failed' AND m.info='查詢逾時，請確認公務機是否上線' "
+                   "AND m.updated>=? AND p.code='claimed')) ORDER BY m.updated DESC LIMIT 1",
+                   (runner["updated"],now-90,now-3600)).fetchone()
+    if not row or (row["state"]=="running" and row["updated"]>now-90):
+        return
+    command=json.loads(row["command"])
+    days=command.get("teamDays")
+    if (not days or command.get("action")!="query" or command.get("month")!=row["month"]
+            or command.get("leader") not in names or month_locked(db,row["month"])
+            or set(command)-{"action","month","leader","teamDays","scheduleRefresh","smartBoard",
+                             "restNames","recoveryRef","_reclaimed"}
+            or not isinstance(days,list) or any(not isinstance(v,list) or len(v)!=3
+                    or not str(v[0]).isdigit() or not isinstance(v[1],str) or not v[1]
+                    or type(v[2])!=int or not 1<=v[2]<=31 for v in days)):
+        return
+    if row["state"]=="failed":
+        # Only the latest completed batch may recover after the old timeout.
+        proof=db.execute("SELECT r.items FROM team t JOIN team_review r ON r.job=t.job "
+                         "WHERE t.month=? AND t.state='done' AND t.leader=?",
+                         (row["month"],command["leader"])).fetchone()
+        if not proof or json.loads(proof[0]).get("readbackJob")!=row["job"]:
+            return
+    if command.get("_reclaimed"):
+        if row["state"]=="running":
+            db.execute("UPDATE months SET state='failed',lease='',updated=?,info='總表回查未完成，請核對已確認明細，勿重送登打' WHERE job=?",
+                       (now,row["job"]))
+        return
+    command["_reclaimed"]=True
+    db.execute("UPDATE months SET state='queued',lease='',updated=?,command=?,info='正在重新接收唯讀回查，不重送登打' WHERE job=?",
+               (now,json.dumps(command,ensure_ascii=False),row["job"]))
+
+
 def _recover_unacknowledged_query(db,now,runner,names):
     # The client must post fetch with its lease before reading any book or logging in.
     row = db.execute("SELECT m.* FROM months m JOIN query_progress p ON m.job=p.job AND m.month=p.month "
@@ -119,6 +157,9 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
     if names or not independent:
         db.execute("INSERT OR REPLACE INTO officers VALUES(1,?,?)", (json.dumps(names),now))
     if independent and runner["state"]=="idle":
+        if (data.get("readOnlyTeam") is True and data.get("teamRefresh") is True
+                and (not team or team["state"] in ("done","failed","cancelled"))):
+            _recover_readback(db,now,runner,names)
         _recover_unacknowledged_query(db,now,runner,names)
     if db.execute("SELECT 1 FROM months WHERE state='running'").fetchone():
         return response(task=None)
@@ -224,6 +265,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             extra["officeRule"] = office_rule(db, period, storage()/"overtime")
             if revision and smart:
                 extra["officeRule"]["allowFutureSwap"]=True
+                extra["officeRule"]["attendanceLeave"]=True
                 if "cutoff" in bundle:
                     extra["officeRule"].update(cutoff=bundle["cutoff"],sheetSource=bundle["sheetSource"])
                 if bundle.get("publicConversions"):
@@ -276,7 +318,7 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
                         extra["revisionDays"].append([v["no"],v["name"],v["day"]])
                         if v.get("schedule"):
                             extra.setdefault("review",[]).append(v["schedule"])
-                        if v.get("target")=="連公" and not v.get("openSheet"):
+                        if v.get("target")=="連公" and not v.get("openSheet") and not v.get("attendance"):
                             extra.setdefault("review",[]).append(bundle["publicConversions"][v["name"]][str(v["day"])])
                     else:
                         batches.setdefault(v["kind"],[]).append(v)
@@ -356,6 +398,8 @@ def claim_worker_job(db, data, now, team, *, book_root, storage, rest_edges, res
             not independent or data.get("scheduleReview") is not True or data.get("staffSupport") is not True):
         return response(task=None)
     if command.get("teamDays") and not data.get("teamRefresh"):
+        return response(task=None)
+    if command.get("teamDays") and command.get("_reclaimed") and not data.get("readOnlyTeam"):
         return response(task=None)
     command.pop("_reclaimed",None)
     started = monotonic()

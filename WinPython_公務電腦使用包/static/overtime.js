@@ -1281,7 +1281,8 @@ function liveProgress(row){
   const at=p.code==="syncBase"?"同步基準表差勤":index<0?(queued?"等待接單":"等待首筆進度"):liveSteps[index][1];
   const unit=p.code==="notice"?" 個月份":" 人";
   const count=p.total?"　已處理 "+p.count+" / "+p.total+unit:"";
-  $("liveTitle").textContent=(failed?"停止於 ":"本次查詢 · ")+at+count+
+  const title=p.readback?(p.retry?"重新回查":"更新總表")+" · "+p.members+" 人 "+p.readback+" 筆 · ":"本次查詢 · ";
+  $("liveTitle").textContent=(failed?"停止於 ":title)+at+count+
     (p.number?"　"+(failed?"最後 ":"正在查 ")+p.number+" 番":"");
   $("liveTime").textContent=progressTimeLabel(p,queued,failed,index);
   for(const [i,[,label]] of liveSteps.entries()){
@@ -1290,7 +1291,8 @@ function liveProgress(row){
     $("liveSteps").append(step);
   }
   $("liveWarning").hidden=failed||!p.stalled;
-  if(!failed&&p.stalled)$("liveWarning").textContent=queued?
+  if(!failed&&p.stalled)$("liveWarning").textContent=p.readback?
+    "仍在等待總表回查，已登打的項目不會重送。":queued?
     "超過 90 秒未接單，請查看每日更新面板的超勤 Worker 狀態。":
     "已有 "+Math.max(0,p.now-p.changed)+" 秒沒有新進度。系統仍在等候，請勿重複送出。";
 }
@@ -2524,8 +2526,21 @@ function monthDetail(r,day,cell){
   return details;
 }
 
+function holidayDays(report,days){
+  return report?.redDays?.length?report.redDays:(days||[]);
+}
+function excelDayStatus(day,cache,problem){
+  if(problem){
+    const date=problem.match(/^(\d{1,2})號/);
+    const row=problem.match(/^輪休基準表 [A-Z]+(\d+) 人數公式錯誤/);
+    return (date&&Number(date[1])===day)||(row&&Number(row[1])-5===day)?"公式異常":"";
+  }
+  if(!cache?.plans||cache.failed||!Array.isArray(cache.pendingRest))return "";
+  return cache.pendingRest.includes(day)?"待排":"已排";
+}
 function renderMonthOverview(group){
-  const {month:period,redDays,people}=data();
+  const {month:period,people}=data();
+  const redDays=holidayDays(data(),current.displayDays);
   const [year,m]=period.split("-").map(Number);
   const table=el("table"),header=el("thead"),dates=el("tr");
   table.setAttribute("aria-label",period+" 勤務基準表整月總覽");
@@ -2534,6 +2549,15 @@ function renderMonthOverview(group){
   for(let day=1;day<=length;day++){
     const h=el("th",day,redDays?.includes(day)?"holiday":"");
     h.scope="col";h.append(el("small","日一二三四五六"[new Date(year+1911,m-1,day).getDay()]));
+    const status=excelDayStatus(day,restCache,bookProblem);
+    if(status)h.dataset.excel=status;
+    const future=day>through;
+    if(future)h.classList.add("futureDay");
+    const notes=[status?"Excel "+status:"",future?states.future:""].filter(Boolean);
+    if(notes.length){
+      h.title=m+" 月 "+day+" 日 · "+notes.join(" · ");
+      h.setAttribute("aria-label",h.title+" · 星期"+h.lastChild.textContent);
+    }
     dates.append(h);
   }
   header.append(dates);table.append(header);
@@ -2563,7 +2587,8 @@ function renderMonthOverview(group){
         const td=el("td");
         if(row===top||value){
           const kind=/^[○⊙]|^連○/.test(value)?"off":/^休/.test(value)?"work":"leave";
-          const button=el("button",value||"·",cell.tone||(row===top?kind:"lower"));
+          const tone=cell.tone==="future"?"":cell.tone;
+          const button=el("button",value||"·",tone||(row===top?kind:"lower"));
           button.type="button";button.onclick=toggle;
           button.title=[r.p.name+" "+day+" 日",cell.upper||"空白",cell.lower,...cell.messages].filter(Boolean).join(" · ");
           button.setAttribute("aria-label",button.title);
@@ -2948,6 +2973,7 @@ function render(){
   $("restSource").textContent=plan?"休息時間比對 · "+restCache.name+" · 依勤務日列出，凌晨時段標示翌日":
     restCache?.failed?"原排讀取失敗，請重新搜尋勤務表。":restCache?.plans?"姓名、番號未唯一對應，無法比對原排。":
     restCache?"正在讀取班表原排…":"請選擇當月勤務表以比對休息時間。";
+  const redDays=holidayDays(data(),current.displayDays);
   $("days").replaceChildren(...p.top.map((upper,i)=>{
     const d=i+1, row=el("tr"), msg=[], unassigned=restCache?.pendingRest?.includes(d);
     if(!upper.trim())msg.push("基準表空白");
@@ -3018,6 +3044,10 @@ function render(){
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||(stopLines.length?"":"—")])row.append(el("td",v));
+    if(redDays.includes(d)){
+      row.cells[0].classList.add("holiday");
+      row.cells[0].title=d+" 日 · 假日";
+    }
     appendDayStops(row.cells[5],d,audit.stops,stopLines);
     if(p.leaveTimes?.[d])editAnnotation(row.cells[2],p,p.leaveTimes[d],false,true);
     for(const item of p.stopCases?.[d]||[])editAnnotation(row.cells[5],p,{...item,day:d},true);
@@ -3594,9 +3624,10 @@ function activityRow(entry,text){
   if(days&&!days.some(d=>+d===entry.day))return "等待中";
   return /校正|登打|送出/.test(text)?"登打中":"核對中";
 }
-function activityWarning(quiet,age,finished,idle=false){
+function activityWarning(quiet,age,finished,idle=false,readback=false){
   if(finished)return "";
   if(age>=90)return "公務機連線尚未確認，請勿重複送出。";
+  if(readback&&quiet>=30)return "正在等待總表回查，已登打的項目不會重送。";
   if(quiet>=90&&idle)return "公務機已回報待命，尚未收到登打結果。請勿重送，等候回查。";
   if(quiet>=90)return "已超過 90 秒沒有新進度，請檢查公務機狀態，勿重複送出。";
   return quiet>=30?"這個步驟已超過 30 秒，仍在等候回報。":"";
@@ -3659,7 +3690,7 @@ function tickActivity(){
   $("dockTime").textContent=duration;
   const age=a.beat?Math.max(0,Math.floor((now-a.beat)/1000)):null;
   $("taskPulse").textContent=a.finished?"作業結束":age===null?"等候公務機回報":"公務機最後回報 · "+age+" 秒前";
-  const warning=a.network||activityWarning((now-a.changed)/1000,age,a.finished,a.idle);
+  const warning=a.network||activityWarning((now-a.changed)/1000,age,a.finished,a.idle,a.phase==="readback");
   $("dockStep").textContent=warning||$("taskStep").textContent;
   $("taskAlert").hidden=!warning;
   $("taskAlert").textContent=warning;
@@ -3791,7 +3822,10 @@ async function followTeam(a,target,job){
       return r;
     }
     if(pending){
-      readActivity(a,follow.progress,follow.state==="queued"?"等待回查勾選日期":"正在回查勤務明細","readback");
+      const confirmed=entries.filter(e=>e.status==="等待回查").length;
+      const prefix=confirmed?"登打已確認 "+confirmed+" 筆 · ":"";
+      const step=follow.progress?.retry?"重新回查總表":follow.state==="queued"?"等待回查勾選日期":"正在回查勤務明細";
+      readActivity(a,follow.progress,prefix+step,"readback");
     }else{
       const current=text.match(/(?:預覽|核對)\s*(\d+)[／/](\d+)/);
       const count=current?"第 "+current[1]+"／"+current[2]+" 人":entries.length?"共 "+entries.length+" 筆":"";

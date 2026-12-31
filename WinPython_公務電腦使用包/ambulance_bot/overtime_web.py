@@ -597,7 +597,7 @@ def team_activity(db,team,now,owned):
         review=db.execute("SELECT items FROM team_review WHERE job=?",(job,)).fetchone()
         follow=json.loads(review[0]).get("readbackJob") if review else None
         if follow:
-            row=db.execute("SELECT state,job,updated,info FROM months WHERE month=? AND job=?",(month,follow)).fetchone()
+            row=db.execute("SELECT state,job,updated,info,command FROM months WHERE month=? AND job=?",(month,follow)).fetchone()
             progress["follow"]=dict(state=row["state"],info=row["info"],updated=row["updated"],
                                     progress=_month_progress(db,month,row,now,progress["reported"])) if row else dict(state="replaced")
             _activity_readback(db,month,follow,progress["follow"]["state"],entries)
@@ -617,6 +617,12 @@ def _month_progress(db,month,row,now,reported=None):
         code="queued" if row["state"]=="queued" else "legacy",count=0,total=0,number="")
     if "command" in row.keys() and row["command"] and "scheduled" in row["command"]:
         progress["scheduled"]=json.loads(row["command"]).get("scheduled") is True
+    if "command" in row.keys() and row["command"] and "teamDays" in row["command"]:
+        command=json.loads(row["command"])
+        days=command.get("teamDays",[])
+        if days:
+            progress.update(readback=len(days),members=len({str(d[0]) for d in days}),
+                            retry=bool(command.get("_reclaimed")))
     progress.update(now=now,ended=row["updated"],stalled=now-progress["changed"]>=90,reported=reported)
     return progress
 
@@ -931,12 +937,26 @@ def _make_month_reader(storage, logger, response):
     # One immutable pair per app, never a report, name or session. A race can only cause a miss.
     previous_report = None
 
+    # Old sealed reports may lack calendar colours. Keep presentation separate
+    # from the signed report and never look for a workbook on a closed read.
+    try:
+        calendar_days = json.loads((storage()/"overtime"/"office_calendar.json").read_bytes())
+    except (OSError,ValueError):
+        calendar_days = {}
+
+    def display_days(month, result):
+        days = (result or {}).get("redDays")
+        if not days and isinstance(calendar_days,dict):
+            days = calendar_days.get(month)
+        return days if isinstance(days,list) and all(type(d)==int and 1<=d<=31 for d in days) else []
+
     def read_month(db, month, row, now, *, known=None):
         nonlocal previous_report
         closing=close_status(db,month)
         if closing and closing["state"] in ("queued","running","closed"):
             frozen=json.loads(closing["snapshot"])
             frozen.pop("ok",None)
+            frozen.setdefault("displayDays",display_days(month,frozen.get("result")))
             frozen.update(closure=dict(state=closing["state"],info=closing["info"],job=closing["job"]))
             return response(**frozen)
         def first_row():
@@ -990,6 +1010,8 @@ def _make_month_reader(storage, logger, response):
             values["closeTag"]=hashlib.sha256(json.dumps(values,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
             if closing and closing["state"]=="failed":
                 values["closure"]=dict(state="failed",info=closing["info"],job=closing["job"])
+        if result:
+            values["displayDays"]=display_days(month,result)
         payload = _poll_payload(month, known, values, progress)
         if snapshot is not None and result:
             previous_report = (snapshot, payload["reportTag"])

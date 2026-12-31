@@ -632,6 +632,29 @@ class OvertimeConcurrencyTests(unittest.TestCase):
                 self.assertFalse(choices)
                 self.assertTrue(blocked)
 
+    def test_approved_whole_leave_overrides_stale_sheet_only_with_two_live_rows(self):
+        from ambulance_bot.overtime_worker_results import attendance_matches,smart_readback
+        now=datetime(2026,12,31,tzinfo=timezone.utc).timestamp()
+        for day,target in ((10,"補"),(24,"消")):
+            top=["△"]*31
+            lower=[""]*31
+            lower[day-1]=target
+            observed={"甲":[1,"分隊長",top,lower,top]}
+            item=dict(kind="revision",name="甲",no=1,day=day,top="△",target=target,hours=[],attendance=True)
+            self.assertTrue(attendance_matches(item,observed,"116-01",now))
+            self.assertFalse(attendance_matches(dict(item,target=target+"8"),observed,"116-01",now))
+            self.assertFalse(attendance_matches(dict(item,before=[8,9]),observed,"116-01",now))
+            lower[day-1]=""
+            self.assertFalse(attendance_matches(item,observed,"116-01",now))
+            current=top.copy()
+            current[day-1]=target
+            payload=dict(verified=[[1,day]],confirmedDays=[["甲",day,[]]],firstRows=[[1,"甲",current]],
+                         reference=[[1,"甲",top]])
+            self.assertTrue(smart_readback([item],payload,"116-01"))
+            self.assertFalse(smart_readback([dict(item,attendance=False)],payload,"116-01"))
+            current[day-1]="△"
+            self.assertFalse(smart_readback([item],payload,"116-01"))
+
     def test_smart_readback_requires_exact_hours_and_all_selected_identities(self):
         from ambulance_bot.overtime_worker_results import smart_readback
         chosen=[dict(no=2,day=1,name="甲",kind="revision",target="",hours=[8,9])]
@@ -1775,6 +1798,28 @@ class OvertimeQueryTests(unittest.TestCase):
             db.execute("UPDATE team SET info='核對中',updated=120")
             read("lease",0)
             self.assertEqual((team()["info"],team()["updated"]),("核對中",120))
+
+    def test_readback_retry_only_reclaims_the_same_read_only_scope(self):
+        from ambulance_bot.overtime_worker_dispatch import claim_worker_job
+        from ambulance_bot.overtime_queue import enqueue
+        db=self.db
+        days=[[i,"甲"+chr(0x4e00+i),d] for d in (1,2) for i in range(1,25) if d==1 or i<=17]
+        data=dict(channel="independent",books=True,pid=42,version="2026.12.31.2142",leaders=["甲"],
+                  teamRefresh=True,readOnlyTeam=True)
+        def claim(now,state="idle"):
+            db.execute("INSERT OR REPLACE INTO query_worker VALUES(1,42,?,?,?,'')",(data["version"],state,now))
+            return claim_worker_job(db,data,now,None,book_root=Path(self.folder),storage=lambda:Path(self.folder),
+                                    response=dict,rest_edges=lambda *_:{},book_block_reason=lambda *_:"")["task"]
+        enqueue(db,dict(action="query",month="116-01",leader="甲",teamDays=days),1,"probe")
+        first=claim(10)
+        self.assertIsNone(claim(99))
+        self.assertIsNone(claim(100,"busy"))
+        second=claim(101)
+        self.assertIsNotNone(second)
+        self.assertEqual((second["job"],second["action"],second["teamDays"]),("probe","query",days))
+        self.assertNotEqual(first["lease"],second["lease"])
+        self.assertIsNone(claim(192))
+        self.assertEqual(db.execute("SELECT state FROM months").fetchone()[0],"failed")
 
     def test_claim_guard(self):
         from ambulance_bot.overtime_worker_dispatch import claim_worker_job

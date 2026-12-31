@@ -95,6 +95,26 @@ def before_cutoff(bundle,now):
 SHEET_LEAVE = {"○","⊙","△","補","公","消","喪","病","❤","連△","連○","連補","連公","連喪","連病","連❤"}
 
 
+WHOLE_LEAVE = SHEET_LEAVE - {"○","⊙","連○"}
+
+
+def attendance_matches(item,observed,month,now):
+    row=observed.get(item["name"])
+    day=item["day"]
+    if (not isinstance(row,list) or len(row)!=5 or type(row[0])!=int or row[0]!=item["no"]
+            or not 1<=row[0]<=999 or row[1] not in ("隊員","小隊長","副小隊長","分隊長","副分隊長")
+            or sum(isinstance(v,list) and bool(v) and v[0]==row[0] for v in observed.values())!=1
+            or not 1<=day<=month_length(month)
+            or not all(isinstance(c,list) and len(c)==month_length(month) for c in row[2:])
+            or item["top"] not in WHOLE_LEAVE or item["target"] not in WHOLE_LEAVE
+            or item["top"]==item["target"] or item.get("before") or item.get("hours")):
+        return False
+    year,m=map(int,month.split("-"))
+    today=(datetime.fromtimestamp(now,timezone(timedelta(hours=8)))-timedelta(hours=8)).date()
+    return (date(year+1911,m,day)>=today and row[2][day-1]==item["top"]
+            and row[3][day-1]==item["target"])
+
+
 def open_sheet_matches(item,observed,month):
     return future_swap_matches(item,observed,month,open_sheet=True)
 
@@ -179,7 +199,7 @@ def smart_preview(db,review,data,month,now):
         if (not isinstance(v,dict) or not isinstance(v.get("name"),str) or type(v.get("no"))!=int
                 or type(v.get("day"))!=int or not 1<=v["day"]<=31
                 or not isinstance(v.get("top"),str) or not isinstance(v.get("target"),str)
-                or v["target"] not in (SHEET_LEAVE|{""} if opened else ("","○","△","⊙","連△","連○","連公"))):
+                or v["target"] not in (SHEET_LEAVE|{""} if opened or v.get("attendance") is True else ("","○","△","⊙","連△","連○","連公"))):
             abort(400)
         for field in ("before","hours"):
             slots=v.get(field,[])
@@ -189,7 +209,12 @@ def smart_preview(db,review,data,month,now):
                   **{k:v[k] for k in ("no","name","day","top","target")})
         if v.get("openSheet",False) is not opened:
             abort(400)
-        if opened:
+        if v.get("attendance") is True:
+            if v.get("futureSwap") or not attendance_matches(item,observed,month,now):
+                bundle["blocked"].append(dict(name=item["name"],day=item["day"],reason="差勤第二列或整日假別已變動"))
+                continue
+            item.update(attendance=True,category="整日假別",openSheet=opened)
+        elif opened:
             if v.get("futureSwap") or not open_sheet_matches(item,observed,month):
                 bundle["blocked"].append(dict(name=item["name"],day=item["day"],reason="結單前預排與勤務明細不符"))
                 continue
@@ -272,6 +297,8 @@ def smart_readback(chosen,data,month):
         if actual[item["no"],name][day-1]!=(target or f"休{len(hours)}"):
             return False
         code=reference[item["no"],name][day-1]
+        if item.get("attendance") and target in WHOLE_LEAVE and not hours:
+            continue
         if code!=target and not (converted_leave(code,target)):
             return False
     return not revisions

@@ -629,7 +629,9 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 :is(#dutySummary,#monthOverview) thead tr th:first-child { z-index:3; border-top-left-radius:13px; }
 :is(#dutySummary,#monthOverview) thead tr th:last-child { border-top-right-radius:13px; }
 :is(#dutySummary,#monthOverview) thead small { display:block; font-size:12px; }
-:is(#dutySummary,#monthOverview) .holiday,:is(#dutySummary,#monthOverview) .holiday small { color:var(--bad); }
+:is(#dutySummary,#monthOverview) thead th.holiday,
+:is(#dutySummary,#monthOverview) thead th.holiday small,
+#days tr td:first-child.holiday { color:var(--bad); font-weight:700; }
 :is(#dutySummary,#monthOverview) .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }
 #dutySummary .dutyName small { width:20px; text-align:center; }
 #dutySummary .dutyName i { margin-left:auto; border-radius:50%; width:21px; font:600 13px/21px sans-serif; background:var(--warn); color:var(--wait); }
@@ -652,6 +654,14 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #reportMode button { min-width:82px; justify-content:center; color:var(--muted); box-shadow:none; }
 #reportMode [aria-pressed=true] { color:var(--cyan); background:var(--tint); }
 #monthOverview table { min-width:0; }
+#monthOverview thead th[data-excel]::after {
+  content:""; position:absolute; bottom:1px; left:0; right:0; height:4px;
+  background:var(--muted); opacity:.38;
+}
+#monthOverview thead th[data-excel="已排"]::after { background:#5ce1bc; opacity:1; }
+#monthOverview thead th[data-excel="公式異常"]::after { background:var(--bad); opacity:1; }
+#monthOverview thead th:nth-child(2)::after { border-radius:4px 0 0 4px; }
+#monthOverview thead th:last-child::after { border-radius:0 4px 4px 0; }
 #monthOverview tr th:first-child { width:120px; }
 #monthOverview .dutyName { color:var(--ink); flex-wrap:wrap; gap:2px 6px; padding:0 5px; white-space:normal; overflow-wrap:anywhere; }
 #monthOverview .unitBadge { margin-left:0; padding:0 3px; font-size:11px; }
@@ -663,7 +673,11 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #monthOverview tbody>tr:nth-child(2) button { min-height:20px; font-size:12px; }
 #monthOverview tbody:is(:hover,:focus-within) td { background:#ffffff05; }
 #monthOverview .lower { color:var(--cyan); }
-#monthOverview .future { color:var(--muted); }
+#monthOverview th.futureDay small { position:relative; }
+#monthOverview th.futureDay small::after {
+  content:""; position:absolute; left:calc(50% + 9px); top:50%; transform:translateY(-50%);
+  width:5px; height:5px; border-radius:50%; background:#75baff;
+}
 #monthOverview button.check { background:var(--warn); color:var(--wait); }
 #monthOverview .error { color:var(--bad); }
 #monthOverview button.error { background:#482331; }
