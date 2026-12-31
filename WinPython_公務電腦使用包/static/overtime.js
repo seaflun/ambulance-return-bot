@@ -242,6 +242,18 @@ if(!consoleEntry)$("restartWorker").onclick=async()=>{
   }catch(e){error(e.message);}
   officers();
 };
+function terrain(){
+ const c=$('terrain'),w=c.clientWidth,h=c.clientHeight,d=devicePixelRatio;
+ if(!w||!h)return;
+ c.width=w*d;c.height=h*d;const ctx=c.getContext('2d');ctx.scale(d,d);
+ const curve=(x,t)=>[w*(x+.06*t),h*(.68+.32*t-.13*Math.sin(x*12+t*3)-.44*Math.exp(-((x-.43+.15*t)**2)/.009)*(.95-t*.85)-.21*Math.exp(-((x-.66)**2)/.006)+.03*Math.sin(x*43+t*5))];
+ function draw(points,col,l=.75){ctx.beginPath();points.forEach(([x,y])=>ctx.lineTo(x,y));ctx.strokeStyle=col;ctx.lineWidth=l;ctx.stroke()}
+ for(let i=0;i<21;i++)draw(Array.from({length:201},(_,j)=>curve(j/200,i/20)),i===0?'#65e6ff9c':'rgba(35,191,255,'+(.31-i*.012)+')',i===0?1.3:.7);
+ for(let i=0;i<90;i++)draw(Array.from({length:21},(_,j)=>curve(i/90,j/20)),'#31cbff23');
+ for(let i of [.24,.32,.4,.46,.58,.71]){
+ const [x,y]=curve(i,0);draw([[x,y],[x,y-16]],'#56e5ff70');ctx.fillStyle='#77edff';ctx.shadowColor='#00d9ff';ctx.shadowBlur=7;ctx.beginPath();ctx.arc(x,y,2,0,7);ctx.fill();ctx.shadowBlur=0}
+}
+new ResizeObserver(terrain).observe($("terrain"));
 const taipeiTime=new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Taipei",timeStyle:"medium"});
 function tick(){ $("taipei").textContent=taipeiTime.format(new Date()); }
 tick();
@@ -1372,7 +1384,7 @@ function renderDutySummary(report){
   }
   const scroll=el("div",undefined,"dutyScroll"),table=el("table"),tr=el("tr"),thead=el("thead"),body=el("tbody");
   table.setAttribute("aria-label",period+" 勤務第一列");
-  tr.append(el("th","番號　姓名"));
+  tr.append(reportHeader());
   const length=people[0]?.top.length||0;
   for(let i=1;i<=length;i++){
     const dow=new Date(year+1911,m-1,i).getDay();
@@ -1393,7 +1405,7 @@ function renderDutySummary(report){
       const expandable=!absent&&(notes.size||reminders.size);
       const row=el("tr"),name=el("th"),label=el(expandable?"button":"span",undefined,"dutyName");
       name.scope="row";
-      label.append(el("small",String(p.number??"？").padStart(2,"0")),el("strong",p.name));
+      label.append(el("b",memberNumber(p)),el("strong",p.name));
       name.append(label);row.append(name);body.append(row);
       if(absent){
         const cell=el("td",basis+" 名冊有列，未取得勤務第一列，請核對姓名與職稱。","opWarn");

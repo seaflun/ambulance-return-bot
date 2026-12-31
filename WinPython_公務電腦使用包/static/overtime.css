@@ -97,7 +97,7 @@ select{border:none;padding:6px;cursor:pointer}
 .segments{gap:2px;padding:4px;background:var(--line);border-radius:13px;width:max-content;max-width:100%}
 .segments button{background:transparent;border:0;font-size:14px;font-weight:500;min-height:36px;border-radius:9px;padding:6px 13px}
 .segments [aria-pressed=true]{background:var(--panel);box-shadow:0 1px 4px #0002;font-weight:650}
-.split{display:grid;grid-template-columns:clamp(228px,17vw,282px) minmax(0,1fr);gap:18px;align-items:start;margin-bottom:32px}
+.split{display:grid;grid-template-columns:clamp(200px,13vw,220px) minmax(0,1fr);gap:16px;align-items:start;margin-bottom:32px}
 aside{border-right:1px solid var(--line);padding:16px}aside input{width:100%;margin-bottom:10px}
 #list{padding:3px}
 #list button{justify-content:space-between;width:100%;text-align:left;margin:2px 0;min-height:48px;border:0}
@@ -136,8 +136,13 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 #preview{min-width:0;font-size:14px}
 #preview th{white-space:nowrap;z-index:1}
 #preview td{padding-block:13px}
-#preview:not(.notesTable) th:is(:nth-child(2),:nth-child(3)){width:12%}
-.metricLine{display:flex;justify-content:space-between;gap:8px;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums}
+/* 保留固定的姓名、休假、工時欄寬，其餘空間交給三個文字欄。 */
+#preview:not(.notesTable){table-layout:fixed}
+#preview:not(.notesTable) th:nth-child(2){width:104px}
+#preview:not(.notesTable) th:nth-child(3){width:120px}
+#preview:not(.notesTable) th:nth-child(5){width:23.5%}
+#preview:not(.notesTable) th:last-child{width:27.5%}
+.metricLine{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 6px;align-items:baseline;white-space:nowrap;font-variant-numeric:tabular-nums}
 .metricLine+.metricLine{margin-top:4px}
 .metricLine>span:first-child{font-size:13px;color:var(--muted)}
 .metricLine .exceeded,#preview summary.shortage{font-weight:650;color:var(--amber)}
@@ -156,7 +161,7 @@ dialog :is(input[type=checkbox],input[type=radio]){accent-color:var(--accent)}
 }
 #limits .monthlyLimit label{margin:0}
 #monthlyLimitHint{line-height:1.55;color:var(--muted)}
-.metricLine .limitException{margin-left:6px;color:var(--accent);font-size:12px;font-weight:600}
+.metricLine .limitException{display:block;color:var(--accent);font-size:12px;font-weight:600}
 small.stopSource{display:inline-flex;align-items:center;white-space:nowrap;line-height:1.5;font-size:13px;font-weight:600;border-radius:7px;padding:2px 8px;margin-inline-start:6px;color:#ffce80;background:#ffa52a1c}
 small.stopSource.official{color:#70e6be;background:#21c7971c}
 small.stopSource.estimate{color:#85d9ff;background:#36aef81f}
@@ -213,35 +218,41 @@ small.stopSource.conflict{color:#ffabab;background:#ff696924}
 #schedule small{display:block;color:var(--muted);margin:6px 0 14px;font-size:13px}
 #dailyState,#dailyBadge{color:var(--accent)}
 #teamHelp{font-size:14px;color:var(--muted)}
-#teamDialog{width:min(900px,94vw);max-height:90vh;overflow:auto}
+#teamDialog{width:min(960px,94vw);max-height:92vh;overflow:auto;padding:20px 24px;
+  overscroll-behavior:contain;scroll-padding-block:12px 84px}
 #teamDialog .row{justify-content:space-between}
+#teamDialog .teamHeading{justify-content:flex-start;gap:14px}
+#teamTitle{margin:0;font-size:21px;letter-spacing:-.01em}
+#teamClose{margin-left:auto;min-height:36px;padding:6px 10px}
+#teamDialog :is(#teamSections,#smartTabs,#teamMode,#planHistory) :focus-visible{outline-offset:-3px}
 #restBlocked{margin:12px 0;padding:12px 16px;border:1px solid #b88531;border-radius:10px}
 #restBlocked summary{font-weight:700;cursor:pointer}
 #restBlocked ul{padding-left:20px;max-height:13rem;overflow:auto;line-height:1.7}
 #restBlocked li+li{margin-top:6px}
 #teamMode{width:100%;min-width:0;border:0;padding:0;margin:12px 0;display:grid;gap:8px}
-#teamMode>div{display:grid;grid-template-columns:88px repeat(2,minmax(0,1fr)) auto;align-items:center;gap:8px}
-#teamMode>div:has(#planMore[hidden]){grid-template-columns:88px repeat(2,minmax(0,1fr))}
+#teamMode>div{display:flex;align-items:center;gap:4px}
+#teamMode #planSource{margin-right:auto;padding:4px 10px;border-radius:8px;background:var(--tint);color:var(--cyan)}
+#teamMode>div>button{border:0;background:transparent;color:var(--mut);padding-inline:16px}
+#teamMode>div>button:enabled:hover{background:var(--tint);color:var(--ink)}
 #planMore[hidden]{display:none}
-#planMore summary{cursor:pointer;color:var(--muted);padding:10px 12px;font-size:14px}
+#planMore summary{cursor:pointer;color:var(--muted);padding:8px 12px;font-size:14px;margin:0}
+#planMore[open]{display:flex;align-items:center;gap:4px}
 #planMore:has([aria-pressed=true]) summary{color:var(--accent)}
 #planMore button{padding-inline:14px}
 #teamMode strong{font-size:14px;color:var(--muted)}
 #teamMode button{display:flex;align-items:center;justify-content:center;gap:6px;font-size:15px;min-height:40px;padding:6px;border-radius:9px}
-#teamMode button[aria-pressed=true]{background:var(--tint);border-color:var(--accent);color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 #teamMode span:not(:empty){font:600 13px/20px Consolas,monospace;min-width:20px;padding-inline:4px;color:var(--muted);border-radius:12px;background:var(--bg)}
 #teamMode .hasCandidates span{background:var(--wait);color:#231809}
-#teamDialog{scroll-padding-block:12px 84px}
 #cleanupList label:focus-within,#cleanupList label:has(:checked){background:var(--tint);box-shadow:inset 3px 0 var(--accent)}
 #cleanupList label:not(.readonly):hover{background-color:#1a3955}
-#teamDialog .teamActions{border:0;margin:0;min-width:0;position:sticky;bottom:0;background:var(--panel);padding:12px 0 4px;border-top:1px solid var(--line);z-index:1}
-#teamDialog .teamActions button{min-height:42px}
+#teamDialog .teamActions{border:0;margin:16px 0 0;min-width:0;position:sticky;bottom:-20px;background:var(--panel);
+  padding:14px 0 20px;margin-bottom:-20px;justify-content:flex-end;gap:12px;border-top:1px solid var(--line);z-index:1}
+#teamDialog .teamActions button{min-height:42px;min-width:136px;margin-left:0}
 #teamDialog :is(#teamError,#teamSending,#teamState):empty{display:none}
 #teamDialog #teamTarget{margin:6px 0;overflow-wrap:anywhere}
-#teamMode small{grid-column:3/-1;color:var(--muted);padding-left:4px}
 #teamOutput{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-height:36vh;overflow:auto;padding:14px;background:var(--bg);border-radius:12px}
 #teamError{color:var(--amber)}
-#teamTarget{font-weight:600;color:var(--accent)}
+#teamTarget{font-weight:500;color:var(--mut);font-variant-numeric:tabular-nums}
 
 #cleanupList:not(:empty){max-height:32vh;overflow:auto;margin:12px 0;border-block:1px solid #8895a640}
 #cleanupList label{display:flex;align-items:center;gap:12px;min-height:48px;padding:6px 10px;cursor:pointer;overflow-wrap:anywhere}
@@ -470,6 +481,9 @@ header nav>time{display:flex}
 #moreQuery .panel{position:absolute;right:0;top:calc(100% + 8px);padding:10px;box-shadow:var(--elevated);width:230px}
 #moreQuery #missing{width:100%;justify-content:center}
 #moreQuery small{display:block;margin:6px 0 0;text-align:center;color:var(--mut);font-size:13px}
+#terrain{position:absolute;left:14%;width:40%;opacity:.56;height:100%;z-index:-1;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 28%,#000 60%,transparent)}
+.eyebrow{color:var(--cyan);font-size:11px;font-weight:650;letter-spacing:.16em}
+.slashes{display:inline-block;vertical-align:middle;width:18px;height:2px;margin-right:8px;background:currentColor;border-radius:2px}
 #metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px;padding:5px;margin-bottom:12px;
   background:var(--panel);border:1px solid var(--edge);border-radius:16px}
 #metrics button{--c:var(--tone,var(--cyan));position:relative;min-height:58px;padding:8px clamp(12px,1vw,20px);gap:10px;flex-wrap:nowrap;
@@ -521,7 +535,10 @@ option{background:var(--panel);color:var(--text)}
 .completion progress::-webkit-progress-bar{background:var(--edge)}
 .completion progress::-webkit-progress-value{background:var(--good);border-radius:8px}
 #resultCaption{color:var(--ink)}
-.split aside{padding:14px}
+.split aside{padding:12px}
+.split aside>.row{gap:4px;justify-content:space-between}
+.split aside :is(#resetFilter,#onlyIssues){font-size:13px;padding-inline:5px}
+.split aside #resultCount{font-size:13px;font-variant-numeric:tabular-nums}
 .split aside h2{font-size:17px;margin:0;display:flex;gap:8px;align-items:center}
 aside h2 svg{color:var(--cyan)}
 aside input[type=search]{margin:10px 0 0;background:#071525}
@@ -529,7 +546,7 @@ aside input[type=search]{margin:10px 0 0;background:#071525}
 #list{padding:0}#list button{justify-content:flex-start;font-size:15px;gap:10px;border-radius:10px;min-height:44px}
 #list button[aria-pressed=true]{background:var(--tint);box-shadow:inset 3px 0 var(--cyan)}
 #list button[aria-pressed=true] b{background:#245474;color:white}
-#list b,.reportIdentity b{display:inline-grid;place-items:center;width:32px;height:24px;flex:none;
+#list b,.reportIdentity b,#dutySummary .dutyName b{display:inline-grid;place-items:center;width:32px;height:24px;flex:none;
   background:#20364e;border-radius:7px;font:600 14px/1 var(--system);font-variant-numeric:tabular-nums;color:#c6daee}
 #list button:after{margin-left:auto}
 #list button.shortage,#summary .shortage,#preview .metricLine .shortage{color:var(--bad)}
@@ -538,7 +555,7 @@ aside input[type=search]{margin:10px 0 0;background:#071525}
 .workspacePane #tabs{display:flex;margin:0;padding:4px;background:var(--field);width:auto;gap:2px;border-radius:12px}
 #tabs button{min-height:36px;border-radius:9px;font-size:15px;font-weight:600;color:var(--muted);padding:5px 10px;white-space:nowrap}
 #tabs button:hover{color:white;background:var(--tint)}
-:is(#tabs,#teamSections,#smartTabs,.reportSwitch,.dutySegment) button[aria-pressed=true]{
+:is(#tabs,#teamSections,#teamMode,#smartTabs,.reportSwitch,.dutySegment) button[aria-pressed=true]{
   background:#254560;box-shadow:0 2px 5px #0003,inset 0 1px 0 #ffffff1f;color:#effaff}
 .dutyTools{padding:0;margin:0;gap:8px}#toolHome #noticeOpen{display:none}#toolHome:not(:empty){display:flex;justify-content:flex-end;margin-bottom:12px}
 #schedule,#bookMenu{position:relative;padding:0;border:0}
@@ -563,8 +580,6 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #daily,#report{scrollbar-color:#45647e var(--field)}
 #dutySummary tr:hover td{background:#ffffff06}
 #preview .personLink{font-size:15px}
-#preview:not(.notesTable) th:last-child{width:26%}
-#preview:not(.notesTable) th:nth-child(5){width:22%}
 
 /* 停休統計表 */
 #stopReport{padding:14px 0;line-height:1.5;font-variant-numeric:tabular-nums}
@@ -637,7 +652,12 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 :is(#dutySummary,#monthOverview) thead th.holiday small,
 #days tr td:first-child.holiday { color:var(--bad); font-weight:700; }
 :is(#dutySummary,#monthOverview) .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }
-#dutySummary .dutyName small { width:20px; text-align:center; }
+#dutySummary .dutyName { gap:10px; font-size:15px; padding-inline:10px; }
+#dutySummary .dutyName strong { font-weight:600; white-space:normal; overflow-wrap:anywhere; }
+#dutySummary .longCode { word-break:keep-all; text-wrap:balance; }
+#dutySummary .reportIdentity { display:flex; align-items:center; gap:10px; padding-inline:11px; }
+#dutySummary .reportIdentity span:first-child { width:32px; }
+#dutySummary thead th { background:#192e46; color:#cadcf0; }
 #dutySummary .dutyName i { margin-left:auto; border-radius:50%; width:21px; font:600 13px/21px sans-serif; background:var(--warn); color:var(--wait); }
 .dutyScroll td>:is(span,button) { display:grid; place-items:center; width:100%; min-height:33px; border:0; padding:0; border-radius:8px; font-weight:550; }
 :is(#dutySummary,#monthOverview) .work { color:var(--ink); }
@@ -702,6 +722,7 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 .dutyLegend small { margin-left:auto; }
 #teamOutput:has(details) { white-space:normal; padding:14px 18px; }
 #teamOutput details { border-top:1px solid var(--line); margin-top:6px; }
+#teamOutput summary { margin:0; }
 #teamOutput summary,#opList summary { display:flex; gap:12px; align-items:center; padding:12px 0; cursor:pointer; }
 #teamOutput summary span { margin-left:auto; color:var(--muted); }
 #teamOutput details:last-child div { white-space:pre-line; }
@@ -710,21 +731,29 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 .planDays strong { display:block; }
 #teamOutput summary:active,#opList summary:active { color:var(--accent); }
 #teamMode>div[hidden],#revisionTools[hidden],#cleanupList label[hidden],#teamMode button[hidden] { display:none; }
-#planHistory { margin-block:10px; padding:10px; border:1px solid var(--line); border-radius:10px; }
-#planHistory summary { cursor:pointer; }
-#planHistoryList { max-height:34vh; overflow:auto; }
+#planHistory { margin-block:12px; background:var(--field); border-radius:10px; }
+#planHistory summary { cursor:pointer; margin:0; padding:10px 14px; font-weight:600; }
+#planHistory summary:hover { color:var(--ink); }
+#planHistory[open]>summary { color:var(--cyan); }
+#planHistoryList { max-height:34vh; overflow:auto; padding:0 14px 10px; }
 #planHistoryList details { padding:8px 0; }
 #planHistoryList pre { white-space:pre-wrap; line-height:1.6; font:inherit; }
-#revisionTools { flex-wrap:wrap; margin:8px 0; }
+#revisionTools { margin:16px 0 0; padding-top:12px; border-top:1px solid var(--line); }
+#revisionTools :is(select,.row button) { min-height:36px; padding:5px 10px; font-size:14px; border-radius:9px; }
+#revisionTools .row:last-child { justify-content:flex-start; }
+#revisionCount { margin-left:auto; font-variant-numeric:tabular-nums; color:var(--cyan); }
+#revisionTools:not([hidden])+#cleanupList:not(:empty) { border:1px solid var(--line); border-radius:12px; background:var(--field); }
+#cleanupList .smartRow { color:var(--ink); font-weight:500; }
+#cleanupList .smartRow:not([hidden])~.smartRow { border-top:1px solid var(--line); }
 
 #teamMode[hidden] { display:none; }
 #revisionTools .row { flex-wrap:wrap; gap:6px; margin:8px 0; }
 #revisionTools select { max-width:100%; flex:1 1 115px; min-width:0; }
 #smartCounts { line-height:1.8; font-weight:600; }
-#cleanupList label.smartRow { display:flex; align-items:center; gap:10px; line-height:1.5; padding:9px; }
+#cleanupList label.smartRow { display:flex; align-items:center; gap:12px; line-height:1.55; margin:0; padding:10px 14px; }
 #cleanupList label.smartRow[hidden] { display:none; }
 .smartRow strong { display:inline-block; margin-right:8px; color:var(--accent); font-size:13px; }
-#cleanupList .smartRow.readonly { cursor:default; padding-left:32px; }
+#cleanupList .smartRow.readonly { cursor:default; }
 .smartRow.readonly strong { color:var(--wait); }
 #planHistoryList p { white-space:pre-wrap; }
 

@@ -1578,7 +1578,8 @@ test("預排缺少勤務列納入待核對，舊 GSheet 不冒充即時資料",(
   }
   const root=el("section"),ctx={el,$:()=>root,month:()=>"116-01"};
   const all=(n)=>[n,...n.children.flatMap(all)];
-  require("node:vm").runInNewContext(src.slice(src.indexOf("function renderDutySummary("),src.indexOf("async function reload(poll")),ctx);
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function reportHeader("),src.indexOf("function personLink("))+
+    src.slice(src.indexOf("function renderDutySummary("),src.indexOf("async function reload(poll")),ctx);
   ctx.renderDutySummary({updated:300,source:"GSheet",red:[1],referenceAt:100,referenceStale:true,
     people:[{number:1,name:"甲",matched:true,top:["休2"],differences:{},warnings:{}}],missing:["乙"],missingNumbers:{"乙":2}});
   const labels=()=>all(root).map(n=>n.text).join(" ");
@@ -1588,7 +1589,9 @@ test("預排缺少勤務列納入待核對，舊 GSheet 不冒充即時資料",(
   all(root).find(n=>n.text==="待核對 1").onclick();
   assert.match(labels(),/未取得勤務第一列/);
   assert.doesNotMatch(labels(),/目前無待核對項目/);
-  assert.deepEqual(all(root).filter(n=>n.cls==="dutyName").map(n=>n.children[1].text),["乙"]);
+  assert.deepEqual(all(root).find(n=>n.cls==="reportIdentity").children.map(n=>n.text),["番號","姓名"]);
+  const [label]=all(root).filter(n=>n.cls==="dutyName");
+  assert.deepEqual(label.children.slice(0,2).map(n=>n.text),["02","乙"]);
 });
 
 test("幹部名單逾時保留勾選，重新驗證同一批後才可送出",async()=>{

@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-identity-2236') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-workspace-2312') }}">
   <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-month-rest-20261231') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-identity-2236') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-workspace-2312') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -90,8 +90,8 @@
       </section>
       <div class="taskLine taskFooter"><span id="taskHint"></span><button type="button" id="taskResult" hidden>查看結果</button></div>
     </dialog>
-    <div class="title row hero">
-      <div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
+    <div class="title row hero"><canvas id="terrain" aria-hidden="true"></canvas>
+      <div><div class="eyebrow" aria-hidden="true"><i class="slashes"></i>OVERTIME MANAGEMENT</div><h1>超勤管理</h1><span id="time" role="status">每月勤務查核</span></div>
       <div class="row controls">
         <div class="picker"><svg><use href="#calendar"/></svg><span class="pickerSelect"><select aria-label="民國年" id="year"></select></span><span class="pickerSelect"><select aria-label="月份" id="month"></select></span></div>
         <button type="button" id="monthClose" hidden disabled>結案</button>
@@ -136,8 +136,10 @@
       <p id="bookCaption"></p><ol id="bookMembers"></ol>
     </dialog>
     <dialog id="teamDialog" aria-labelledby="teamTitle">
-      <div class="row"><h2 id="teamTitle">預排與校正</h2><button class="plain" id="teamClose">關閉</button></div>
-      <p id="teamTarget"></p>
+      <div class="row teamHeading">
+        <h2 id="teamTitle">預排與校正</h2><p id="teamTarget"></p>
+        <button class="plain" id="teamClose">關閉</button>
+      </div>
       <nav id="teamSections" aria-label="預排與校正分類">
         <button type="button" value="plan">月初預排</button>
         <button type="button" value="adjust">智慧校正</button>
