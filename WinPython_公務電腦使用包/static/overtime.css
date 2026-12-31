@@ -621,33 +621,57 @@ th{background:#192e46;color:#cadcf0;font-weight:600}
 #teamSections button:enabled:hover:not([aria-pressed=true]),.dutySegment button:enabled:hover:not([aria-pressed=true]) { background-color:var(--tint); color:white; }
 #teamSections button,.dutySegment button { flex:1; border:none; min-height:36px; white-space:nowrap; background:transparent; color:var(--muted); padding:6px 16px; border-radius:10px; }
 .dutyScroll { border:1px solid var(--line); border-radius:14px; }
-#dutySummary table { table-layout:fixed; width:100%; min-width:1150px; border-collapse:separate; border-spacing:0; }
-#dutySummary :is(th,td) { position:static; padding:4px 1px; text-align:center; white-space:nowrap; font-size:14px; }
-#dutySummary th { background:var(--panel); color:var(--ink); }
-#dutySummary thead th { position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; }
-#dutySummary tr th:first-child { position:sticky; left:0; width:145px; z-index:1; border-right:1px solid var(--line); }
-#dutySummary thead tr th:first-child { z-index:3; border-top-left-radius:13px; }
-#dutySummary thead tr th:last-child { border-top-right-radius:13px; }
-#dutySummary thead small { display:block; font-size:12px; }
-#dutySummary .holiday,#dutySummary .holiday small { color:var(--bad); }
-#dutySummary .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }
+:is(#dutySummary,#monthOverview) table { table-layout:fixed; width:100%; min-width:1150px; border-collapse:separate; border-spacing:0; }
+:is(#dutySummary,#monthOverview) :is(th,td) { position:static; padding:4px 1px; text-align:center; white-space:nowrap; font-size:14px; }
+:is(#dutySummary,#monthOverview) th { background:var(--panel); color:var(--ink); }
+:is(#dutySummary,#monthOverview) thead th { position:sticky; top:0; z-index:2; background:var(--bg); padding:8px 0; }
+:is(#dutySummary,#monthOverview) tr th:first-child { position:sticky; left:0; width:145px; z-index:1; border-right:1px solid var(--line); }
+:is(#dutySummary,#monthOverview) thead tr th:first-child { z-index:3; border-top-left-radius:13px; }
+:is(#dutySummary,#monthOverview) thead tr th:last-child { border-top-right-radius:13px; }
+:is(#dutySummary,#monthOverview) thead small { display:block; font-size:12px; }
+:is(#dutySummary,#monthOverview) .holiday,:is(#dutySummary,#monthOverview) .holiday small { color:var(--bad); }
+:is(#dutySummary,#monthOverview) .dutyName { width:100%; font-size:14px; display:flex; align-items:center; gap:9px; justify-content:flex-start; padding:0 8px; min-height:34px; background:none; border:0; }
 #dutySummary .dutyName small { width:20px; text-align:center; }
 #dutySummary .dutyName i { margin-left:auto; border-radius:50%; width:21px; font:600 13px/21px sans-serif; background:var(--warn); color:var(--wait); }
 .dutyScroll td>:is(span,button) { display:grid; place-items:center; width:100%; min-height:33px; border:0; padding:0; border-radius:8px; font-weight:550; }
-#dutySummary .work { color:var(--ink); }
+:is(#dutySummary,#monthOverview) .work { color:var(--ink); }
 #dutySummary { --stop-accent:#ff9f43; }
 #dutySummary .resubmit,#dutySummary .dutyStop:not([aria-pressed=true]):not(:hover) { color:var(--stop-accent); }
 #dutySummary button.resubmit { outline:2px solid var(--stop-accent); outline-offset:-2px; }
 #dutySummary button.resubmit.check { text-decoration:underline; text-underline-offset:3px; }
 #dutySummary .stopOnly { background:color-mix(in srgb,var(--stop-accent) 9%,var(--panel)); }
 #dutySummary .dutyHint { color:var(--muted); font-size:14px; margin:8px 0; }
-#dutySummary .off { color:var(--good); }
-#dutySummary .leave { color:var(--violet); }
-#dutySummary .check { color:var(--wait); }
+:is(#dutySummary,#monthOverview) .off { color:var(--good); }
+:is(#dutySummary,#monthOverview) .leave { color:var(--violet); }
+:is(#dutySummary,#monthOverview) .check { color:var(--wait); }
 #dutySummary button.check,.dutyReasons { color:var(--wait); background:var(--warn); }
 #dutySummary button.check { box-shadow:inset 0 0 0 1px currentColor; }
 #dutySummary button:hover { background:var(--tint); }
-#dutySummary .longCode { white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.25; }
+:is(#dutySummary,#monthOverview) .longCode { white-space:normal; overflow-wrap:anywhere; font-size:12px; line-height:1.25; }
+#reportMode { flex-wrap:nowrap; padding:3px; border-radius:10px; background:var(--field); border:1px solid var(--line); }
+#reportMode button { min-width:82px; justify-content:center; color:var(--muted); box-shadow:none; }
+#reportMode [aria-pressed=true] { color:var(--cyan); background:var(--tint); }
+#monthOverview table { min-width:0; }
+#monthOverview tr th:first-child { width:120px; }
+#monthOverview .dutyName { color:var(--ink); flex-wrap:wrap; gap:2px 6px; padding:0 5px; white-space:normal; overflow-wrap:anywhere; }
+#monthOverview .unitBadge { margin-left:0; padding:0 3px; font-size:11px; }
+#monthOverview tbody td button.longCode { white-space:pre-line; font-size:12px; }
+#monthOverview .dutyName small { color:var(--muted); font-variant-numeric:tabular-nums; }
+#monthOverview tbody>tr:first-child td { padding:3px 1px 0; border-bottom:0; }
+#monthOverview tbody>tr:nth-child(2) td { height:23px; padding:0 1px 3px; }
+#monthOverview tbody td button { background:transparent; min-height:28px; font-size:13px; border-radius:6px; }
+#monthOverview tbody>tr:nth-child(2) button { min-height:20px; font-size:12px; }
+#monthOverview tbody:is(:hover,:focus-within) td { background:#ffffff05; }
+#monthOverview .lower { color:var(--cyan); }
+#monthOverview .future { color:var(--muted); }
+#monthOverview button.check { background:var(--warn); color:var(--wait); }
+#monthOverview .error { color:var(--bad); }
+#monthOverview button.error { background:#482331; }
+#monthOverview button:hover { background:var(--tint); }
+#monthOverview button[aria-expanded=true] { box-shadow:inset 0 0 0 1px var(--cyan); }
+#monthOverview .monthDetail { display:grid; gap:6px; padding:10px 14px; text-align:left; white-space:normal; background:var(--field); border-left:3px solid var(--cyan); }
+#monthOverview .monthFacts { display:flex; flex-wrap:wrap; gap:6px 24px; }
+#monthOverview .monthFacts small { color:var(--muted); margin-right:8px; }
 .dutyReasons { text-align:left; padding:10px 16px; white-space:normal; display:grid; gap:4px; }
 .dutyLegend { margin-top:14px; font-size:13px; gap:18px; }
 .dutyLegend span::before { content:""; display:inline-block; width:8px; height:8px; background:currentColor; border-radius:50%; margin-right:6px; }

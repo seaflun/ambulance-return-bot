@@ -242,6 +242,31 @@ test("連續進度更新只建立一次台灣時間格式器，跨日與失敗�
 });
 const p={name:"甲",number:"2",role:"隊員",workdays:1,top:["⊙","休2","⊙"],lower:["","",""],
   stats:{},details:{},approvals:{},pending:[],gaps:{},moves:[],notes:{},plan:{2:2},summary:"",warnings:[]};
+test("整月總覽沿用消防日、原始兩列和逐日核對結果，不把整月問題套到每天",()=>{
+  const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
+  const ctx={through:2};
+  require("node:vm").runInNewContext(src.slice(src.indexOf("function monthCells("),src.indexOf("function monthDetail(")),ctx);
+  const person={...p,top:["⊙","休2",""],lower:["","停1停2",""],correctableDays:[2],
+    warnings:["1日勤務登打錯誤：測試差異"]};
+  const audit=auditRow(person,rule,"12",2);
+  const days=ctx.monthCells(audit);
+  assert.equal(days[0].tone,"error");
+  assert.match(days[0].messages.join(" "),/測試差異/);
+  assert.equal(days[1].upper,"休2");
+  assert.equal(days[1].lower,"停1停2");
+  assert.match(days[1].messages.join(" "),/待執行校正/);
+  assert.equal(days[2].tone,"future");
+  assert.equal(days[2].lower,"");
+  const normal=ctx.monthCells(auditRow({...p,workdays:null},rule,"12",2));
+  assert.equal(normal[0].tone,"");
+});
+test("整月總覽逐日保留無日期文字的停休待查及差勤警示",()=>{
+  const person={...p,pending:[2],lower:["","停1",""]};
+  const active=auditRow(person,rule,"12",2);
+  assert.ok(active.dayChecks.get(2).has("停休用途待查"));
+  assert.equal(active.dayChecks.has(1),false);
+  assert.equal(auditRow(person,rule,"12",1).dayChecks.has(2),false);
+});
 test("待排休息日期依月份合併連續區間，不略過中間已排日期",()=>{
   const src=require("node:fs").readFileSync(require.resolve("../WinPython_公務電腦使用包/static/overtime.js"),"utf8");
   const ctx={};

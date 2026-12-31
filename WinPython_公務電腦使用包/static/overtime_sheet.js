@@ -957,7 +957,14 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
     if(correctionChanged(latest))errors.add(day+" 日校正後再次異動");
     else if(latest.current==null)issues.add(day+" 日校正後明細待核");
   }
-  const when=(d,msg)=> (d>through?later:issues).add(msg);
+  const dayChecks=new Map();
+  const when=(d,msg)=>{
+    if(d>0&&d<=through){
+      if(!dayChecks.has(+d))dayChecks.set(+d,new Set());
+      dayChecks.get(+d).add(msg);
+    }
+    (d>through?later:issues).add(msg);
+  };
   for(const {label,text} of Object.values(repayments)){
     if(label==="待幹部補登"||label==="未休待校正")issues.add(text);
     else if(label==="待補回日")later.add(text);
@@ -1130,7 +1137,7 @@ function auditRow(p,rule,month,through,plan={},settings={},redDays=[],reasons={}
   }
   if(through===0)later.add("待勤務日確認");
   const state=errors.size?"error":issues.size?"review":later.size?"future":"done";
-  return {p,moves,inferred,cap,repayments,restExempt,scheduledReturns,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
+  return {p,moves,inferred,cap,dayChecks,repayments,restExempt,scheduledReturns,remaining,unscheduled,state,calc,suggestDays,events,leave,stops,evidence,hours,expected,shortage:Math.max(0,(expected??0)-hours),monthly,monthIssue,gap,restIssue,rotationDays,leaveErrors,sourceDays,leaveInfo,warnings,differences,
     trainingSummary:trainingSummary(p,month),
     pending:[...unresolved].some(d=>d<=through),errors:[...errors],issues:[...errors,...issues],later:[...later]};
 }

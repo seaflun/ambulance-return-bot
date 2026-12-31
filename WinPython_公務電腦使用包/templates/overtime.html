@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=1440" id="otViewport">
   <meta name="referrer" content="no-referrer">
   <title>超勤管理 · SinpoSmart</title>
-  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-stop-source-20261231') }}">
-  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-stop-source-20261231') }}"></script>
-  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-stop-source-20261231') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static',filename='overtime.css',v='ot-month-view-20261231') }}">
+  <script defer src="{{ url_for('static',filename='overtime_sheet.js',v='ot-month-view-20261231') }}"></script>
+  <script defer src="{{ url_for('static',filename='overtime.js',v='ot-month-view-20261231') }}"></script>
 </head>
 <body{% if console %} data-console="true"{% endif %}>
 <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -214,11 +214,16 @@
           <div class="bar"><div id="tabs" class="segments" role="group" aria-label="查核報表"><button data-page="1"><svg aria-hidden="true"><use href="#ot-sheet"/></svg>基準表總表</button><button data-page="0"><svg aria-hidden="true"><use href="#ot-note"/></svg>備註</button><button data-page="stops"><svg aria-hidden="true"><use href="#ot-stats"/></svg>停休統計表</button></div><div id="toolSlot"></div></div>
           <section id="stopReport" aria-label="停休統計表" hidden></section>
           <section id="report" hidden><div class="row"><h2 id="reportTitle">全隊資料</h2><div class="reportActions">
+              <div id="reportMode" class="segments" role="group" aria-label="基準表顯示方式">
+                <button type="button" data-mode="hours" aria-pressed="true">工時統計</button>
+                <button type="button" data-mode="month" aria-pressed="false">整月總覽</button>
+              </div>
               <button id="addManualNote" type="button" hidden>＋ 手動新增</button>
               <button id="copy" class="primary" hidden>複製全部備註</button>
             </div></div>
             <p id="destination"></p><p id="sheetWarning" class="warn"></p>
-            <div class="scroll"><table id="preview"></table></div>
+            <div id="monthOverview" class="dutyScroll" hidden></div>
+            <div class="scroll" id="reportTable"><table id="preview"></table></div>
             </section>
           <div id="persons" hidden>
             <article id="detail">

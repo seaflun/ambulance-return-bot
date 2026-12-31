@@ -2420,8 +2420,128 @@ function openManualNote(person=null,note=null,remove=false){
   dialog.showModal();
   if(remove)cancel.focus();
 }
+function monthCells(r){
+  const cells=r.p.top.map((upper,i)=>({upper,lower:r.p.lower[i]||"",messages:[],tone:i>=through?"future":""}));
+  function flag(day,text,error=false){
+    const cell=cells[day-1];
+    if(!cell)return;
+    if(!cell.messages.includes(text))cell.messages.push(text);
+    if(cell.tone!=="error")cell.tone=error?"error":"check";
+  }
+  for(const [day,checks] of r.dayChecks)for(const text of checks)flag(day,text);
+  for(const text of [...r.issues,...r.differences]){
+    const match=/^(\d+(?:、\d+)*)\s*日\s*(.+)$/.exec(text);
+    if(match)for(const d of match[1].split("、"))flag(+d,match[2],r.errors.includes(text));
+  }
+  for(const day of r.p.correctableDays||[])flag(day,"待執行校正");
+  for(const stop of r.stops)if(stop.source==="資料不符")flag(stop.day,"停休資料不符",true);
+  return cells;
+}
+
+function monthDetail(r,day,cell){
+  const {p}=r,plan=personPlan(p);
+  const details=el("div",undefined,"monthDetail");
+  const title=el("strong",p.name+"　"+Number(data().month.slice(-2))+"/"+day);
+  const summary=el("div",undefined,"monthFacts");
+  const {actual,expected}=restComparison(p,day,plan);
+  const planned=restCache?.pendingRest?.includes(day)?"待排班":plan?.[day]==="公假"?"公假":restText(expected);
+  const recorded=actual?(actual.length?restText(actual):"未休"):"—";
+  for(const [label,value] of [["基準表",cell.upper],
+      ["差勤",attendanceText(p,day)],["班表休息",planned],["實登休息",recorded]]){
+    const item=el("span");
+    item.append(el("small",label),value||"—");
+    summary.append(item);
+  }
+  details.append(title,summary);
+  const messages=[...cell.messages];
+  if(cell.tone==="future")messages.push(states.future);
+  for(const text of [r.sourceDays.get(day),r.leaveInfo.get(day)?.text,r.repayments[day]?.text]){
+    if(text&&!messages.includes(text))messages.push(text);
+  }
+  if(messages.length)details.append(el("div",messages.join("　"),cell.tone));
+  appendDayStops(details,day,r.stops,stopChecks(p,day,r.stops,through));
+  return details;
+}
+
+function renderMonthOverview(group){
+  const {month:period,redDays,people}=data();
+  const [year,m]=period.split("-").map(Number);
+  const table=el("table"),header=el("thead"),dates=el("tr");
+  table.setAttribute("aria-label",period+" 勤務基準表整月總覽");
+  dates.append(el("th","番號　姓名"));
+  const length=people[0].top.length;
+  for(let day=1;day<=length;day++){
+    const h=el("th",day,redDays?.includes(day)?"holiday":"");
+    h.scope="col";h.append(el("small","日一二三四五六"[new Date(year+1911,m-1,day).getDay()]));
+    dates.append(h);
+  }
+  header.append(dates);table.append(header);
+  let close;
+  for(const r of group){
+    const rows=el("tbody"),top=el("tr"),bottom=el("tr"),name=el("th");
+    const label=personLink(r);
+    label.classList.add("dutyName");
+    label.prepend(el("small",String(r.p.number||"—").padStart(2,"0")));
+    name.scope="rowgroup";name.rowSpan=2;name.append(label);top.append(name);
+    rows.append(top,bottom);table.append(rows);
+    monthCells(r).forEach((cell,i)=>{
+      const day=i+1,buttons=[];
+      const select=open=>{
+        for(const button of buttons)button.setAttribute("aria-expanded",String(open));
+      };
+      const toggle=()=>{
+        const expanded=buttons[0].getAttribute("aria-expanded")==="true";
+        close?.();
+        if(expanded)return;
+        const row=el("tr"),td=el("td");
+        td.colSpan=length+1;td.append(monthDetail(r,day,cell));row.append(td);rows.append(row);
+        select(true);
+        close=()=>{row.remove();select(false);close=null;};
+      };
+      for(const [row,value] of [[top,cell.upper],[bottom,cell.lower]]){
+        const td=el("td");
+        if(row===top||value){
+          const kind=/^[○⊙]|^連○/.test(value)?"off":/^休/.test(value)?"work":"leave";
+          const button=el("button",value||"·",cell.tone||(row===top?kind:"lower"));
+          button.type="button";button.onclick=toggle;
+          button.title=[r.p.name+" "+day+" 日",cell.upper||"空白",cell.lower,...cell.messages].filter(Boolean).join(" · ");
+          button.setAttribute("aria-label",button.title);
+          if(value.length>2)button.classList.add("longCode");
+          buttons.push(button);td.append(button);
+        }
+        row.append(td);
+      }
+      select(false);
+    });
+  }
+  $("monthOverview").replaceChildren(...(group.length?[table]:[]));
+}
+
+let reportMode="hours";
+try{if(localStorage.getItem("sinpo.overtime.reportMode")==="month")reportMode="month";}catch{}
+$("reportMode").onclick=e=>{
+  const mode=e.target.closest("button")?.dataset.mode;
+  if(!mode||mode===reportMode)return;
+  reportMode=mode;
+  try{localStorage.setItem("sinpo.overtime.reportMode",mode);}catch{}
+  showPage();
+};
+
 function teamReport(group){
-  const notes=tab==="0";
+  const notes=tab==="0",monthly=!notes&&reportMode==="month";
+  $("reportMode").hidden=notes;
+  $("monthOverview").hidden=!monthly;
+  $("reportTable").hidden=monthly;
+  if(!notes)mark("reportMode","mode",reportMode);
+  if(monthly){
+    $("reportTitle").textContent="基準表總表 · "+group.length+" 人";
+    $("destination").textContent=group.length?"上列為勤務，下列為差勤。點選日期查看休息、停休及查核明細。":"沒有符合的人員";
+    $("sheetWarning").hidden=$("copy").hidden=$("addManualNote").hidden=true;
+    exportText="";
+    renderMonthOverview(group);
+    return;
+  }
+  $("monthOverview").replaceChildren();
   const headings=notes?["姓名","日期","備註"]:
     ["番號","姓名","休假與休息","勤務時數","公假","停休","查核結果"];
   const head=el("thead"),tr=el("tr"),body=el("tbody");
@@ -2836,13 +2956,7 @@ function render(){
       split?restText(actual.filter(h=>h<start))+"\n"+restText(actual.filter(h=>h>=start))+"（路程）":
       actual?(actual.length?restText(actual):"未休"):/休\s*\d/.test(upper)?"時段待核":"—";
     for(const v of [d,upper||"—",attendanceText(p,d),planned,recorded,msg.join("\n")||(stopLines.length?"":"—")])row.append(el("td",v));
-    const dayStops=audit.stops.filter(s=>s.day===d);
-    stopLines.forEach((line,i)=>{
-      const source=dayStops[i]?.source;
-      const entry=el("div",source?line.replace("（"+source+"）",""):line);
-      if(source)entry.append(stopSourceBadge(source));
-      row.cells[5].append(entry);
-    });
+    appendDayStops(row.cells[5],d,audit.stops,stopLines);
     if(p.leaveTimes?.[d])editAnnotation(row.cells[2],p,p.leaveTimes[d],false,true);
     for(const item of p.stopCases?.[d]||[])editAnnotation(row.cells[5],p,{...item,day:d},true);
     if(p.stopChoices?.[d])editAnnotation(row.cells[5],p,{...p.stopChoices[d],day:d},true);
@@ -2896,6 +3010,16 @@ function render(){
     if(different&&!delayed&&!covered)for(const i of split?[3]:[3,4])row.cells[i].className="different";
     return row;
   }));
+}
+
+function appendDayStops(target,d,stops,stopLines){
+  const dayStops=stops.filter(s=>s.day===d);
+  stopLines.forEach((line,i)=>{
+    const source=dayStops[i]?.source;
+    const entry=el("div",source?line.replace("（"+source+"）",""):line);
+    if(source)entry.append(stopSourceBadge(source));
+    target.append(entry);
+  });
 }
 
 async function copyNotes(text,button){
