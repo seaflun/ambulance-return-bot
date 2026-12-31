@@ -1936,7 +1936,7 @@ def _match_duty_log_records(payload: dict, request: AmbulanceReturnRequest, case
                            "reason", "description", "status", "personnel"), map(_work_log_text, fields[:10])))
         candidates.append(record)
 
-    comparable = set()
+    compared_vehicles = {}
     if request.service_type == "ems" and request.case_address and target_vehicles:
         expected_day = parse_case_date(request.case_date)
         expected_time = normalize_hhmm_local(request.case_time)
@@ -1952,7 +1952,7 @@ def _match_duty_log_records(payload: dict, request: AmbulanceReturnRequest, case
                     continue
                 identity = _ems_work_log_identity(record, target_vehicles)
                 if identity is not None:
-                    comparable.add(record["record_id"])
+                    compared_vehicles[record["record_id"]] = {vehicle for vehicle, _ in identity[2]}
                     if identity == expected:
                         matches.append(record)
             if matches:
@@ -1960,7 +1960,9 @@ def _match_duty_log_records(payload: dict, request: AmbulanceReturnRequest, case
 
     records = []
     for record in candidates:
-        if record["record_id"] in comparable:
+        if record["record_id"] in compared_vehicles:
+            if target_vehicles.isdisjoint(compared_vehicles[record["record_id"]]):
+                continue
             if record["case_id"]:
                 raise RuntimeError("同案件已有工作紀錄，但出勤日期時間、地點或車輛／司機不符；請人工核對")
             continue

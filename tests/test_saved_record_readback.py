@@ -520,6 +520,46 @@ class SavedRecordReadbackTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "車輛／司機不符"):
             self.query_duty([dict(linked, status="1.新坡92:乙")], request=request)
 
+    def test_ems_support_narrative_and_manual_ambulance_are_separate_records(self):
+        request = self.request()
+        request.vehicle = "新坡95"
+        request.case_time = "1029"
+        request.case_address = "測試路1號"
+        request.personnel = ["甲", "乙", "丙", "丁"]
+        stored = dict(self.stored_duty_record(), work_at="1150930 10:29",
+                      description="119案件\n緊急救護\n地點:測試路1號",
+                      status="95司機 甲\n女*1 送醫", personnel="乙,甲")
+        for separator in (" ", "\n"):
+            support = dict(stored, record_id="456", reason="", personnel="甲,乙,丙,丁",
+                           status=f"1.15車於任務途中約10:49時,接獲新坡10來電表示,患者已脫困,不需支援{separator}2.15:丙")
+            for case_id in (request.case_id, ""):
+                with self.subTest(separator=separator, case_id=case_id):
+                    other = dict(support, case_id=case_id)
+                    manual = dict(stored, case_id=case_id)
+                    self.assertEqual([], self.query_duty([other], request=request))
+                    for rows in ([other, manual], [manual, other]):
+                        self.assertEqual([manual], self.query_duty(rows, request=request))
+
+    def test_ems_support_narrative_keeps_ambiguous_and_conflicting_rows_blocked(self):
+        request = self.request()
+        request.vehicle = "新坡95"
+        request.case_time = "1029"
+        request.case_address = "測試路1號"
+        stored = dict(self.stored_duty_record(), work_at="1150930 10:29", description="地點:測試路1號")
+        for status in ("1.15車不需支援 2.95:甲", "1.15車不需支援 2.15:",
+                       "1.15車與95車支援 2.15:丙", "1.15車支援 2.95:甲 3.15:丙",
+                       "15司機 丙\n95車*甲", "095司機 甲", "95司機 乙"):
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                self.query_duty([dict(stored, status=status)], request=request)
+        with self.assertRaises(RuntimeError):
+            self.query_duty([dict(stored, unit="他隊分隊", status="95司機 甲")], request=request)
+        manual = dict(stored, status="95司機 甲 女*1 送醫")
+        for change in ({"work_at": "1150930 10:30"}, {"description": "地點:測試路2號"}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                self.query_duty([dict(manual, **change)], request=request)
+        duplicate = dict(manual, record_id="456")
+        self.assertEqual([manual, duplicate], self.query_duty([manual, duplicate], request=request))
+
     def test_ems_fire_support_matches_address_without_dispatch_outcome_suffix(self):
         request = self.request()
         request.vehicle = "新坡95"

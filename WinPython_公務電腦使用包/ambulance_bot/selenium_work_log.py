@@ -85,6 +85,24 @@ def _work_log_vehicle_labels(status: str, known_vehicles: set[str], unit: str = 
     return vehicles
 
 
+def _ems_short_assignment(record: dict[str, str], expected_vehicles: set[str]) -> tuple[str, str] | None:
+    unit = re.fullmatch(r"(.+)分隊", record.get("unit", ""))
+    if not unit or not all(re.sub(r"\d+$", "", label) == unit[1] for label in expected_vehicles):
+        return None
+    status = record["status"]
+    # 支援車可能先敘述經過，第二項才列車號及司機。兩處車號必須一致。
+    support = re.fullmatch(
+        r"1[.．]\s*(?P<number>[1-9]\d{0,2})車(?P<note>.+?)2[.．]\s*(?P=number)\s*[:：]\s*(?P<driver>[一-鿿·・]{1,12})",
+        status, re.S,
+    )
+    match = support or re.fullmatch(
+        r"(?P<number>[1-9]\d{0,2})司機[ \t:：　]+(?P<driver>[一-鿿·・]{1,12})(?P<note>\s+.*)?", status, re.S,
+    )
+    if not match or re.search(r"\d+\s*(?:車|司機|[:：/＊*]\s*[一-鿿])|駕駛", match["note"] or ""):
+        return None
+    return unit[1] + match["number"], match["driver"]
+
+
 def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) -> tuple[str, str, set[tuple[str, str]]] | None:
     date_time = re.fullmatch(
         r"(\d{7}|\d{4}[/\-]\d{2}[/\-]\d{2})[ \t]+([01][0-9]|2[0-3]):([0-5][0-9])(?::[0-5][0-9])?",
@@ -103,7 +121,10 @@ def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) 
         record["status"],
     ))
     if not assignments:
-        return None
+        short = _ems_short_assignment(record, expected_vehicles)
+        if not short:
+            return None
+        assignments.add(short)
     return day.strftime("%Y%m%d") + date_time.group(2) + date_time.group(3), address, assignments
 
 
