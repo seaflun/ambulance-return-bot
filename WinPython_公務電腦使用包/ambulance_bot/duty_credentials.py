@@ -148,7 +148,7 @@ def load_backup_synced_worker_credential(
     path: Path | None = None, *, duty_password: bool = False,
 ) -> DutyCredential | None:
     return next((credential for credential in list_saved_duty_automation_credentials(path, duty_password=duty_password)
-                 if credential.actor_no == "19" or credential.user_id.lower() == "tyfd00788"), None)
+                 if credential.user_id.casefold() == BACKUP_SYNC_USER_ID), None)
 
 
 def load_recent_synced_duty_credential(
@@ -163,7 +163,7 @@ def load_recent_synced_duty_credential(
     if not isinstance(accounts, list):
         return None
 
-    recent = str(payload.get("last_synced_user_id") or payload.get("last_synced_actor_no") or "").strip()
+    recent = str(payload.get("last_synced_user_id") or "").strip()
     selected = _select_account(accounts, recent, allow_default=False) if recent else None
     if selected is None and allow_fallback:
         selected = next((account for account in accounts if isinstance(account, dict) and not _is_locked_sync_account(account)), None)
@@ -188,7 +188,7 @@ def task_login_credential_attempts(
             duty_password=duty_password,
             allow_fallback=False,
         )
-        if on_duty is not None and not _is_locked_sync_credential(on_duty):
+        if on_duty is not None and not is_locked_sync_credential(on_duty):
             attempts.append((on_duty, "值班人員"))
 
     if login_policy == LOGIN_POLICY_CONSUMABLES:
@@ -212,7 +212,7 @@ def task_login_credential_attempts(
         _append_synced_task_login_credential(attempts, duty_password=duty_password)
     if not attempts and login_policy != LOGIN_POLICY_CIVILPOWER:
         on_duty = load_recent_synced_duty_credential(duty_password=duty_password, allow_fallback=False)
-        if on_duty is not None and not _is_locked_sync_credential(on_duty):
+        if on_duty is not None and not is_locked_sync_credential(on_duty):
             attempts.append((on_duty, "值班人員"))
     return _dedupe_task_login_credentials(attempts)
 
@@ -274,16 +274,16 @@ def _env_credential() -> DutyCredential | None:
 def _find_saved_credential(user_ids: list[str], duty_password: bool = False) -> DutyCredential | None:
     credentials = list_saved_duty_automation_credentials(duty_password=duty_password)
     for user_id in user_ids:
-        for credential in credentials:
-            if _credential_matches_any(credential, [user_id]):
-                return credential
+        exact = [c for c in credentials if c.user_id.casefold() == user_id.casefold()]
+        matches = exact or [c for c in credentials if _credential_matches_any(c, [user_id])]
+        if len(matches) == 1:
+            return matches[0]
     return None
 
 
 def _credential_matches_any(credential: DutyCredential, user_ids: list[str]) -> bool:
     identities = {
         credential.user_id.lower(),
-        credential.actor_no.lower(),
         credential.id_number.lower(),
         credential.name.lower(),
         credential.display_name.lower(),
@@ -354,7 +354,7 @@ def list_saved_duty_automation_credentials(path: Path | None = None, duty_passwo
 
     last_selected = str(payload.get("last_selected", "") or "").strip()
     if last_selected:
-        credentials.sort(key=lambda item: 0 if item.user_id == last_selected or item.actor_no == last_selected else 1)
+        credentials.sort(key=lambda item: 0 if item.user_id.casefold() == last_selected.casefold() else 1)
     return credentials
 
 
@@ -403,7 +403,7 @@ def set_last_selected_duty_automation_credential(identifier: str, path: Path | N
         accounts = payload.get("accounts")
         if not isinstance(accounts, list):
             raise ValueError("saved credential file does not contain synced accounts")
-        if _select_account(accounts, selected) is None:
+        if _select_account(accounts, selected, allow_default=False) is None:
             raise ValueError(f"saved credential not found: {selected}")
 
         payload["last_selected"] = selected
@@ -429,10 +429,8 @@ def update_saved_credential_id_number(
         payload = _read_saved_login_with_default_fallback(source, allow_fallback=_allow_default_saved_login_fallback(path), for_write=True)
         accounts = payload.get("accounts")
         if isinstance(accounts, list):
-            account = next(
-                (item for item in accounts if isinstance(item, dict) and _account_matches_identifier(item, selected)),
-                None,
-            )
+            matches = [item for item in accounts if isinstance(item, dict) and _account_matches_identifier(item, selected)]
+            account = matches[0] if len(matches) == 1 else None
             if account is None:
                 raise ValueError(f"saved credential not found: {selected}")
             account["id_number"] = normalized_id_number
@@ -494,7 +492,6 @@ def _account_matches_identifier(account: dict, identifier: str) -> bool:
         return False
     identities = {
         str(account.get("user_id", "") or "").strip(),
-        str(account.get("actor_no", "") or "").strip(),
         str(account.get("id_number", "") or "").strip(),
         str(account.get("name", "") or "").strip(),
         str(account.get("display_name", "") or "").strip(),
@@ -507,14 +504,11 @@ def _select_account(accounts: list[object], last_selected: str, *, allow_default
     if not candidates:
         return None
     if last_selected:
-        for account in candidates:
-            identities = {
-                str(account.get("user_id", "") or "").strip(),
-                str(account.get("actor_no", "") or "").strip(),
-                str(account.get("id_number", "") or "").strip(),
-            }
-            if last_selected in identities:
-                return account
+        for key in ("user_id", "id_number"):
+            matches = [a for a in candidates if str(a.get(key) or "").strip().casefold() == last_selected.casefold()]
+            if matches:
+                return matches[0] if len(matches) == 1 else None
+        return None
     return candidates[0] if allow_default else None
 
 
@@ -613,12 +607,16 @@ def save_duty_automation_credentials(
         selected = str(last_selected or "").strip()
         if not selected:
             selected = normalized_accounts[0]["user_id"]
+        elif (len(normalized_accounts) == 1 and selected == normalized_accounts[0]["actor_no"]
+              and not any(str(a.get("user_id") or "").strip().casefold() == selected.casefold() for a in account_list)):
+            # A legacy single-account save may still supply its own number. Persist only the ID.
+            selected = normalized_accounts[0]["user_id"]
 
         payload = {
             "last_selected": selected,
             "accounts": account_list,
         }
-        recent = str(last_synced or existing.get("last_synced_user_id") or existing.get("last_synced_actor_no") or "").strip()
+        recent = str(last_synced or existing.get("last_synced_user_id") or "").strip()
         if recent:
             payload["last_synced_user_id"] = recent
         _write_json_atomic(source, payload)
@@ -641,16 +639,19 @@ def credential_sync_accounts_from_payload(payload: dict[str, object]) -> list[di
 def select_credential_sync_account(accounts: list[dict[str, object]], payload: dict[str, object]) -> dict[str, object] | None:
     if not accounts:
         return None
-    selected_user_id = str(payload.get("user_id") or "").strip()
-    selected_actor_no = str(payload.get("actor_no") or "").strip()
-    for account in accounts:
-        user_id = str(account.get("user_id") or "").strip()
-        actor_no = str(account.get("actor_no") or "").strip()
-        if selected_user_id and user_id == selected_user_id:
-            return account
-        if selected_actor_no and actor_no == selected_actor_no:
-            return account
-    return accounts[0]
+    user_id = str(payload.get("user_id") or "").strip().casefold()
+    name = str(payload.get("name") or "").strip()
+    actor_no = str(payload.get("actor_no") or "").strip()
+    if user_id:
+        matches = [a for a in accounts if str(a.get("user_id") or "").strip().casefold() == user_id]
+    elif name:
+        matches = [a for a in accounts if str(a.get("name") or "").strip() == name]
+    elif actor_no:
+        # Only older senders without a stable ID or name use the number within this batch.
+        matches = [a for a in accounts if str(a.get("actor_no") or "").strip() == actor_no]
+    else:
+        return accounts[0]
+    return matches[0] if len(matches) == 1 else None
 
 
 def save_credential_sync_payload(payload: dict[str, object], path: Path | None = None) -> tuple[str, str, Path, int] | None:
@@ -666,7 +667,7 @@ def save_credential_sync_payload(payload: dict[str, object], path: Path | None =
         user_id = synced.user_id
         password = synced.password
     else:
-        stable_selected = select_credential_sync_account(accounts, {"user_id": last_selected, "actor_no": last_selected}) or selected
+        stable_selected = select_credential_sync_account(accounts, {"user_id": last_selected}) or selected
         user_id = str(stable_selected.get("user_id") or "").strip()
         password = str(stable_selected.get("password") or "")
     if not user_id or not password:
@@ -689,20 +690,20 @@ def stable_synced_account_selection(accounts: list[dict[str, object]], path: Pat
     return ""
 
 
+PRIMARY_SYNC_USER_ID = "tyfd01510"
+BACKUP_SYNC_USER_ID = "tyfd00788"
+
+
 def _is_locked_sync_account(account: dict[str, object]) -> bool:
-    actor_no = str(account.get("actor_no") or "").strip()
-    user_id = str(account.get("user_id") or "").strip()
-    return actor_no == "8" or user_id.lower() == "tyfd01510" or _is_backup_sync_account(account)
+    return str(account.get("user_id") or "").strip().casefold() in (PRIMARY_SYNC_USER_ID, BACKUP_SYNC_USER_ID)
 
 
 def _is_backup_sync_account(account: dict[str, object]) -> bool:
-    return str(account.get("actor_no") or "").strip() == "19" or str(account.get("user_id") or "").strip().lower() == "tyfd00788"
+    return str(account.get("user_id") or "").strip().casefold() == BACKUP_SYNC_USER_ID
 
 
-def _is_locked_sync_credential(credential: DutyCredential) -> bool:
-    return _is_locked_sync_account(
-        {"actor_no": credential.actor_no, "user_id": credential.user_id}
-    )
+def is_locked_sync_credential(credential: DutyCredential) -> bool:
+    return credential.user_id.strip().casefold() in (PRIMARY_SYNC_USER_ID, BACKUP_SYNC_USER_ID)
 
 
 def _normalized_account_for_save(account: dict[str, object]) -> dict[str, str] | None:
@@ -742,11 +743,9 @@ def _name_from_display_name(display_name: str, account: str = "", actor_no: str 
 
 
 def _upsert_account(account_list: list[dict], updated: dict[str, str]) -> None:
-    user_id = updated["user_id"]
-    actor_no = updated.get("actor_no", "")
+    user_id = updated["user_id"].casefold()
     for index, account in enumerate(account_list):
-        identity = str(account.get("user_id", "") or account.get("actor_no", "") or "").strip()
-        if identity == user_id or (actor_no and identity == actor_no):
+        if str(account.get("user_id") or "").strip().casefold() == user_id:
             account_list[index] = _merge_existing_account_fields(account, updated)
             return
     account_list.append(updated)

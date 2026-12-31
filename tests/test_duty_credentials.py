@@ -26,6 +26,39 @@ from ambulance_bot.duty_credentials import (
 
 
 class DutyCredentialTests(unittest.TestCase):
+    def test_reassigned_number_never_selects_the_other_account(self):
+        from ambulance_bot import duty_credentials as dc
+        rows=[dict(user_id="new",actor_no="9"),dict(user_id="old",actor_no="10")]
+        self.assertIs(dc.select_credential_sync_account(rows,dict(user_id="OLD",actor_no="9")),rows[1])
+        self.assertIsNone(dc.select_credential_sync_account(rows,dict(user_id="missing",actor_no="9")))
+        self.assertIsNone(dc.select_credential_sync_account(rows+[dict(user_id="other",actor_no="9")],dict(actor_no="9")))
+        self.assertIsNone(dc.select_credential_sync_account(rows+[rows[1]],dict(user_id="old")))
+        dc._upsert_account(rows,dict(user_id="OLD",actor_no="11"))
+        self.assertEqual([r["actor_no"] for r in rows],["9","11"])
+
+    def test_name_beats_stale_number_in_legacy_sync(self):
+        rows = [dict(user_id="new", actor_no="9", name="乙員"),
+                dict(user_id="old", actor_no="10", name="甲員")]
+        legacy = dict(name="甲員", actor_no="9")
+        self.assertIs(select_credential_sync_account(rows, legacy), rows[1])
+        self.assertIsNone(select_credential_sync_account(rows + [rows[1]], legacy))
+        self.assertIsNone(select_credential_sync_account(rows, dict(legacy, name="丙員")))
+
+    def test_number_and_ambiguous_names_cannot_resolve_login(self):
+        from unittest.mock import patch
+        from ambulance_bot import duty_credentials as dc
+        rows=[dc.DutyCredential(user_id=uid,password="mock",actor_no=no,name="甲員")
+              for uid,no in (("old","10"),("new","9"))]
+        with patch.object(dc,"list_saved_duty_automation_credentials",return_value=rows):
+            self.assertIsNone(dc._find_saved_credential(["9"]))
+            self.assertIsNone(dc._find_saved_credential(["甲員"]))
+            self.assertIs(dc._find_saved_credential(["OLD"]),rows[0])
+
+    def test_reassigned_primary_and_backup_numbers_do_not_grant_priority(self):
+        from ambulance_bot import duty_credentials as dc
+        for no in ("8","19"):
+            self.assertFalse(dc._is_locked_sync_account(dict(user_id="unrelated",actor_no=no)))
+
     def test_sync_and_task_login_can_use_current_account_without_default_sync_accounts(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "DUTY_SAVED_LOGIN_PATH": str(Path(tmp) / "saved_login.json"),
@@ -46,8 +79,8 @@ class DutyCredentialTests(unittest.TestCase):
             "DUTY_SAVED_LOGIN_PATH_OVERRIDE": "1",
         }):
             save_credential_sync_payload({"accounts": [
-                {"actor_no": "8", "user_id": "fixture8", "password": "fixture-primary"},
-                {"actor_no": "19", "user_id": "fixture19", "password": "fixture-backup"},
+                {"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "fixture-primary"},
+                {"actor_no": "19", "user_id": duty_credentials_module.BACKUP_SYNC_USER_ID, "password": "fixture-backup"},
             ]})
             save_credential_sync_payload(
                 {"actor_no": "18", "user_id": "fixture18", "password": "fixture-current"}
@@ -84,14 +117,14 @@ class DutyCredentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             path = Path(tmp) / "saved_login.json"
             save_duty_automation_credentials([
-                {"actor_no": "8", "user_id": "user8", "password": "primary-new"},
+                {"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "primary-new"},
                 {"actor_no": "19", "user_id": "tyfd00788", "password": "backup-new"},
-            ], last_selected="user8", path=path)
+            ], last_selected=duty_credentials_module.PRIMARY_SYNC_USER_ID, path=path)
             save_credential_sync_payload({"actor_no": "12", "user_id": "driver12", "password": "driver-new"}, path=path)
             self.assertEqual({c.user_id: c.password for c in list_saved_duty_automation_credentials(path)}, {
-                "user8": "primary-new", "tyfd00788": "backup-new", "driver12": "driver-new",
+                duty_credentials_module.PRIMARY_SYNC_USER_ID: "primary-new", "tyfd00788": "backup-new", "driver12": "driver-new",
             })
-            self.assertEqual(load_synced_worker_credential(path).user_id, "user8")
+            self.assertEqual(load_synced_worker_credential(path).user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
 
     def test_backup_sync_follows_primary_before_consumables_task_people(self):
         from types import SimpleNamespace
@@ -119,14 +152,14 @@ class DutyCredentialTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             path = Path(tmp) / "saved_login.json"
             save_duty_automation_credentials([
-                {"actor_no": "8", "user_id": "user8", "password": "primary-new"},
+                {"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "primary-new"},
                 {"actor_no": "19", "user_id": "tyfd00788", "password": "backup-old"},
-            ], last_selected="user8", path=path)
+            ], last_selected=duty_credentials_module.PRIMARY_SYNC_USER_ID, path=path)
             result = save_credential_sync_payload({"actor_no": "19", "user_id": "tyfd00788",
                                                    "password": "backup-new"}, path=path)
-            self.assertEqual(result[0:2], ("user8", "primary-new"))
+            self.assertEqual(result[0:2], (duty_credentials_module.PRIMARY_SYNC_USER_ID, "primary-new"))
             self.assertEqual({c.user_id: c.password for c in list_saved_duty_automation_credentials(path)},
-                             {"user8": "primary-new", "tyfd00788": "backup-new"})
+                             {duty_credentials_module.PRIMARY_SYNC_USER_ID: "primary-new", "tyfd00788": "backup-new"})
 
     def test_backup_can_initialize_sync_and_primary_takes_priority_when_added(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
@@ -135,9 +168,9 @@ class DutyCredentialTests(unittest.TestCase):
                                                    "password": "backup-test"}, path=path)
             self.assertIsNotNone(result)
             self.assertEqual(load_synced_worker_credential(path).user_id, "tyfd00788")
-            save_credential_sync_payload({"actor_no": "8", "user_id": "user8",
+            save_credential_sync_payload({"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID,
                                            "password": "primary-test"}, path=path)
-            self.assertEqual(load_synced_worker_credential(path).user_id, "user8")
+            self.assertEqual(load_synced_worker_credential(path).user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
 
     def test_concurrent_credential_updates_are_serialized_without_losing_accounts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -394,7 +427,7 @@ class DutyCredentialTests(unittest.TestCase):
                 payload = {
                     "actor_no": "9",
                     "accounts": [
-                        {"actor_no": "8", "user_id": "user8", "password": "pass8"},
+                        {"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "pass8"},
                         {"actor_no": "9", "user_id": "user9", "password": "pass9"},
                     ],
                 }
@@ -416,15 +449,15 @@ class DutyCredentialTests(unittest.TestCase):
         self.assertIsNotNone(result)
         assert result is not None
         user_id, password, saved_path, count = result
-        self.assertEqual(user_id, "user8")
+        self.assertEqual(user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertEqual(password, "pass8")
         self.assertEqual(saved_path, path)
         self.assertEqual(count, 2)
-        self.assertEqual(synced_env_account, "user8")
+        self.assertEqual(synced_env_account, duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertEqual(synced_env_password, "pass8")
         self.assertIsNotNone(credential)
         assert credential is not None
-        self.assertEqual(credential.user_id, "user8")
+        self.assertEqual(credential.user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertEqual(credential.password, "pass8")
 
     def test_single_incoming_account_does_not_replace_existing_synced_account(self):
@@ -434,8 +467,8 @@ class DutyCredentialTests(unittest.TestCase):
             previous_password = os.environ.get("DUTY_PASSWORD")
             try:
                 save_duty_automation_credentials(
-                    [{"actor_no": "8", "user_id": "user8", "password": "pass8"}],
-                    last_selected="user8",
+                    [{"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "pass8"}],
+                    last_selected=duty_credentials_module.PRIMARY_SYNC_USER_ID,
                     path=path,
                 )
                 result = save_credential_sync_payload(
@@ -457,12 +490,12 @@ class DutyCredentialTests(unittest.TestCase):
 
         self.assertIsNotNone(result)
         assert result is not None
-        self.assertEqual(result[0], "user8")
-        self.assertEqual(synced_env_account, "user8")
+        self.assertEqual(result[0], duty_credentials_module.PRIMARY_SYNC_USER_ID)
+        self.assertEqual(synced_env_account, duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertIsNotNone(credential)
         assert credential is not None
-        self.assertEqual(credential.user_id, "user8")
-        self.assertEqual({item.user_id for item in saved_accounts}, {"user8", "user9"})
+        self.assertEqual(credential.user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
+        self.assertEqual({item.user_id for item in saved_accounts}, {duty_credentials_module.PRIMARY_SYNC_USER_ID, "user9"})
 
     def test_single_incoming_account_without_password_is_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -575,9 +608,9 @@ class DutyCredentialTests(unittest.TestCase):
             legacy_path.write_text(
                 json.dumps(
                     {
-                        "last_selected": "user8",
+                        "last_selected": duty_credentials_module.PRIMARY_SYNC_USER_ID,
                         "accounts": [
-                            {"actor_no": "8", "user_id": "user8", "password": "pass8"},
+                            {"actor_no": "8", "user_id": duty_credentials_module.PRIMARY_SYNC_USER_ID, "password": "pass8"},
                         ],
                     }
                 ),
@@ -624,16 +657,16 @@ class DutyCredentialTests(unittest.TestCase):
 
         self.assertIsNotNone(loaded)
         assert loaded is not None
-        self.assertEqual(loaded.user_id, "user8")
+        self.assertEqual(loaded.user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertIsNotNone(result)
         assert result is not None
-        self.assertEqual(result[0], "user8")
+        self.assertEqual(result[0], duty_credentials_module.PRIMARY_SYNC_USER_ID)
         self.assertEqual(result[2], package_path)
         self.assertTrue(package_path_exists)
         self.assertIsNotNone(migrated)
         assert migrated is not None
-        self.assertEqual(migrated.user_id, "user8")
-        self.assertEqual({item.user_id for item in saved_accounts}, {"user8", "user9"})
+        self.assertEqual(migrated.user_id, duty_credentials_module.PRIMARY_SYNC_USER_ID)
+        self.assertEqual({item.user_id for item in saved_accounts}, {duty_credentials_module.PRIMARY_SYNC_USER_ID, "user9"})
 
     def test_saved_login_path_override_expands_environment_variables(self):
         with tempfile.TemporaryDirectory() as tmp:

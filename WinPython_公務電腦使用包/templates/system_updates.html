@@ -148,6 +148,20 @@
   </div>
 
   <section class="update-timeline" data-history-system="ambulance" aria-label="救護台更新歷程">
+    <article class="update-card" data-release-version="2026.12.31.1245">
+      <header class="update-card__header">
+        <div>
+          <p class="update-card__period">{{ update_release_datetime('2026.12.31.1245') }}</p>
+          <h3>救護 Worker 換號後的帳號核對</h3>
+        </div>
+        <span class="update-card__versions">2026.12.31.1245</span>
+      </header>
+      <ul>
+        <li>主用與備援依固定帳號辨識，接手原番號的人員不會取得主用或備援順位。</li>
+        <li>同步時優先核對帳號，同名或指定帳號無法確認時停止選取，避免沿用舊番號選錯人。</li>
+      </ul>
+    </article>
+
     <article class="update-card" data-release-version="2026.12.31.1227">
       <header class="update-card__header">
         <div>

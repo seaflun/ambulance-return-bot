@@ -25,6 +25,9 @@ from ambulance_bot import worker_health, worker_routes
 from ambulance_bot.chrome_startup import cleanup_worker_chrome_residue
 from ambulance_bot.duty_credentials import (
     DutyCredential,
+    PRIMARY_SYNC_USER_ID,
+    is_locked_sync_credential,
+    select_credential_sync_account,
     legacy_configured_saved_login_path,
     list_saved_duty_automation_credentials,
     load_recent_synced_duty_credential,
@@ -553,7 +556,7 @@ class WorkerGui(ctk.CTk):
             corner_radius=10,
         )
         self.credential_combo.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
-        self._hint(credentials, "8 番為主用同步帳號，19 番為備援；耗材帳密錯誤時改試備援。", wraplength=330).grid(row=3, column=0, sticky="w", padx=16, pady=(0, 12))
+        self._hint(credentials, "主用與備援依固定帳號辨識，換番號不影響順序。耗材帳密錯誤時改試備援。", wraplength=330).grid(row=3, column=0, sticky="w", padx=16, pady=(0, 12))
 
         version_card = self._card(top_area, "版本")
         version_card.grid(row=1, column=1, sticky="nsew", padx=(8, 0), pady=(14, 0))
@@ -2014,14 +2017,10 @@ def credential_choice_label(credential: DutyCredential) -> str:
     return f"{actor} {name} - {account}"
 
 
-def is_locked_sync_credential(credential: DutyCredential) -> bool:
-    return credential.actor_no in {"8", "19"} or credential.user_id.lower() in {"tyfd01510", "tyfd00788"}
-
-
 def locked_sync_credentials(credentials: list[DutyCredential]) -> list[DutyCredential]:
     return sorted(
         (credential for credential in credentials if is_locked_sync_credential(credential)),
-        key=lambda credential: not (credential.actor_no == "8" or credential.user_id.lower() == "tyfd01510"),
+        key=lambda credential: credential.user_id.casefold() != PRIMARY_SYNC_USER_ID,
     )
 
 
@@ -2050,7 +2049,7 @@ def selected_saved_credential_label(saved_credentials: dict[str, DutyCredential]
 
 def persist_selected_saved_credential(credential: DutyCredential) -> Path:
     if not is_locked_sync_credential(credential):
-        raise ValueError("同步帳號僅允許 8 或 19 番")
+        raise ValueError("僅允許指定的主用或備援同步帳號")
     selected = credential.user_id or credential.actor_no or credential.id_number
     return set_last_selected_duty_automation_credential(selected)
 
@@ -2068,21 +2067,6 @@ def credential_sync_accounts_from_payload(payload: dict[str, object]) -> list[di
     ]
 
 
-def select_credential_sync_account(accounts: list[dict[str, object]], payload: dict[str, object]) -> dict[str, object] | None:
-    if not accounts:
-        return None
-    selected_user_id = str(payload.get("user_id") or "").strip()
-    selected_actor_no = str(payload.get("actor_no") or "").strip()
-    for account in accounts:
-        user_id = str(account.get("user_id") or "").strip()
-        actor_no = str(account.get("actor_no") or "").strip()
-        if selected_user_id and user_id == selected_user_id:
-            return account
-        if selected_actor_no and actor_no == selected_actor_no:
-            return account
-    return accounts[0]
-
-
 def save_credential_sync_payload(payload: dict[str, object]) -> tuple[str, str, Path, int] | None:
     accounts = credential_sync_accounts_from_payload(payload)
     selected = select_credential_sync_account(accounts, payload)
@@ -2096,7 +2080,7 @@ def save_credential_sync_payload(payload: dict[str, object]) -> tuple[str, str, 
         user_id = synced.user_id
         password = synced.password
     else:
-        stable_selected = select_credential_sync_account(accounts, {"user_id": last_selected, "actor_no": last_selected}) or selected
+        stable_selected = select_credential_sync_account(accounts, {"user_id": last_selected}) or selected
         user_id = str(stable_selected.get("user_id") or "").strip()
         password = str(stable_selected.get("password") or "")
     if not user_id or not password:

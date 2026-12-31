@@ -294,14 +294,14 @@ class WorkerAuditRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "saved_login.json"
             path.write_text(json.dumps({"accounts": [
-                {"user_id": "valid-sync", "actor_no": "8", "password": "synthetic-password"},
+                {"user_id": duty_credentials.PRIMARY_SYNC_USER_ID, "actor_no": "10", "password": "synthetic-password"},
                 {"user_id": "corrupt", "password_dpapi": "a"},
             ]}), encoding="utf-8")
             original = path.read_bytes()
             with mock.patch.dict(os.environ, {
                 "DUTY_SAVED_LOGIN_PATH": str(path), "DUTY_SAVED_LOGIN_PATH_OVERRIDE": "true",
             }):
-                self.assertEqual([item.user_id for item in duty_credentials.list_saved_duty_automation_credentials()], ["valid-sync"])
+                self.assertEqual([item.user_id for item in duty_credentials.list_saved_duty_automation_credentials()], [duty_credentials.PRIMARY_SYNC_USER_ID])
                 gui = mock.Mock()
                 gui.credential_combo = None
                 worker_gui.WorkerGui._refresh_credential_choices(gui)
