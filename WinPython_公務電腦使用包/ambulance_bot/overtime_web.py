@@ -1256,6 +1256,30 @@ def stop_workbook(report, title):
     return stream.getvalue()
 
 
+def freeze_submitted_december(db, read, confirmation, now):
+    """Import the already filed December report once, without a download job."""
+    month = "115-12"
+    if close_status(db, month):
+        return
+    row = db.execute("SELECT * FROM months WHERE month=? AND state='done'", (month,)).fetchone()
+    if not row or not row["result"]:
+        return
+    digest = hashlib.sha256(row["result"].encode()).hexdigest()
+    if confirmation != f"{row['stamp']} {digest}":
+        return
+    if db.execute("SELECT 1 FROM team WHERE month=? AND state IN "
+                  "('queued','previewing','ready','confirmed','writing')", (month,)).fetchone():
+        return
+    snapshot = read(db, month, row, now)
+    if not snapshot.get("closeTag") or len(snapshot["result"]["people"]) != 27:
+        return
+    job = secrets.token_hex(16)
+    info = "115 年 12 月已送出，沿用原清冊，未重新匯出。"
+    db.execute("INSERT INTO month_close VALUES(?,?,'closed','','系統','',?,?,?,'[]','')",
+               (month, job, now, info, json.dumps(snapshot, ensure_ascii=False)))
+    operation(db, month, now, "系統", "結案", "既有清冊", job=job, reason=info)
+
+
 def apply_festival_limit(path):
     """Migrate the approved February 116 exception once, keeping an explicit reset intact."""
     if not path.is_file() or path.is_symlink():
@@ -1988,6 +2012,29 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
 
     read_month = _make_month_reader(storage, app.logger, response)
 
+    def filing_snapshot(db, month, row, now):
+        snapshot = read_month(db, month, row, now).get_json()
+        selected, files, folder = book_list(db, month)
+        if selected in files:
+            try:
+                raw, pending = checked_book(folder, selected)
+                snapshot["frozenRest"] = dict(plans=read_plan(raw,month), pendingRest=pending)
+            except (ValueError,OSError,KeyError,WorkbookProblem,IndexError):
+                pass  # A missing workbook must not replace the official exports.
+        return snapshot
+
+    if ready:
+        marker = root / "maintenance" / "submitted-11512.once"
+        try:
+            if marker.is_file() and not marker.is_symlink() and marker.stat().st_size <= 100:
+                with app.app_context(), transaction() as db:
+                    freeze_submitted_december(db, filing_snapshot, marker.read_text("ascii").strip(), int(time.time()))
+                    imported = close_status(db, "115-12")
+                if imported:
+                    marker.rename(marker.with_suffix(".done"))
+        except Exception:
+            app.logger.error("Could not freeze the previously submitted December report")
+
     def month_closing(db, month, row, action, data, now):
         prior = close_status(db, month)
         actor = actor_name(db)
@@ -2010,7 +2057,7 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
         leader=data.get("leader")
         if not leaders or not leader or leader not in json.loads(leaders[0]):
             abort(409)
-        snapshot=read_month(db,month,row,now).get_json()
+        snapshot=filing_snapshot(db,month,row,now)
         if not snapshot.get("closeTag") or snapshot["closeTag"]!=data.get("closeTag"):
             abort(409)
         people=snapshot["result"]["people"]
@@ -2024,13 +2071,6 @@ def install_overtime(app, storage, admin_secret, gui_authorized):
                            not all(isinstance(v,str) and len(v)<=2048 for v in pair) or not pair[1].strip()
                            for pair in group)):
                 abort(400)
-        selected,files,folder=book_list(db,month)
-        if selected in files:
-            try:
-                raw,pending=checked_book(folder,selected)
-                snapshot["frozenRest"]=dict(plans=read_plan(raw,month),pendingRest=pending)
-            except (ValueError,OSError,KeyError,WorkbookProblem,IndexError):
-                pass  # A missing workbook must not replace the official exports.
         job=secrets.token_hex(16)
         db.execute("INSERT OR REPLACE INTO month_close VALUES(?,?,'queued',?,?,'',?,'等待超勤 Worker',?,?, '')",
                    (month,job,leader,actor,now,json.dumps(snapshot,ensure_ascii=False),json.dumps(notes,ensure_ascii=False)))

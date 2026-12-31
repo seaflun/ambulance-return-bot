@@ -1463,6 +1463,28 @@ class OvertimeQueryTests(unittest.TestCase):
         self.statements = []
         self.db.set_trace_callback(self.statements.append)
 
+    def test_submitted_december_is_frozen_once_without_an_export(self):
+        import hashlib
+        from ambulance_bot.overtime_queue import claim_close
+        month="115-12"
+        digest=hashlib.sha256(b"{}").hexdigest()
+        read=mock.Mock(return_value=dict(closeTag="tag",result=dict(people=[{}]*27)))
+        with self.transaction() as db:
+            db.execute("INSERT INTO months VALUES(?,?,'done','',?,'{}','{}',?,'')",(month,'a'*32,10,10))
+            self.web.freeze_submitted_december(db,read,"10 "+"a"*64,11)
+            self.assertIsNone(self.web.close_status(db,month))
+            read.assert_not_called()
+            self.web.freeze_submitted_december(db,read,"10 "+digest,11)
+            saved=self.web.close_status(db,month)
+            self.assertEqual(saved["state"],"closed")
+            self.assertIn("未重新匯出",saved["info"])
+            self.assertEqual(len(json.loads(saved["snapshot"])["result"]["people"]),27)
+            self.assertIsNone(claim_close(db,12,["甲"]))
+            db.execute("UPDATE month_close SET state='open' WHERE month=?",(month,))
+            self.web.freeze_submitted_december(db,read,"10 "+digest,13)
+            self.assertEqual(self.web.close_status(db,month)["state"],"open")
+            read.assert_called_once()
+
     def test_month_export_needs_receipt_and_locks_until_reopened(self):
         import time
         from ambulance_bot.overtime_queue import claim_close
