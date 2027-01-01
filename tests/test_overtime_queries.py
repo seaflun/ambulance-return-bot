@@ -72,6 +72,24 @@ class OvertimePreviewTests(unittest.TestCase):
             saved=dict(firstRows=[[1,"甲",[code,"補"]+["休2"]*29]],updated=10,leaveAtEight={"甲":{"2":"補休 08–12"}})
             self.assertEqual(bool(preview_report("116-01",saved,None,{}, {})["people"][0]["resubmit"]),alert,code)
 
+    def test_month_resubmit_uses_actual_leave_window_and_end_of_shift(self):
+        from ambulance_bot.overtime_worker_results import month_resubmit
+        def check(prior="休2",kind="補休",span="08–20",records=None):
+            p=dict(top=[prior,"補"],details={"1":records or [],"2":[[kind,span,"8"]]})
+            return month_resubmit(p,{})
+        self.assertEqual(check(),[2])
+        for kind in ("輪休","月輪休","月補","消防節假","停休","休息","連休(輪休)"):
+            self.assertEqual(check(kind=kind),[])
+        for prior in ("○","連○","⊙","公","消","○停1"):
+            self.assertEqual(check(prior),[])
+        self.assertEqual(check(span="12–20"),[])
+        self.assertEqual(check(span="08:30–16"),[])
+        self.assertEqual(check("休1公7休2",records=[["公假","09–16","7"]]),[2])
+        self.assertEqual(check("休2公8",records=[["公假","00–08","8"]]),[])
+        first=dict(top=["△"],details={"1":[["請休","08–20","8"]]})
+        self.assertEqual(month_resubmit(first,{}),[])
+        self.assertEqual(month_resubmit(first,{"previous":["休1休1"]}),[1])
+
     def test_resubmit_advisory_is_separate_and_crosses_year(self):
         import sqlite3
         from ambulance_bot import overtime_web as web, overtime_worker_results as results

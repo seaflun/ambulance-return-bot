@@ -95,7 +95,7 @@ from .overtime_rules import (
     valid_result,
 )
 from .overtime_worker_dispatch import TEAM_WAITING_ACK, record_worker_state, claim_worker_job, office_rule
-from .overtime_worker_results import adjacent_rows, saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
+from .overtime_worker_results import adjacent_rows, month_resubmit, saved_preview, save_preview, preview_report, valid_rows, record_team_result, record_month_progress, finish_month_job
 
 
 from .overtime_corrections import ensure_operations, operation, operation_rows, log_value, duty_cell, hour_spans
@@ -994,6 +994,9 @@ def _make_month_reader(storage, logger, response):
             public_reasons = _enrich_month_result(db,month,now,result,folder,logger,sources=sources)
             review_metadata(db,month,row,result,now)
             attach_manual_notes(db,result,month)
+            adjacent=adjacent_rows(db,month)
+            for person in result["people"]:
+                person["resubmitDays"]=month_resubmit(person,adjacent.get(person["name"],{}))
         info = row["info"]
         if result and info and not any(p["pending"] for p in result["people"]):
             info = info.removesuffix("，仍有停休待查")

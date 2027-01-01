@@ -1103,6 +1103,39 @@ def edge_warnings(top,neighbors,converted):
     return result
 
 
+def prior_active(top,day,neighbors,details=None):
+    prior=top[day-2] if day>1 else (neighbors.get("previous") or [""])[-1]
+    code="".join(prior.split())
+    if day==1 and not code:
+        return None
+    if "休" not in code or re.search("[○⊙消]",code):
+        return False
+    if re.fullmatch(r"(?:休\d+)+",code):
+        return True
+    if day==1:
+        return neighbors.get("lastActive")
+    if details is not None:
+        rows=details.get(str(day-1),[])
+        if not rows or any(r[0] not in ("休息","停休") and re.search(r"(?:08(?::00)?|07:59)$",r[1])
+                           for r in rows if len(r)>=2):
+            return False
+    return code[-1:].isdigit() and not re.search(r"(?:補|△|請)\d+$",code)
+
+
+def month_resubmit(person,neighbors):
+    """Read the current monthly details even when the earlier preview is hidden."""
+    top,details=person["top"],person.get("details",{})
+    days=[]
+    for day,cell in enumerate(top,1):
+        if not cell.strip() or re.match(r"連?[○⊙消]|月補|消防節",cell.strip()):
+            continue
+        if any(len(r)>=2 and re.match(r"0?8(?::00)?[–-]",r[1]) and r[0]
+               and not re.search("輪休|月補|消防節|停休|休息",r[0])
+               for r in details.get(str(day),[])) and prior_active(top,day,neighbors,details):
+            days.append(day)
+    return days
+
+
 def preview_report(month,saved,red,limits,adjacent=None):
     lookup = {name:(no,plan) for no,name,plan in saved.get("reference",[])}
     people = []
@@ -1140,22 +1173,13 @@ def preview_report(month,saved,red,limits,adjacent=None):
         incomplete=windows is None
         for key,label in (windows or {}).items():
             day=int(key)
-            prior=top[day-2] if day>1 else (neighbors.get("previous") or [""])[-1]
-            code="".join(prior.split())
-            active=bool(re.fullmatch(r"(?:休\d+)+",code))
-            if "休" in code and not re.search("[○⊙消]",code) and not active:
-                if day>1:
-                    active=code.endswith(tuple("0123456789")) and not re.search(r"(?:補|△|請)\d+$",code)
-                else:
-                    active=neighbors.get("lastActive")
-                    if active is None:
-                        previous_unknown=True
+            active=prior_active(top,day,neighbors)
             if active:
                 if label is None:
                     incomplete=True
                 else:
                     resubmit[day]=label
-            elif day==1 and not prior.strip():
+            elif active is None:
                 previous_unknown=True
         people.append(dict(number=no,name=name,top=top,warnings=warnings,differences=differences,
                            resubmit=resubmit,previousUnknown=previous_unknown,leaveIncomplete=incomplete,

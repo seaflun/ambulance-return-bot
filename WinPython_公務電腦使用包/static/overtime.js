@@ -1352,10 +1352,7 @@ function renderDutySummary(report){
       if(p.differences[i+1])note(basis+" 排 "+p.differences[i+1],i+1);
     });
     const reminders=new Map();
-    for(const [key,leave] of Object.entries(p.resubmit||{})){
-      const day=Number(key),prior=day===1?"上月末日":(day-1)+" 日";
-      reminders.set(day,"停休需重送假表｜"+prior+"上班 → "+day+" 日"+leave);
-    }
+    for(const key of Object.keys(p.resubmit||{}))reminders.set(Number(key),"停休需銷假重請");
     return {p,notes,days,reminders};
   });
   for(const name of missing){
@@ -1366,16 +1363,12 @@ function renderDutySummary(report){
   const flagged=records.filter(v=>v.notes.size),head=el("div",undefined,"dutyHeader");
   const intro=el("div"),title=el("h2",year+" 年 "+m+" 月　預排預覽");
   title.append(el("span",source==="Excel"?basis+" 正式班表":source?basis+" 暫排":"尚無基準表","sourcePill"));
-  intro.append(title,el("small","勤務第一列 · "+stamp+" 回查　｜　前一天上班、當天 08:00 起請假時提醒，不列入待核對"));
+  intro.append(title,el("small","勤務第一列 · "+stamp+" 回查"));
   if(report.sourceStatus)intro.append(el("div",report.sourceStatus,"dutySources"));
   if(report.sheetExtra?.length)intro.append(el("div","僅 GSheet 名冊列出 "+report.sheetExtra.join("、"),"opWarn"));
   const controls=el("div",undefined,"dutySegment");
   const all=el("button","全隊 "+records.length),alert=el("button","待核對 "+flagged.length);
-  const reminded=records.filter(v=>v.reminders?.size),unchecked=people.filter(p=>p.resubmit==null||p.leaveIncomplete);
-  const stop=el("button","停休重送 "+(unchecked.length&&!reminded.length?"待查":reminded.length+" 人"),"dutyStop");
-  controls.append(all,alert,stop);head.append(intro,controls);box.append(head);
-  if(unchecked.length)box.append(el("p",unchecked.length+" 人缺少請假時段，請重新「查詢勤務系統」以核對停休重送提醒。","dutyHint"));
-  if(people.some(p=>p.previousUnknown))box.append(el("p","缺少上月末日勤務，部分 1 日請假無法判斷是否需重送。","dutyHint"));
+  controls.append(all,alert);head.append(intro,controls);box.append(head);
   if(!red)box.append(el("p","缺少辦公日曆，內勤連假待核。","opWarn"));
   if(referenceStale){
     const when=referenceAt?new Date(referenceAt*1000).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false}):"時間未知";
@@ -1393,14 +1386,14 @@ function renderDutySummary(report){
   }
   thead.append(tr);table.append(thead,body);scroll.append(table);box.append(scroll);
   const legend=el("div",undefined,"dutyLegend");
-  for(const [key,text] of [["work","休息"],["off","輪休"],["leave","請假"],["check","需核對"],["resubmit","停休需重送假表"]])
+  for(const [key,text] of [["work","休息"],["off","輪休"],["leave","請假"],["check","需核對"]])
     legend.append(el("span",text,key));
   legend.append(el("small","點選姓名或標示日期查看原因"));
   box.append(legend);
   function populate(active){
-    for(const button of [all,alert,stop])button.setAttribute("aria-pressed",String(button===active));
+    for(const button of [all,alert])button.setAttribute("aria-pressed",String(button===active));
     body.replaceChildren();
-    const visible=active===stop?reminded:active===alert?flagged:records;
+    const visible=active===alert?flagged:records;
     for(const {p,notes,days,reminders,missing:absent} of visible){
       const expandable=!absent&&(notes.size||reminders.size);
       const row=el("tr"),name=el("th"),label=el(expandable?"button":"span",undefined,"dutyName");
@@ -1417,7 +1410,7 @@ function renderDutySummary(report){
         const extra=el("tr"),td=el("td"),content=el("div",undefined,"dutyReasons");
         td.colSpan=length+1;td.append(content);extra.append(td);body.append(extra);
         for(const [text,dates] of notes)content.append(el("span",(dates.length?dates.join("、")+" 日　":"")+text));
-        for(const text of reminders.values())content.append(el("span",text,"resubmit"));
+        for(const [day,text] of reminders)content.append(el("span",day+" 日　"+text,"resubmit"));
         if(!notes.size)content.classList.add("stopOnly");
         if(notes.size)label.append(el("i",String(days.size||"!")));
         const expand=open=>{extra.hidden=!open;label.setAttribute("aria-expanded",String(open));};
@@ -1435,12 +1428,11 @@ function renderDutySummary(report){
       });
     }
     if(!body.childElementCount){
-      const empty=unchecked.length||people.some(p=>p.previousUnknown)?"資料尚未齊全，目前沒有已確認的提醒":"目前無停休重送提醒";
-      const row=el("tr"),cell=el("td",active===stop?empty:active===alert?"目前無待核對項目":"沒有可顯示的勤務資料");
+      const row=el("tr"),cell=el("td",active===alert?"目前無待核對項目":"沒有可顯示的勤務資料");
       cell.colSpan=length+1;row.append(cell);body.append(row);
     }
   }
-  for(const button of [all,alert,stop])button.onclick=()=>populate(button);
+  for(const button of [all,alert])button.onclick=()=>populate(button);
   populate(all);
 }
 
@@ -2509,6 +2501,7 @@ function monthCells(r){
     if(!cell.messages.includes(text))cell.messages.push(text);
     if(cell.tone!=="error")cell.tone=error?"error":"check";
   }
+  for(const day of r.p.resubmitDays||[])if(cells[day-1])cells[day-1].resubmit=true;
   for(const [day,checks] of r.dayChecks)for(const text of checks)flag(day,text);
   for(const text of [...r.issues,...r.differences]){
     const match=/^(\d+(?:、\d+)*)\s*日\s*(.+)$/.exec(text);
@@ -2534,6 +2527,7 @@ function monthDetail(r,day,cell){
     summary.append(item);
   }
   details.append(title,summary);
+  if(cell.resubmit)details.append(el("span","停休需銷假重請","resubmit"));
   const messages=[...cell.messages];
   if(cell.tone==="future")messages.push(states.future);
   for(const text of [r.sourceDays.get(day),r.leaveInfo.get(day)?.text,r.repayments[day]?.text]){
@@ -2605,7 +2599,8 @@ function renderMonthOverview(group){
           const tone=cell.tone==="future"?"":cell.tone;
           const button=el("button",value||"·",tone||(row===top?kind:"lower"));
           button.type="button";button.onclick=toggle;
-          button.title=[r.p.name+" "+day+" 日",cell.upper||"空白",cell.lower,...cell.messages].filter(Boolean).join(" · ");
+          if(cell.resubmit&&row===top)button.classList.add("resubmit");
+          button.title=[r.p.name+" "+day+" 日",cell.upper||"空白",cell.lower,cell.resubmit&&"停休需銷假重請",...cell.messages].filter(Boolean).join(" · ");
           button.setAttribute("aria-label",button.title);
           if(value.length>2)button.classList.add("longCode");
           buttons.push(button);td.append(button);

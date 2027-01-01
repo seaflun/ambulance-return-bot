@@ -320,6 +320,11 @@ test("整月總覽沿用消防日、原始兩列和逐日核對結果，不把�
   assert.equal(days[2].lower,"");
   const normal=ctx.monthCells(auditRow({...p,workdays:null},rule,"12",2));
   assert.equal(normal[0].tone,"");
+  const reminder=ctx.monthCells({...audit,p:{...person,resubmitDays:[1,3]}});
+  assert.equal(reminder[0].tone,"error");
+  assert.equal(reminder[2].tone,"future");
+  assert.equal(reminder[2].resubmit,true);
+  assert.deepEqual(reminder[2].messages,days[2].messages);
 });
 test("整月總覽逐日保留無日期文字的停休待查及差勤警示",()=>{
   const person={...p,pending:[2],lower:["","停1",""]};
