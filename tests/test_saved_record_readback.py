@@ -800,6 +800,37 @@ class SavedRecordReadbackTests(unittest.TestCase):
                         self.assertIn("登入失效", result.detail)
                         self.assertIn("未再次送出", result.detail)
 
+    def test_dual_ems_retry_checks_both_drivers_without_saving(self):
+        request = AmbulanceReturnRequest.from_dict(dict(
+            self.request().to_dict(), case_address="測試", case_time="2258", two_vehicle=True,
+            vehicle_entries=[dict(vehicle="新坡92", driver="甲", patient_summary="男1名"),
+                             dict(vehicle="新坡95", driver="乙", patient_summary="女1名")],
+        ))
+        record = dict(self.stored_duty_record(), status=request.duty_status_text)
+        def match_row(row):
+            data = "(^w^)".join(value.replace("\n", "<BR>") for value in row.values()) + "(^w^)"
+            action = f"Submit_SetSelectedRowData(frm,'wap119.RPS04060U','{data}');"
+            return runtime._match_duty_log_records({"rows": [action]}, request, request.case_id)
+
+        rows = match_row(record)
+        self.assertEqual(len(rows), 1)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(runtime, "_ensure_duty_login", return_value=True))
+            stack.enter_context(patch.object(runtime, "_detail_with_failure_evidence", side_effect=lambda msg, *a: msg))
+            query = stack.enter_context(patch.object(runtime, "_query_duty_work_logs", return_value=rows))
+            add = stack.enter_context(patch.object(runtime, "_add_duty_work_log_entry"))
+            save = stack.enter_context(patch.object(runtime, "_click_duty_work_log_save"))
+            result = runtime._prepare_duty_work_log_form(Mock(), request, *self._artifact_paths())
+            self.assertEqual(query.call_count, 2)
+            add.assert_not_called()
+            save.assert_not_called()
+            self.assertEqual(result.status, "duty_work_log_saved", result.detail)
+            runtime._verify_saved_duty_work_log(Mock(), request, {"status": record["status"]})
+            with self.assertRaises(RuntimeError):
+                runtime._verify_saved_duty_work_log(Mock(), request, {"status": "不同的處理情形"})
+        with self.assertRaises(RuntimeError):
+            match_row(dict(record, status=record["status"].replace("95:乙", "95:丙")))
+
     def test_duty_retry_existing_candidate_never_adds_another_record(self):
         result, saves, reads = self.duty_entry([{"record_id": "1"}], RuntimeError("內容尚未吻合"))
         self.assertEqual("duty_work_log_failed", result.status)

@@ -2106,8 +2106,17 @@ def _verify_saved_duty_work_log(
     saved = records[0]
     target_vehicles = {entry.vehicle for entry in request.effective_vehicle_entries() if entry.vehicle}
     if len(target_vehicles) > 1:
+        status = saved["status"]
+        # Only the exact generated EMS form can repeat both vehicle labels for patients.
+        # Keep the full saved text for the post-save content check below.
+        if request.service_type == "ems" and len(target_vehicles) == 2:
+            generated = request.duty_status_text
+            drivers, separator, patients = generated.partition("\n2.")
+            if (separator and all(f"{vehicle}:" in patients for vehicle in target_vehicles)
+                    and status in {generated, generated.replace("\n", " "), generated.replace("\n", "")}):
+                status = drivers
         saved_vehicles = _work_log_vehicle_labels(
-            saved["status"], set(vehicle_ppe_names()) | target_vehicles, saved["unit"],
+            status, set(vehicle_ppe_names()) | target_vehicles, saved["unit"],
         )
         missing_vehicles = target_vehicles - saved_vehicles
         if missing_vehicles:
