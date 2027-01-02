@@ -1282,7 +1282,7 @@ def _result_with_login_audit(result, audit: str):
 
 def _site_is_complete(status: str) -> bool:
     value = str(status or "")
-    return value in {"completed_by_user", VEHICLE_RECORD_SKIPPED} or value.endswith("_saved")
+    return value == "completed_by_user" or value.endswith("_saved")
 
 
 def _single_site_sequence(request, site_key: str) -> list[str]:
@@ -1313,6 +1313,10 @@ def _aggregate_vehicle_site_status(site_key: str, vehicle_requests: list, result
         return f"{site_key}_waiting_confirmation"
     if not statuses or any(not status for status in statuses):
         return f"{site_key}_failed"
+    if VEHICLE_RECORD_SKIPPED in statuses and all(
+        status == VEHICLE_RECORD_SKIPPED or _site_is_complete(status) for status in statuses
+    ):
+        return f"{site_key}_vehicle_pending"
     if all(_site_is_complete(status) for status in statuses):
         return f"{site_key}_saved"
     if all("failed" not in status and "error" not in status for status in statuses):

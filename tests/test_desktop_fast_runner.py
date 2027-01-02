@@ -58,7 +58,7 @@ class DesktopFastRunnerTests(unittest.TestCase):
                 self.assertEqual(site["vehicle_results"]["新坡95"], completed_95)
                 target = site["vehicle_reconciliation"]["targets"]["新坡93"]
                 self.assertEqual(target["state"], "resolved")
-                self.assertEqual(site["status"], "consumables_saved")
+                self.assertEqual(site["status"], "consumables_saved" if available else "consumables_vehicle_pending")
                 self.assertEqual(
                     site["vehicle_results"]["新坡93"]["status"],
                     "consumables_saved" if available else "vehicle_record_skipped",

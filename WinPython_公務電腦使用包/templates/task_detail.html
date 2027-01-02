@@ -87,7 +87,7 @@
 {%- endmacro %}
 {% macro task_card_head(task_id, site_key, site, title, stage_label, task_active, completion) -%}
   {% set candidate_ready = site_vehicle_reconciliation_ready_to_retry(site) %}
-  {% set can_run = (show_task_entry_controls() or status_class(site.status) == 'failed' or site_waits_for_confirmation(site.status) or candidate_ready) and (not task_has_vehicle_reconciliation(payload) or candidate_ready) %}
+  {% set can_run = (show_task_entry_controls() or status_class(site.status) == 'failed' or site_waits_for_confirmation(site.status) or (site.status or "").endswith("_vehicle_pending") or candidate_ready) and (not task_has_vehicle_reconciliation(payload) or candidate_ready) %}
   <div class="card-head">
     <div class="card-title">
       {% if stage_label %}<span class="card-stage-label">{{ stage_label }}</span>{% endif %}

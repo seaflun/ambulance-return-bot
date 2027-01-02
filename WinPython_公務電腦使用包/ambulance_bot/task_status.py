@@ -67,6 +67,8 @@ def site_display_name(site_key: str) -> str:
 def status_label(status: str, detail: str = "") -> str:
     value = str(status or "")
     detail_value = str(detail or "")
+    if value.endswith("_vehicle_pending"):
+        return "待結案補登"
     if value == VEHICLE_RECORD_SKIPPED:
         return "無同案紀錄，已略過"
     if "vehicle_candidate_available" in value:
@@ -104,8 +106,8 @@ def status_label(status: str, detail: str = "") -> str:
 
 def status_class(status: str) -> str:
     value = str(status or "")
-    if value == VEHICLE_RECORD_SKIPPED:
-        return "complete"
+    if value == VEHICLE_RECORD_SKIPPED or value.endswith("_vehicle_pending"):
+        return "waiting"
     if "vehicle_candidate" in value:
         return "waiting"
     if site_waits_for_confirmation(value):
@@ -193,7 +195,7 @@ def site_can_run_individually(site_statuses: dict, site_key: str) -> bool:
             return True
         if site_waits_for_confirmation(current_status):
             return True
-        if current_status.endswith("_needs_update"):
+        if current_status.endswith(("_needs_update", "_vehicle_pending")):
             return True
         return current_class == "failed" or (blocked and current_class != "complete")
     return False
@@ -217,6 +219,8 @@ def admin_retryable_site_keys(item: Mapping[str, object]) -> list[str] | None:
 
 
 def site_action_button_label(status: str, site_key: str) -> str:
+    if str(status or "").endswith("_vehicle_pending"):
+        return "結案後補登未完成車輛"
     if str(status or "").endswith("_needs_update"):
         return SITE_UPDATE_BUTTON_LABELS.get(site_key, "更新")
     return "單獨登打"

@@ -127,7 +127,7 @@ def site_status_is_complete(status: object) -> bool:
 def site_status_is_waiting(status: object) -> bool:
     value = str(status or "").strip()
     return (
-        value.endswith("_needs_update")
+        value.endswith(("_needs_update", "_vehicle_pending"))
         or "vehicle_candidate" in value
         or "waiting_confirmation" in value
         or "captcha" in value
@@ -678,7 +678,7 @@ class JsonTaskStore:
         with self._lock:
             if not path.exists():
                 raise FileNotFoundError(task_id)
-            return json.loads(path.read_text(encoding="utf-8"))
+            return _restore_pending_vehicles(json.loads(path.read_text(encoding="utf-8")))
 
     def request_for(self, task_id: str) -> AmbulanceReturnRequest:
         return AmbulanceReturnRequest.from_dict(self.get(task_id)["task"])
@@ -767,7 +767,7 @@ class JsonTaskStore:
                 except (OSError, UnicodeError, ValueError):
                     continue
                 if isinstance(payload, dict):
-                    recent.append(payload)
+                    recent.append(_restore_pending_vehicles(payload))
                     if limit is not None and len(recent) >= limit:
                         break
             return recent
@@ -2101,7 +2101,7 @@ class JsonTaskStore:
         if expected_path.name != path.name:
             self._quarantine_corrupt_path(path)
             return None
-        return payload
+        return _restore_pending_vehicles(payload)
 
     def _quarantine_corrupt_path(self, path: Path) -> Path | None:
         quarantine_dir = self.tasks_dir / "quarantine"
@@ -2273,6 +2273,28 @@ def expected_vehicle_result_keys(payload: dict[str, Any], site_key: str = "") ->
     return keys
 
 
+def _restore_pending_vehicles(payload: dict[str, Any]) -> dict[str, Any]:
+    # Older reports counted missing EMS records as saved. Only reopen an
+    # exact two-vehicle checkpoint, never infer a saved sibling from text.
+    sites = payload.get("site_statuses") if isinstance(payload, dict) else None
+    if isinstance(sites, dict):
+        for key in ("consumables", "disinfection"):
+            site = sites.get(key)
+            if not isinstance(site, dict) or site.get("status") != f"{key}_saved":
+                continue
+            results = site.get("vehicle_results")
+            if not isinstance(results, dict) or len(results) != 2 or not all(isinstance(r, dict) for r in results.values()):
+                continue
+            statuses = {str(r.get("status") or "") for r in results.values()}
+            if (VEHICLE_RECORD_SKIPPED in statuses
+                    and statuses <= {VEHICLE_RECORD_SKIPPED, f"{key}_saved", "completed_by_user"}
+                    and set(results) == set(expected_vehicle_result_keys(payload, key))):
+                site["status"] = f"{key}_vehicle_pending"
+                if payload.get("overall_status") == "desktop_fast_completed":
+                    payload["overall_status"] = "site_run_completed"
+    return payload
+
+
 def aggregate_vehicle_site_status(payload: dict[str, Any], site_key: str, results: dict[str, Any]) -> str:
     expected_keys = expected_vehicle_result_keys(payload, site_key)
     if not expected_keys:
@@ -2281,6 +2303,8 @@ def aggregate_vehicle_site_status(payload: dict[str, Any], site_key: str, result
     if not statuses or any(not status for status in statuses):
         return f"{site_key}_running"
     if all(status in SUCCESS_SITE_STATUSES or status.endswith("_saved") for status in statuses):
+        if VEHICLE_RECORD_SKIPPED in statuses:
+            return f"{site_key}_vehicle_pending"
         return f"{site_key}_saved"
     if any("vehicle_candidate" in status for status in statuses):
         return f"{site_key}_vehicle_candidate_available"

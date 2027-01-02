@@ -116,9 +116,19 @@ def _ems_work_log_identity(record: dict[str, str], expected_vehicles: set[str]) 
     if day is None or not address:
         return None
     labels = "|".join(re.escape(vehicle) for vehicle in sorted(expected_vehicles))
+    status = record["status"]
+    # Dual EMS forms repeat the vehicle labels in item 2 for patient counts.
+    if len(expected_vehicles) == 2:
+        dual = re.match(
+            rf"^\s*1[.．]\s*({labels})[:：]\s*([^\s:：]+)\s+"
+            rf"({labels})[:：]\s*([^\s:：]+?)\s*2[.．]\s*(?=({labels})[:：])",
+            status,
+        )
+        if dual and {dual[1], dual[3]} == expected_vehicles:
+            status = status[:dual.end(4)]
     assignments = set(re.findall(
         rf"(?:^|[\s、,，])(?:\d+\.\s*)?({labels})(?:車)?(?:司機)?\s*[:：/＊*]\s*([^\s:：/＊*、,，]+)",
-        record["status"],
+        status,
     ))
     if not assignments:
         short = _ems_short_assignment(record, expected_vehicles)

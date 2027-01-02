@@ -110,6 +110,10 @@ def _aggregate_worker_vehicle_status(
         return f"{site_key}_waiting_confirmation"
     if any("failed" in status or "error" in status for status in statuses):
         return f"{site_key}_failed"
+    if VEHICLE_RECORD_SKIPPED in statuses and all(
+        status == VEHICLE_RECORD_SKIPPED or _site_is_complete(status) for status in statuses
+    ):
+        return f"{site_key}_vehicle_pending"
     if all(_site_is_complete(status) for status in statuses):
         return f"{site_key}_saved"
     return statuses[-1]
@@ -117,4 +121,4 @@ def _aggregate_worker_vehicle_status(
 
 def _site_is_complete(status: str) -> bool:
     value = str(status or "")
-    return value in {"completed_by_user", VEHICLE_RECORD_SKIPPED} or value.endswith("_saved")
+    return value == "completed_by_user" or value.endswith("_saved")

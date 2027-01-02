@@ -3384,10 +3384,20 @@ class WorkerTests(unittest.TestCase):
                     "http://nas", request, site, site, lookup,
                 )
 
-                self.assertEqual(result.status, f"{site}_saved")
+                self.assertEqual(result.status, f"{site}_vehicle_pending")
+                retry = unittest.mock.Mock(return_value=SimpleNamespace(status=f"{site}_saved", detail="verified"))
+                resumed = worker_module._run_worker_per_vehicle_site(
+                    "http://nas", request, site, site, retry, vehicle_results={
+                        request.vehicle: {"status": f"{site}_saved"},
+                        "新坡93": {"status": "vehicle_record_skipped"},
+                    },
+                )
+                self.assertEqual(resumed.status, f"{site}_saved")
+                retry.assert_called_once()
+                self.assertEqual(retry.call_args.args[0].vehicle, "新坡93")
                 self.assertEqual(
                     [(call.kwargs["vehicle_key"], call.args[2]) for call in post.call_args_list],
-                    [(request.vehicle, f"{site}_saved"), ("新坡93", "vehicle_record_skipped")],
+                    [(request.vehicle, f"{site}_saved"), ("新坡93", "vehicle_record_skipped"), ("新坡93", f"{site}_saved")],
                 )
                 self.assertFalse(post.call_args.kwargs.get("vehicle_candidates"))
 

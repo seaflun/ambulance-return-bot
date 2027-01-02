@@ -68,6 +68,17 @@ from ambulance_bot.duty_credentials import DutyCredential
 
 
 class SeleniumLocalTests(unittest.TestCase):
+    def test_two_car_patient_lines(self):
+        from ambulance_bot.selenium_work_log import _ems_work_log_identity
+        record = dict(work_at="1160102 14:14", description="地點：測試路",
+                      status="1.新坡92:甲 新坡95:乙\n2.新坡92:男1名 新坡95:女1名")
+        expected = {("新坡92", "甲"), ("新坡95", "乙")}
+        for separator in ("\n", " ", ""):
+            row = dict(record, status=record["status"].replace("\n", separator))
+            self.assertEqual(_ems_work_log_identity(row, {"新坡92", "新坡95"})[2], expected)
+            row["status"] = row["status"].replace("95:乙", "95:丙")
+            self.assertNotEqual(_ems_work_log_identity(row, {"新坡92", "新坡95"})[2], expected)
+
     def test_initialization_failure_only_releases_owned_driver(self):
         driver = Mock()
         driver.set_script_timeout.side_effect = RuntimeError("timeout setup")

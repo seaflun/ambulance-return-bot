@@ -7985,6 +7985,7 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
                     "新坡92": {"status": "vehicle_record_skipped"},
                 },
             )
+        payload["overall_status"] = "desktop_fast_completed"
         app_module.store.save_payload(task.task_id, payload)
         for url in ("/admin/public-pc", f"/tasks/{task.task_id}"):
             with self.subTest(url=url):
@@ -7993,6 +7994,24 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
                 body = page.get_data(as_text=True)
                 self.assertRegex(body, r'data-vehicle-result="新坡95"[\s\S]*?完成')
                 self.assertRegex(body, r'data-vehicle-result="新坡92"[\s\S]*?無同案紀錄，已略過')
+                if url.startswith("/tasks/"):
+                    for key in ("consumables", "disinfection"):
+                        self.assertIn(f"/tasks/{task.task_id}/sites/{key}/run", body)
+                    self.assertIn("結案後補登", body)
+        from ambulance_bot.task_store import task_completion_snapshot
+        restored = self.store.get(task.task_id)
+        for key in ("consumables", "disinfection"):
+            self.assertIn(key, task_completion_snapshot(restored)["waiting_site_keys"])
+        self.assertEqual(restored["overall_status"], "site_run_completed")
+        os.environ["WORKER_TOKEN"] = "0123456789abcdef0123456789abcdef"
+        os.environ["DESKTOP_FAST_MODE"] = "auto"
+        response = self.client.post(f"/tasks/{task.task_id}/sites/disinfection/run",
+                                    base_url="http://100.114.126.58:8080")
+        self.assertEqual(response.status_code, 302)
+        queued = self.store.get(task.task_id)
+        self.assertEqual(queued["worker_queue"]["run_site_key"], "disinfection")
+        self.assertEqual(queued["site_statuses"]["disinfection"]["vehicle_results"],
+                         payload["site_statuses"]["disinfection"]["vehicle_results"])
 
     def test_admin_public_pc_shows_two_vehicle_task_entries(self):
         os.environ["WORKER_TOKEN"] = "test-token"
