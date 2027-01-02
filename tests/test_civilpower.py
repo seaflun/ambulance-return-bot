@@ -332,14 +332,14 @@ class CivilpowerPlanTests(unittest.TestCase):
         self.assertEqual("volunteer_assist_failed", result.status)
         self.assertIn("未選擇 NAS 名冊", result.detail)
 
-    def test_civilpower_login_prioritizes_on_duty_credential(self):
+    def test_roster_login_prioritizes_on_duty_credential(self):
         from ambulance_bot.duty_credentials import LOGIN_POLICY_CIVILPOWER, DutyCredential
         from civilpower import login_civilpower_and_get_driver
 
         driver = mock.Mock()
         on_duty = DutyCredential("on-duty", "on-duty-password")
         task_driver = DutyCredential("task-driver", "task-driver-password")
-        request = self._enabled_request()
+        request = None
         with mock.patch(
             "civilpower.task_login_credential_attempts",
             return_value=[(on_duty, "值班人員"), (task_driver, "任務司機")],
@@ -362,6 +362,22 @@ class CivilpowerPlanTests(unittest.TestCase):
             login_policy=LOGIN_POLICY_CIVILPOWER,
         )
         login_once.assert_called_once_with(driver, "on-duty", "on-duty-password", 1)
+
+    def test_ems_uses_only_authorized_crew_and_never_retries(self):
+        import civilpower
+        from ambulance_bot.duty_credentials import DutyCredential
+
+        request = self._enabled_request()
+        crew = DutyCredential("tyfd99999", "fixture")
+        with mock.patch.object(civilpower.ems_consent, "choose", return_value=crew), \
+                mock.patch.object(civilpower, "task_login_credential_attempts") as fallback, \
+                mock.patch.object(civilpower, "create_chrome_driver_with_retry") as chrome, \
+                mock.patch.object(civilpower, "apply_tile"), mock.patch.object(civilpower, "quit_managed_driver"), \
+                mock.patch.object(civilpower, "_login_once", side_effect=RuntimeError) as login:
+            with self.assertRaises(civilpower.CivilpowerVerificationRequired):
+                civilpower.login_civilpower_and_get_driver(request=request)
+            login.assert_called_once_with(chrome.return_value, crew.user_id, crew.password, 1, approval=request)
+            fallback.assert_not_called()
 
     def test_civilpower_repair_login_uses_only_the_original_account(self):
         from ambulance_bot.duty_credentials import DutyCredential

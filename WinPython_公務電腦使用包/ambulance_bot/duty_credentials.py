@@ -853,7 +853,7 @@ def _decrypt_dpapi_ctypes(data: bytes) -> bytes:
     return _crypt_dpapi_ctypes(data, protect=False)
 
 
-def _crypt_dpapi_ctypes(data: bytes, protect: bool, *, flags: int = 0) -> bytes:
+def _crypt_dpapi_ctypes(data: bytes, protect: bool, *, flags: int = 0, entropy: bytes = b"") -> bytes:
     if os.name != "nt":
         return b""
     try:
@@ -879,13 +879,15 @@ def _crypt_dpapi_ctypes(data: bytes, protect: bool, *, flags: int = 0) -> bytes:
                 ctypes.byref(blob_out),
             )
         else:
+            extra = ctypes.create_string_buffer(entropy)
+            binding = DATA_BLOB(len(entropy), ctypes.cast(extra, ctypes.POINTER(ctypes.c_byte)))
             ok = crypt32.CryptUnprotectData(
                 ctypes.byref(blob_in),
                 None,
+                ctypes.byref(binding) if entropy else None,
                 None,
                 None,
-                None,
-                0,
+                flags,
                 ctypes.byref(blob_out),
             )
         if not ok:

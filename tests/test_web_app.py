@@ -11386,6 +11386,25 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
             app_module.run_due_task_auto_starts()
             due.assert_called_once()
 
+    def test_ems_approval_from_verified_worker_controls_checkbox(self):
+        os.environ["WORKER_TOKEN"] = "test-token"
+        server = self.client.get("/worker/identity", headers={"X-Worker-Token": "test-token"}).get_json()["server"]
+        case = self.valid_task_data()
+        case.update(personnel=["測試甲"], personnel_accounts=["tyfd99991"])
+        tokens = app_module.ems_consent.crew(case)
+        payload = self._valid_control_payload(
+            route={"name": "lan", "identity_status": "verified", "instance_id": server["instance_id"]})
+        payload.update(worker_id=app_module.TASK_ENTRY_DUTY_WORKER_ID, state="idle",
+                       host_id="a"*32, host_name="test-pc", lifecycle_state="enabled", lifecycle_request_id="")
+        with mock.patch.object(app_module, "nas_record_folders_enabled", return_value=True), \
+                mock.patch.object(app_module, "selected_case_for_task_entry", return_value=(case, False)):
+            for approvals, paused in [(tokens, False), ([], True)]:
+                payload["ems_approvals"] = approvals
+                self.assertEqual(self.post_worker_control(payload).status_code, 200)
+                body = self.client.get("/app").get_data(as_text=True)
+                self.assertEqual("請去值班台設定帳號驗證" in body, paused)
+                self.assertEqual("disabled" in body.split('id="volunteer-assist-toggle"')[1].split(">")[0], paused)
+
     def test_worker_control_requires_token_and_valid_schema(self):
         self.assertEqual(self.post_worker_control({}).status_code, 403)
         os.environ["WORKER_TOKEN"] = "test-token"

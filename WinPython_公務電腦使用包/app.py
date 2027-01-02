@@ -32,7 +32,7 @@ from dotenv import load_dotenv
 from flask import Flask, abort, g, has_request_context, jsonify, make_response, redirect, render_template, request, send_from_directory, url_for
 
 from ambulance_bot.adapters import SITE_DEFINITIONS, SiteAutomationResult
-from ambulance_bot import auto_repair, worker_control as worker_policy
+from ambulance_bot import ems_consent, auto_repair, worker_control as worker_policy
 from ambulance_bot.worker_control import local_entry_disabled
 from ambulance_bot.browser_case_selection import BrowserCaseSelectionStore
 from ambulance_bot.failure_evidence import collect_task_failure_evidence, store_task_failure_evidence
@@ -660,6 +660,28 @@ def task_entry_health():
     return response
 
 
+def ems_paused(case, *, creating=False, previous=None):
+    if not worker_policy.VOLUNTEER_ASSIST_PAUSED:
+        return False
+    crew = set(ems_consent.crew(case))
+    if not crew:
+        return True
+    if creating:
+        matches = [row for row in read_case_lookup().get("cases") or []
+                   if case.case_id and str(row.get("case_id") or "") == case.case_id]
+        if len(matches) != 1 or crew != set(ems_consent.crew(matches[0])):
+            return True
+    if previous and (case.case_id != previous.case_id or crew != set(ems_consent.crew(previous))):
+        return True
+    if not nas_record_folders_enabled():
+        return worker_policy.oa_access_paused() or not crew.intersection(ems_consent.status_tokens())
+    pulse = _read_worker_heartbeats_unlocked().get(TASK_ENTRY_DUTY_WORKER_ID, {})
+    return not (pulse.get("lifecycle_state") == "enabled" and pulse.get("state") in ("idle", "busy")
+                and worker_heartbeat_is_fresh(pulse)
+                and not worker_heartbeat_is_fresh({"received_at": pulse.get("identity_conflict_at")})
+                and crew.intersection(pulse.get("ems_approvals") or []))
+
+
 @app.get("/app")
 def new_task():
     selected_case, clear_pending_cookie = selected_case_for_task_entry()
@@ -668,6 +690,7 @@ def new_task():
     vehicle_records = effective_ems_vehicle_records(nas_settings, settings_loaded=True)
     response = make_response(render_template(
         "new_task.html",
+        volunteer_assist_paused=ems_paused(selected_case),
         form_action=url_for("create_task"),
         submit_label="建立任務",
         cancel_url="",
@@ -899,7 +922,7 @@ def task_form_url(*, anchor: str = "", notice: str = "") -> str:
 @serialized_task_creation
 def create_task():
     task_request = request_from_form(request.form)
-    blocked_assist = worker_policy.VOLUNTEER_ASSIST_PAUSED and task_request.volunteer_assist
+    blocked_assist = task_request.volunteer_assist and ems_paused(task_request, creating=True)
     if not blocked_assist:
         hydrate_volunteer_assist_member(task_request)
     errors = validate_task_form(task_request)
@@ -1015,6 +1038,7 @@ def edit_task(task_id: str):
     vehicle_records = effective_ems_vehicle_records(nas_settings, settings_loaded=True)
     return render_template(
         "new_task.html",
+        volunteer_assist_paused=ems_paused(selected_case),
         form_action=url_for("update_task", task_id=task_id),
         submit_label="儲存修改",
         cancel_url=url_for("task_detail", task_id=task_id),
@@ -1058,7 +1082,11 @@ def update_task(task_id: str):
         return task_edit_lock_message(previous_payload), 409
     task_request = request_from_form(request.form)
     previous_request = AmbulanceReturnRequest.from_dict(previous_task)
-    if worker_policy.VOLUNTEER_ASSIST_PAUSED:
+    if (previous_request.volunteer_assist and worker_policy.VOLUNTEER_ASSIST_PAUSED
+            and (previous_request.case_id != task_request.case_id
+                 or set(ems_consent.crew(previous_request)) != set(ems_consent.crew(task_request)))):
+        return "救護義消協勤案件的出勤人員異動，請重新核對案件。", 409
+    if ems_paused(task_request, previous=previous_request):
         if task_request.volunteer_assist and not previous_request.volunteer_assist:
             return "救護義消協勤登打暫停，請重新載入表單。", 409
         # Disabled controls are omitted from the POST. Keep the original work log intact.
@@ -1119,7 +1147,7 @@ def task_detail(task_id: str):
             abort(404)
     payload = sync_local_public_pc_task_from_nas(task_id, payload)
     payload = refresh_stale_running_task(payload)
-    return render_template("task_detail.html", payload=task_failure_stage_view(payload), site_can_run_individually=site_can_run_individually)
+    return render_template("task_detail.html", volunteer_assist_paused=ems_paused(payload.get("task") or {}), payload=task_failure_stage_view(payload), site_can_run_individually=site_can_run_individually)
 
 
 @app.post("/tasks/<task_id>/confirm-case-closed")
@@ -1224,14 +1252,14 @@ def verify_duty_record_only(task_id: str):
 def run_task_site(task_id: str, site_key: str):
     if site_key not in VALID_SITE_KEYS:
         abort(404)
-    if site_key == "volunteer_assist" and worker_policy.VOLUNTEER_ASSIST_PAUSED:
-        return "救護義消協勤登打暫停，未排入執行。", 409
     try:
         payload = store.get(task_id)
     except FileNotFoundError:
         payload = materialize_public_pc_report_task(task_id)
         if payload is None:
             abort(404)
+    if site_key == "volunteer_assist" and ems_paused(payload.get("task") or {}):
+        return "救護義消協勤登打暫停，未排入執行。請去值班台設定帳號驗證。", 409
     payload = refresh_stale_running_task(payload)
     return_service = str(request.form.get("return_service") or "").strip().lower()
     if site_key == "fuel_record" and not task_has_fuel_record(payload.get("task") or {}):
@@ -2806,13 +2834,15 @@ def worker_control():
     received_at = datetime.now()
     with _public_pc_report_lock:
         server = _worker_server_identity_unlocked()
-        heartbeat = _upsert_worker_heartbeat_unlocked(payload, received_at)
         route = payload["route"]
         route_is_verified = (
             isinstance(route, Mapping)
             and route["identity_status"] == "verified"
             and route["instance_id"] == server["instance_id"]
         )
+        if not route_is_verified:
+            payload.pop("ems_approvals", None)
+        heartbeat = _upsert_worker_heartbeat_unlocked(payload, received_at)
         lifecycle = _worker_lifecycle_delivery_unlocked(heartbeat, server["instance_id"]) if route_is_verified else None
         oa_delivery = {}
         if (route_is_verified and heartbeat["worker_id"] == TASK_ENTRY_DUTY_WORKER_ID
@@ -4288,6 +4318,7 @@ def _normalize_worker_control_payload(data: object) -> dict[str, object]:
             "identity_status": identity_status,
             "instance_id": _worker_control_text(route_data, "instance_id", 128),
         },
+        "ems_approvals": data.get("ems_approvals"),
         "remote_update": _normalize_worker_control_remote_update(data.get("remote_update")),
     }
 
@@ -4333,8 +4364,11 @@ def _upsert_worker_heartbeat_unlocked(data: Mapping[str, object], received_at: d
     route = data.get("route")
     normalized_route = route if isinstance(route, Mapping) else {}
     worker_id = str(data.get("worker_id") or "").strip()
+    approvals = data.get("ems_approvals")
     heartbeat = {
         **_worker_host_fields(data),
+        "ems_approvals": [v for v in approvals[:512] if isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)]
+        if isinstance(approvals, list) and worker_id == TASK_ENTRY_DUTY_WORKER_ID else [],
         "worker_id": worker_id,
         "package_version": str(data.get("package_version") or "").strip(),
         "pid": int(data.get("pid") or 0),
@@ -9021,6 +9055,7 @@ def render_task_form_from_request(
     vehicle_records = effective_ems_vehicle_records(nas_settings, settings_loaded=True)
     return render_template(
         "new_task.html",
+        volunteer_assist_paused=ems_paused(selected_case),
         form_action=form_action,
         submit_label=submit_label,
         cancel_url=cancel_url,

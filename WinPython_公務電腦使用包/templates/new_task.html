@@ -601,7 +601,9 @@
             <span>救護義消協勤</span>
           </label>
           {% if volunteer_assist_paused %}
-          <span class="hint">義消協勤登打暫停，請人工處理。其他站別可照常登打。</span>
+          <span class="hint">義消協勤登打暫停，尚未確認有已授權的出勤人員。請去值班台設定帳號驗證。其他站別可照常登打。</span>
+          {% else %}
+          <span class="hint">僅使用本案已授權的出勤人員，優先使用司機帳號。</span>
           {% endif %}
         </div>
         <section class="fuel-record-fields" id="volunteer-assist-fields" hidden>

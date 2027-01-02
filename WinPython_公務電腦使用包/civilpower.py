@@ -55,6 +55,27 @@ from ambulance_bot.task_cancellation import TaskCancellationError
 from ambulance_bot.window_layout import apply_tile, worker_browser_in_background
 
 
+from contextvars import ContextVar
+from ambulance_bot import ems_consent
+
+_ems_session = ContextVar("ems_session", default=None)
+_EMS_FORM = """
+// ems-consent-form: check the current account and form, return only a boolean.
+if (window.top !== window || location.origin !== 'https://oa.tyfd.gov.tw' ||
+    location.pathname !== '/login.php') return false;
+const ids = ['login_name', 'password', 'ga_2fa_pincode', 'verify_code', 'loginBtn'];
+const fields = ids.map(id => document.getElementById(id));
+if (fields.some((el, i) => !el || document.querySelectorAll('#' + ids[i]).length !== 1 ||
+    !el.getClientRects().length || el.disabled || el.readOnly ||
+    getComputedStyle(el).visibility === 'hidden' || el.form !== fields[0].form)) return false;
+const form = fields[0].form;
+if (form && new URL(form.action, location.href).origin !== location.origin) return false;
+if (fields[4].formAction && new URL(fields[4].formAction, location.href).origin !== location.origin)
+    return false;
+return (arguments[0] === null || fields[0].value === arguments[0]) && fields[1].type === 'password' &&
+    fields[2].tagName === 'INPUT' && fields[2].type !== 'hidden';
+"""
+
 OA_LOGIN_URL = "https://oa.tyfd.gov.tw/login.php"
 CIVILPOWER_BASE_URL = "https://civilpower.tyfd.gov.tw/TYCC/"
 CIVILPOWER_SSO_LOGIN_URL = f"{CIVILPOWER_BASE_URL}Home/SSOLogin"
@@ -143,6 +164,9 @@ def _civilpower_save_enabled() -> bool:
 
 
 def _require_civilpower_save_enabled(label: str) -> None:
+    session = _ems_session.get()
+    if session and not ems_consent.authorized(*session):
+        raise CivilpowerVerificationRequired("救護民力授權已失效，已停止儲存。")
     if not _civilpower_save_enabled():
         raise _CivilpowerPrefilled(f"不儲存測試：已填寫並核對{label}，停在正式送出前。")
 
@@ -377,7 +401,13 @@ def login_civilpower_and_get_driver(
 ) -> webdriver.Chrome:
     _require_oa_access()
     expected_user_id = _clean_text(required_user_id)
-    if expected_user_id:
+    scoped = bool(request and request.volunteer_assist)
+    if scoped:
+        chosen = ems_consent.choose(request)
+        if not chosen or (expected_user_id and chosen.user_id != expected_user_id):
+            raise CivilpowerVerificationRequired("目前無已授權的出勤人員，請去值班台設定帳號驗證。")
+        credentials = [(chosen, "已授權出勤人員")]
+    elif expected_user_id:
         required_credential = load_duty_credential(
             [expected_user_id],
             allow_default=False,
@@ -414,7 +444,13 @@ def login_civilpower_and_get_driver(
             for attempt in range(1, MAX_LOGIN_ATTEMPTS + 1):
                 try:
                     _require_oa_access()
-                    _login_once(driver, credential.user_id, credential.password, attempt)
+                    if scoped:
+                        try:
+                            _login_once(driver, credential.user_id, credential.password, attempt, approval=request)
+                        except Exception:
+                            raise CivilpowerVerificationRequired("已授權出勤人員登入未完成，請核對入口網驗證，未重送或切換帳號。") from None
+                    else:
+                        _login_once(driver, credential.user_id, credential.password, attempt)
                 except CivilpowerVerificationRequired:
                     raise
                 except _CivilpowerCaptchaRejected:
@@ -454,10 +490,11 @@ def run_civilpower_task(
     driver=None,
     verification_retry: bool = False,
 ) -> SiteAutomationResult:
-    if request.volunteer_assist and worker_control.VOLUNTEER_ASSIST_PAUSED:
+    scoped = request.volunteer_assist and worker_control.VOLUNTEER_ASSIST_PAUSED
+    if scoped and (driver is not None or not ems_consent.choose(request)):
         return SiteAutomationResult(
             "volunteer_assist", "民力系統", "volunteer_assist_waiting_confirmation",
-            "救護義消協勤自動登打已暫停，本次未登打，請核對既有紀錄後人工處理。",
+            "救護義消協勤自動登打已暫停，本次未登打，請去值班台設定帳號驗證或人工處理。",
         )
     started_at = time.monotonic()
     active_driver = driver
@@ -470,6 +507,7 @@ def run_civilpower_task(
         _report_progress(progress, stage)
 
     mark_driver_operation_active(active_driver)
+    scope = _ems_session.set(None)
     try:
         original_plan = build_civilpower_task_plan(request)
         if verification_retry:
@@ -504,6 +542,10 @@ def run_civilpower_task(
             )
         mark_driver_operation_active(active_driver)
 
+        if scoped:
+            if not ems_consent.authorized(request, login_account):
+                raise CivilpowerVerificationRequired("無法核對出勤人員授權。")
+            _ems_session.set((request, login_account))
         plan, completion_detail = _reconcile_civilpower_task(
             active_driver, request, original_plan, checkpoint, artifacts_dir,
             login_account=login_account, cancel_check=cancel_check,
@@ -566,6 +608,7 @@ def run_civilpower_task(
             **diagnostics,
         )
     finally:
+        _ems_session.reset(scope)
         mark_driver_operation_active(active_driver, False)
 
 
@@ -685,9 +728,16 @@ def _oa_login_state(current):
     return state
 
 
-def _login_once(driver, account: str, password: str, attempt: int) -> None:
+def _login_once(driver, account: str, password: str, attempt: int, *, approval=None) -> None:
+    expected = None
+
     def check_login_form():
         _require_oa_access()
+        if approval is not None:
+            if (not ems_consent.authorized(approval, account)
+                    or driver.execute_script(_EMS_FORM, expected) is not True):
+                raise CivilpowerVerificationRequired("無法確認救護民力授權或入口網表單。")
+            return
         state = _oa_login_state(driver)
         if not isinstance(state, dict) or state.get("loginPath") is not True:
             raise CivilpowerVerificationRequired("入口網登入頁變更，無法確認二階段認證狀態，已停止登入。")
@@ -697,6 +747,7 @@ def _login_once(driver, account: str, password: str, attempt: int) -> None:
     _site.probe(driver, "civilpower._login_once.open.1")
     wait = WebDriverWait(driver, DEFAULT_WAIT_SECONDS)
     _set_input(wait, "#login_name", account, before_input=check_login_form)
+    expected = account
     _set_input(wait, "#password", password, before_input=check_login_form)
     _site.probe(wait, "civilpower._login_once.1")
     captcha = wait.until(EC.visibility_of_element_located((By.ID, "checkcodeImg")))
@@ -709,6 +760,9 @@ def _login_once(driver, account: str, password: str, attempt: int) -> None:
     if not captcha_text:
         raise RuntimeError("內部入口網驗證碼 OCR 未辨識到文字。")
     _set_input(wait, "#verify_code", captcha_text, before_input=check_login_form)
+    if approval is not None:
+        check_login_form()
+        _set_input(wait, "#ga_2fa_pincode", ems_consent.code(approval, account), before_input=check_login_form)
     submitting = False
 
     def before_submit():
@@ -719,6 +773,8 @@ def _login_once(driver, account: str, password: str, attempt: int) -> None:
     try:
         _click(wait, "#loginBtn", before_click=before_submit)
         # Once sent, finish verifying this login even if a new pause arrives.
+        if approval is not None:
+            wait.until(lambda current: current.current_url != OA_LOGIN_URL)
         _wait_for_oa_login_result(driver, wait)
     except (CivilpowerVerificationRequired, _CivilpowerCaptchaRejected):
         raise

@@ -308,6 +308,10 @@ class WorkerControlLoop:
                 lifecycle_state="disabled" if current.disabled else "enabled",
                 lifecycle_request_id=current.request_id,
             )
+        if self._worker_id == OA_ACCESS_TARGET and not current.disabled and not oa_access_paused():
+            from .ems_consent import status_tokens
+
+            payload["ems_approvals"] = status_tokens()
         previous_access = self._oa_access_for_heartbeat()
         if previous_access:
             payload["oa_access_ack"] = previous_access

@@ -93,6 +93,11 @@ def consumables_login_summary(request: AmbulanceReturnRequest | None = None) -> 
 
 
 def civilpower_login_summary(request: AmbulanceReturnRequest | None = None) -> str:
+    if request and request.volunteer_assist:
+        from .ems_consent import choose
+
+        row = choose(request)
+        return (f"{credential_public_label(row)}（已授權出勤人員）" if row else "無已授權出勤人員")
     credential, source = _portal_login_credential_choice(request)
     if credential is None:
         return f"未取得（{CIVILPOWER_LOGIN_PRIORITY_LABEL}）"
@@ -138,6 +143,11 @@ def consumables_login_audit(request: AmbulanceReturnRequest | None = None) -> st
 
 
 def civilpower_login_audit(request: AmbulanceReturnRequest | None = None) -> str:
+    if request and request.volunteer_assist:
+        from .ems_consent import choose
+
+        row = choose(request)
+        return "登入帳號：民力系統=" + (f"{credential_public_label(row)}（已授權出勤人員）" if row else "無已授權出勤人員")
     credential, source = _portal_login_credential_choice(request)
     if credential is None:
         return f"登入帳號：民力系統={CIVILPOWER_LOGIN_PRIORITY_LABEL}，未取得可用帳號"
