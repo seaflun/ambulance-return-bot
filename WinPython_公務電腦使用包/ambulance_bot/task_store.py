@@ -911,6 +911,16 @@ class JsonTaskStore:
     def queue_for_worker(self, task_id: str, run_site_key: str = "") -> dict[str, Any]:
         with self._lock:
             payload = self.get(task_id)
+            if run_site_key.startswith("verify_duty:"):
+                record_id = run_site_key.partition(":")[2]
+                site = payload["site_statuses"]["duty_work_log"]
+                if (not re.fullmatch(r"[0-9]{1,20}", record_id)
+                        or payload["task"].get("service_type") != "ems"
+                        or site.get("status") != "duty_work_log_failed"
+                        or f"勤務紀錄已存在（正式編號：{record_id}）" not in str(site.get("detail"))
+                        or worker_queue_state(payload)["status"] in {"queued", "claimed"}
+                        or task_payload_is_active_for_edit(payload)):
+                    raise WorkerClaimConflictError("verify_conflict", "工作紀錄編號或任務狀態已改變，未排入回查。")
             reconciliation_detail = vehicle_reconciliation_run_block_detail(payload, run_site_key)
             if reconciliation_detail:
                 raise WorkerClaimConflictError(

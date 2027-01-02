@@ -3031,6 +3031,17 @@ class WorkerTests(unittest.TestCase):
 
         self.assertEqual(line, "")
 
+    def test_verify_duty_plan(self):
+        task = self._two_vehicle_task()
+        request = AmbulanceReturnRequest.from_dict(task)
+        groups = worker_module._plan_site_groups(
+            "http://nas", "worker", task, Path("."), request, "probe", None, {"verify_duty:123"},
+        )
+        self.assertEqual([[k for k, fn in group] for group in groups], [["duty_work_log"]])
+        with mock.patch.object(worker_module, "run_task") as run:
+            groups[0][0][1]({"task": task})
+            self.assertEqual(run.call_args.kwargs["update_context"], {"verify_record_id": "123"})
+
     def test_successful_single_site_worker_posts_site_run_completed(self):
         task = AmbulanceReturnRequest(
             task_id="worker-single-site",

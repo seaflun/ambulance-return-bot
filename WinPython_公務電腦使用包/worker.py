@@ -2371,6 +2371,14 @@ def _execute_site_groups(server_url, request, site_groups, cancellation_event):
 def _plan_site_groups(
     server_url, worker_id, task, artifacts_dir, request, profile_suffix, cancellation_event, only_site_keys,
 ):
+    # Keep the dedicated queue key until planning. Older workers cannot
+    # interpret it as an ordinary run that can insert a missing record.
+    verify_context = None
+    if only_site_keys and len(only_site_keys) == 1:
+        key = next(iter(only_site_keys))
+        if key.startswith("verify_duty:"):
+            verify_context = {"verify_record_id": key.partition(":")[2]}
+            only_site_keys = {"duty_work_log"}
     site_groups = [
         [
             (
@@ -2385,7 +2393,7 @@ def _plan_site_groups(
                     tile_name="duty_work_log",
                     force_new_driver=True,
                     update_overall=False,
-                    update_context=site_update_context_from_payload(payload, "duty_work_log"),
+                    update_context=verify_context or site_update_context_from_payload(payload, "duty_work_log"),
                     cancel_check=lambda: _raise_if_task_cancelled(request.task_id, cancellation_event),
                 ),
             )

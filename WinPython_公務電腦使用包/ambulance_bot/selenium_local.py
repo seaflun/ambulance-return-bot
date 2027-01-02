@@ -309,6 +309,8 @@ def run_local_selenium_task(
             request,
             output_dir,
             summary_path,
+            **({"verify_record_id": str(update_context["verify_record_id"])}
+               if update_context and "verify_record_id" in update_context else {}),
             **({"cancel_check": cancel_check} if cancel_check is not None else {}),
             **({"progress": progress} if progress is not None else {}),
         )
@@ -1772,6 +1774,7 @@ def _prepare_duty_work_log_form(
     summary_path: Path,
     cancel_check: Callable[[], None] | None = None,
     progress: Callable[[str], None] | None = None,
+    *, verify_record_id: str | None = None,
 ) -> SeleniumRunResult:
     _report_progress(progress, "登入勤務系統")
     if not _ensure_duty_login(driver, request):
@@ -1812,6 +1815,20 @@ def _prepare_duty_work_log_form(
             detail=f"查詢既有工作紀錄失敗；勤務紀錄新增前無法確認是否已有相同案件與車輛：{reason}；暫停新增，避免重複。",
             summary_path=summary_path,
         )
+    if verify_record_id is not None:
+        _report_progress(progress, "唯讀核對既有工作紀錄")
+        try:
+            _check_duty_identity(existing, request, verify_record_id)
+            confirmed = _query_duty_work_logs(driver, request, cancel_check=cancel_check)
+            _check_duty_identity(confirmed, request, verify_record_id)
+        except TaskCancellationError:
+            raise
+        except (WebDriverException, RuntimeError, ValueError) as exc:
+            return SeleniumRunResult(False, "duty_work_log_failed",
+                                     f"唯讀回查失敗：{exc}；未新增或儲存。", summary_path)
+        return SeleniumRunResult(True, "duty_work_log_saved",
+                                 f"唯讀回查成功（正式編號：{verify_record_id}），案件、車號及司機相符，未新增或儲存。",
+                                 summary_path)
     if existing:
         _report_progress(progress, "核對既有工作紀錄")
         record_ids = "、".join(str(record.get("record_id") or "未知") for record in existing)
@@ -2096,6 +2113,32 @@ def _duty_work_log_snapshot(driver: webdriver.Chrome) -> dict[str, str]:
     return {key: _work_log_text(value) for key, value in result.items()}
 
 
+def _check_duty_identity(records, request: AmbulanceReturnRequest, record_id: str) -> None:
+    if len(records) != 1 or not re.fullmatch(r"[0-9]{1,20}", record_id):
+        raise RuntimeError("查無唯一工作紀錄或正式編號無效")
+    row = records[0]
+    if (request.service_type != "ems" or row.get("record_id") != record_id
+            or not request.case_id or row.get("case_id") != request.case_id
+            or row.get("item") != (request.duty_item or "救護")):
+        raise RuntimeError("正式編號、案號或勤務項目不符")
+    day = parse_case_date(request.case_date)
+    address = clean_case_address(request.case_address)
+    entries = request.effective_vehicle_entries()
+    pairs = {(e.vehicle, e.driver.strip()) for e in entries}
+    vehicles = {v for v, _ in pairs}
+    # Numbered patient and volunteer notes are not driver assignments.
+    first = re.split(r"\s*[23][.．]\s*", row["status"], maxsplit=1)[0].strip()
+    labels = _work_log_vehicle_labels(first, set(vehicle_ppe_names()) | vehicles, row["unit"])
+    if vehicles - labels:
+        raise RuntimeError("既有工作紀錄未涵蓋全部任務車輛，缺少：" + "、".join(sorted(vehicles - labels)))
+    if (not day or not address or not pairs or len(vehicles) != len(entries)
+            or not all(v and driver for v, driver in pairs)):
+        raise RuntimeError("案件或車輛人員資料不足")
+    expected = (day.strftime("%Y%m%d") + normalize_hhmm_local(request.case_time), address, pairs)
+    if labels != vehicles or _ems_work_log_identity(dict(row, status=first), vehicles) != expected:
+        raise RuntimeError("出勤日期時間、地點或車輛／司機不符")
+
+
 def _verify_saved_duty_work_log(
     driver: webdriver.Chrome, request: AmbulanceReturnRequest, expected: dict[str, str] | None = None,
     cancel_check: Callable[[], None] | None = None,
@@ -2105,18 +2148,11 @@ def _verify_saved_duty_work_log(
         raise RuntimeError("回查未找到唯一的同案件、同車輛工作紀錄")
     saved = records[0]
     target_vehicles = {entry.vehicle for entry in request.effective_vehicle_entries() if entry.vehicle}
-    if len(target_vehicles) > 1:
-        status = saved["status"]
-        # Only the exact generated EMS form can repeat both vehicle labels for patients.
-        # Keep the full saved text for the post-save content check below.
-        if request.service_type == "ems" and len(target_vehicles) == 2:
-            generated = request.duty_status_text
-            drivers, separator, patients = generated.partition("\n2.")
-            if (separator and all(f"{vehicle}:" in patients for vehicle in target_vehicles)
-                    and status in {generated, generated.replace("\n", " "), generated.replace("\n", "")}):
-                status = drivers
+    if request.service_type == "ems" and len(target_vehicles) > 1 and saved.get("case_id"):
+        _check_duty_identity(records, request, saved["record_id"])
+    elif len(target_vehicles) > 1:
         saved_vehicles = _work_log_vehicle_labels(
-            status, set(vehicle_ppe_names()) | target_vehicles, saved["unit"],
+            saved["status"], set(vehicle_ppe_names()) | target_vehicles, saved["unit"],
         )
         missing_vehicles = target_vehicles - saved_vehicles
         if missing_vehicles:

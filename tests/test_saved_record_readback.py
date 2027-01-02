@@ -806,7 +806,8 @@ class SavedRecordReadbackTests(unittest.TestCase):
             vehicle_entries=[dict(vehicle="新坡92", driver="甲", patient_summary="男1名"),
                              dict(vehicle="新坡95", driver="乙", patient_summary="女1名")],
         ))
-        record = dict(self.stored_duty_record(), status=request.duty_status_text)
+        record = dict(self.stored_duty_record(), status=request.duty_status_text + "\n3.義消 測試員")
+
         def match_row(row):
             data = "(^w^)".join(value.replace("\n", "<BR>") for value in row.values()) + "(^w^)"
             action = f"Submit_SetSelectedRowData(frm,'wap119.RPS04060U','{data}');"
@@ -826,6 +827,25 @@ class SavedRecordReadbackTests(unittest.TestCase):
             save.assert_not_called()
             self.assertEqual(result.status, "duty_work_log_saved", result.detail)
             runtime._verify_saved_duty_work_log(Mock(), request, {"status": record["status"]})
+            for first, second, expected_ok in (
+                (rows, rows, True), ([], [], False), (rows * 2, rows, False),
+                (rows, [], False), (rows, rows * 2, False),
+                ([dict(record, record_id="456")], rows, False),
+                (rows, [dict(record, record_id="456")], False),
+                (rows, [dict(record, case_id="")], False),
+                (rows, [dict(record, status=record["status"].replace("95:乙", "95:丙"))], False),
+                (rows, [dict(record, status=record["status"].replace("95:乙", "91:乙"))], False),
+                (rows, [dict(record, work_at="1150930 22:59")], False),
+                (rows, [dict(record, description="地點:其他")], False),
+            ):
+                query.side_effect = [first, second]
+                result = runtime._prepare_duty_work_log_form(
+                    Mock(), request, *self._artifact_paths(), verify_record_id="123",
+                )
+                self.assertEqual(result.ok, expected_ok, result.detail)
+                add.assert_not_called()
+                save.assert_not_called()
+            query.side_effect = None
             with self.assertRaises(RuntimeError):
                 runtime._verify_saved_duty_work_log(Mock(), request, {"status": "不同的處理情形"})
         with self.assertRaises(RuntimeError):

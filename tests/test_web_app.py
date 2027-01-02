@@ -7969,6 +7969,25 @@ process.stdout.write(JSON.stringify({initial, note: note.value, personnel: perso
         self.assertLess(body.index("總金額 617"), body.index("協勤人員 張贊鏡"))
         self.assertLess(body.index("協勤人員 張贊鏡"), body.index("桃-口罩(片) x2"))
 
+    def test_duty_verify_only_queue(self):
+        os.environ["WORKER_TOKEN"] = "0123456789abcdef0123456789abcdef"
+        os.environ["DESKTOP_FAST_MODE"] = "auto"
+        task = app_module.request_from_form(self.valid_task_data(case_id="20260930225845015"))
+        task.task_id = "verify-only"
+        self.store.create(task)
+        payload = self.store.get(task.task_id)
+        payload["site_statuses"]["duty_work_log"].update(
+            status="duty_work_log_failed", detail="勤務紀錄已存在（正式編號：123），核對既有工作紀錄失敗",
+        )
+        self.store.save_payload(task.task_id, payload)
+        def verify(number):
+            return self.client.post("/tasks/verify-only/sites/duty_work_log/verify",
+                                    data={"record_id": number}, base_url="http://100.114.126.58:8080")
+        self.assertEqual(verify("456").status_code, 409)
+        self.assertEqual(verify("123").status_code, 202)
+        self.assertEqual(verify("123").status_code, 409)
+        self.assertEqual(self.store.get(task.task_id)["worker_queue"]["run_site_key"], "verify_duty:123")
+
     def test_dual_vehicle_pages_show_independent_saved_and_skipped_status(self):
         task = app_module.request_from_form({
             "two_vehicle": "1", "vehicle": "新坡95", "vehicle_2": "新坡92",

@@ -1207,6 +1207,19 @@ def task_site_run_redirect(task_id: str):
     return redirect(url_for("task_detail", task_id=task_id))
 
 
+@app.post("/tasks/<task_id>/sites/duty_work_log/verify")
+def verify_duty_record_only(task_id: str):
+    if effective_task_execution_mode() != "worker_queue":
+        return "唯讀回查需要公務電腦 Worker。", 409
+    try:
+        queue_task_for_worker(task_id, run_site_key="verify_duty:" + request.form.get("record_id", ""))
+    except FileNotFoundError:
+        abort(404)
+    except WorkerClaimConflictError as exc:
+        return exc.detail, 409
+    return jsonify(ok=True), 202
+
+
 @app.post("/tasks/<task_id>/sites/<site_key>/run")
 def run_task_site(task_id: str, site_key: str):
     if site_key not in VALID_SITE_KEYS:
